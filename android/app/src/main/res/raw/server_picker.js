@@ -46,6 +46,35 @@
 #dshr-server-menu .dshr-server-mark{width:18px;height:18px;border-radius:6px;display:grid;place-items:center;background:var(--dsw-alias-button-floating-hover,#f2f2f4);color:var(--dsw-alias-label-primary,#1c1c1e);flex:none}
 html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-mark,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-mark{background:rgba(255,255,255,.14);color:var(--dsw-alias-label-primary,#f5f5f7)}
 #dshr-server-menu .dshr-server-mark svg{width:12px;height:12px;display:block;stroke:currentColor}
+#dshr-server-picker[data-dshr-kimi-nav="1"]{width:100%!important;margin:0 0 6px!important;padding:0 4px!important;box-sizing:border-box;align-self:stretch!important}
+#dshr-server-picker[data-dshr-kimi-nav="1"]>button{height:36px;border-radius:10px;padding:0 10px;gap:8px;font-size:13.5px;font-weight:500;border:1px solid var(--dsw-alias-border-l3,rgba(0,0,0,.09));background:var(--dsw-alias-button-elevated-fill,#fff);color:var(--dsw-alias-label-primary,#1b1b1f);box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;transition:background .15s ease}
+#dshr-server-picker[data-dshr-kimi-nav="1"]>button:hover,#dshr-server-picker[data-dshr-kimi-nav="1"]>button[aria-expanded="true"]{background:var(--dsw-alias-button-floating-hover,#f3f3f5)}
+html[data-dshr-dark="1"] #dshr-server-picker[data-dshr-kimi-nav="1"]>button,body[data-ds-dark-theme] #dshr-server-picker[data-dshr-kimi-nav="1"]>button,html[data-theme="dark"] #dshr-server-picker[data-dshr-kimi-nav="1"]>button{border-color:rgba(255,255,255,.10);background:var(--dsw-alias-button-elevated-fill,#202024);color:var(--dsw-alias-label-primary,#f5f5f7)}
+html[data-dshr-dark="1"] #dshr-server-picker[data-dshr-kimi-nav="1"]>button:hover,html[data-dshr-dark="1"] #dshr-server-picker[data-dshr-kimi-nav="1"]>button[aria-expanded="true"],body[data-ds-dark-theme] #dshr-server-picker[data-dshr-kimi-nav="1"]>button:hover,body[data-ds-dark-theme] #dshr-server-picker[data-dshr-kimi-nav="1"]>button[aria-expanded="true"],html[data-theme="dark"] #dshr-server-picker[data-dshr-kimi-nav="1"]>button:hover,html[data-theme="dark"] #dshr-server-picker[data-dshr-kimi-nav="1"]>button[aria-expanded="true"]{background:#2b2b30}
+#dshr-server-picker[data-dshr-kimi-nav="1"]>button>svg:first-child{width:15px;height:15px;opacity:.82}
+#dshr-server-picker[data-dshr-kimi-nav="1"] .dshr-server-dot{width:7px;height:7px;box-shadow:none}
+#dshr-server-picker[data-dshr-kimi-nav="1"]>button>svg:last-child{width:14px;height:14px;opacity:.65;transition:transform .2s cubic-bezier(.22,1,.36,1)}
+#dshr-server-picker[data-dshr-kimi-nav="1"]>button[aria-expanded="true"]>svg:last-child{transform:rotate(180deg);opacity:.92}
+#dshr-server-picker[data-dshr-kimi-nav="1"][data-dshr-kimi-compact="1"]{width:36px!important;padding:0!important;margin:0 auto 6px!important;align-self:center!important}
+#dshr-server-picker[data-dshr-kimi-nav="1"][data-dshr-kimi-compact="1"]>button{position:relative;width:36px;height:36px;padding:0;justify-content:center;gap:0;border-radius:10px}
+#dshr-server-picker[data-dshr-kimi-nav="1"][data-dshr-kimi-compact="1"] .dshr-server-name,#dshr-server-picker[data-dshr-kimi-nav="1"][data-dshr-kimi-compact="1"]>button>svg:last-child{display:none}
+#dshr-server-picker[data-dshr-kimi-nav="1"][data-dshr-kimi-compact="1"] .dshr-server-dot{position:absolute;top:5px;right:5px;width:6px;height:6px}
+html[data-dshr-dark="1"] #dshr-server-menu,body[data-ds-dark-theme] #dshr-server-menu,html[data-theme="dark"] #dshr-server-menu{background:#202024;color:#f5f5f7;border:1px solid rgba(255,255,255,.10);box-shadow:0 10px 28px rgba(0,0,0,.44)}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-title,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-title,html[data-theme="dark"] #dshr-server-menu .dshr-server-title,html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-detail,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-detail,html[data-theme="dark"] #dshr-server-menu .dshr-server-detail{color:#a1a1a6}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-add,html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-stop,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-add,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-stop,html[data-theme="dark"] #dshr-server-menu .dshr-server-add,html[data-theme="dark"] #dshr-server-menu .dshr-server-stop{color:#f5f5f7}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-mark,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-mark,html[data-theme="dark"] #dshr-server-menu .dshr-server-mark{background:rgba(255,255,255,.12);color:#f5f5f7}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-edit,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-edit,html[data-theme="dark"] #dshr-server-menu .dshr-server-edit{color:#a1a1a6}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-line:hover,html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-line:has([aria-checked=true]),body[data-ds-dark-theme] #dshr-server-menu .dshr-server-line:hover,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-line:has([aria-checked=true]){background:#2e2e33}
+html[data-dshr-dark="1"] #dshr-server-menu button:hover,body[data-ds-dark-theme] #dshr-server-menu button:hover{background:#2e2e33}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-line>button:hover,html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-line>button[aria-checked=true],body[data-ds-dark-theme] #dshr-server-menu .dshr-server-line>button:hover,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-line>button[aria-checked=true]{background:transparent}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-edit:hover,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-edit:hover{background:#3a3a40;color:#f5f5f7}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-rule,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-rule{background:rgba(255,255,255,.08)}
+html[data-dshr-dark="1"] #dshr-server-menu input,body[data-ds-dark-theme] #dshr-server-menu input{background:#18181a;color:#f5f5f7;border-color:rgba(255,255,255,.14)}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-seg,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-seg{background:#18181a}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-seg button[aria-pressed=true],body[data-ds-dark-theme] #dshr-server-menu .dshr-server-seg button[aria-pressed=true],html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-choice[aria-pressed=true],body[data-ds-dark-theme] #dshr-server-menu .dshr-server-choice[aria-pressed=true]{background:#2c2c31;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-save,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-save{background:#f5f5f7;color:#121214}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-error,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-error{color:#fb7185}
+html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-delete,body[data-ds-dark-theme] #dshr-server-menu .dshr-server-delete{color:#fb7185}
 #dshr-server-menu .dshr-server-back{width:auto;padding:6px 8px}
 #dshr-server-menu label{display:block;margin:0 8px 8px;min-width:0;max-width:100%;font-size:12px;color:var(--dsw-alias-label-tertiary,#888)}
 #dshr-server-menu input{box-sizing:border-box;width:100%;max-width:100%;min-width:0;height:34px;margin-top:4px;border:1px solid var(--dsw-alias-border-l3,#e5e5e5);border-radius:9px;padding:0 10px;font:inherit;font-size:14px;color:inherit;background:#fff}
@@ -82,6 +111,10 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-mark,body[data-ds-dark-t
 	menu.setAttribute('aria-label', '切换服务器');
 	menu.hidden = true;
 	var anchor = null;
+	var anchorMode = '';
+	var observedHost = null;
+	var observedCol = null;
+	var observedFrame = null;
 	var frame = 0;
 	var pending = false;
 	var destroyed = false;
@@ -120,12 +153,17 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-mark,body[data-ds-dark-t
 		return true;
 	}
 
-	function writeMenuBox(left, width, top, maxHeight) {
+	function writeMenuBox(left, width, top, maxHeight, bottom) {
 		menu.style.setProperty('left', left + 'px', 'important');
 		menu.style.setProperty('width', width + 'px', 'important');
 		menu.style.setProperty('right', 'auto', 'important');
-		menu.style.setProperty('top', top + 'px', 'important');
-		menu.style.setProperty('bottom', 'auto', 'important');
+		if (typeof bottom === 'number') {
+			menu.style.setProperty('top', 'auto', 'important');
+			menu.style.setProperty('bottom', bottom + 'px', 'important');
+		} else {
+			menu.style.setProperty('top', top + 'px', 'important');
+			menu.style.setProperty('bottom', 'auto', 'important');
+		}
 		menu.style.setProperty('max-height', maxHeight + 'px', 'important');
 		menu.style.setProperty('transform', 'none', 'important');
 		menu.style.setProperty('margin', '0', 'important');
@@ -167,8 +205,53 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-mark,body[data-ds-dark-t
 		}
 		var rect = trigger.getBoundingClientRect();
 		if (rect.width < 2 || rect.height < 2) return;
-		var gap = 6;
 		var edge = 8;
+		var inKimi = anchorMode === 'kimi-plugins' || anchorMode === 'kimi-nav-top' || document.documentElement.classList.contains('dshr-kimi');
+		if (inKimi) {
+			var gap = 6;
+			var insetTop = 0;
+			var insetBottom = 0;
+			try {
+				var docCs = getComputedStyle(document.documentElement);
+				insetTop = parseFloat(docCs.getPropertyValue('--dshr-inset-top')) || 0;
+				insetBottom = parseFloat(docCs.getPropertyValue('--dshr-inset-bottom')) || 0;
+			} catch (ignoredInset) { insetTop = 0; insetBottom = 0; }
+			if (root.getAttribute('data-dshr-kimi-compact') === '1') {
+				var cLeft = Math.round(rect.right + 8);
+				var cWidth = Math.min(264, Math.max(180, innerWidth - edge * 2));
+				if (cLeft + cWidth > innerWidth - edge) cLeft = Math.max(edge, innerWidth - edge - cWidth);
+				var cTop = Math.max(Math.round(insetTop + 8), Math.round(rect.top));
+				var cMaxH = Math.max(120, Math.round(innerHeight - insetBottom - cTop - edge));
+				var cSig = 'rail|' + cLeft + '|' + cWidth + '|' + cTop + '|' + cMaxH;
+				if (cSig === placed) return;
+				placed = cSig;
+				writeMenuBox(cLeft, cWidth, cTop, cMaxH);
+				return;
+			}
+			var kWidth = Math.min(innerWidth - edge * 2, Math.max(248, Math.round(rect.width)));
+			var kLeft = Math.round(rect.left);
+			if (kLeft < edge) kLeft = edge;
+			if (kLeft + kWidth > innerWidth - edge) kLeft = Math.max(edge, innerWidth - edge - kWidth);
+			var availBelow = Math.round(innerHeight - insetBottom - edge - (rect.bottom + gap));
+			var availAbove = Math.round(rect.top - gap - insetTop - edge);
+			if (availBelow < 200 && availAbove > availBelow) {
+				var kMaxUp = Math.max(120, availAbove);
+				var kBottom = Math.max(edge, Math.round(innerHeight - rect.top + gap));
+				var kuSig = 'k-up|' + kLeft + '|' + kWidth + '|' + kBottom + '|' + kMaxUp;
+				if (kuSig === placed) return;
+				placed = kuSig;
+				writeMenuBox(kLeft, kWidth, 0, kMaxUp, kBottom);
+				return;
+			}
+			var kTop = Math.round(rect.bottom + gap);
+			var kMaxDown = Math.max(120, availBelow);
+			var kdSig = 'k-down|' + kLeft + '|' + kWidth + '|' + kTop + '|' + kMaxDown;
+			if (kdSig === placed) return;
+			placed = kdSig;
+			writeMenuBox(kLeft, kWidth, kTop, kMaxDown);
+			return;
+		}
+		var gap = 6;
 		var left = Math.round(rect.left);
 		var width = Math.round(rect.width);
 		var top = Math.round(rect.bottom) + gap;
@@ -529,31 +612,133 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-mark,body[data-ds-dark-t
 		renderForm(result);
 	}
 
-	// 官方品牌按钮与新会话有相同 aria-label，只按品牌行之后的直接兄弟定位。
+	function findPluginsChildInNav(nav) {
+		if (!nav) return null;
+		var btns = nav.querySelectorAll('button, a');
+		for (var i = 0; i < btns.length; i++) {
+			var b = btns[i];
+			if (root.contains(b)) continue;
+			var navId = (b.getAttribute('data-nav-id') || '').trim();
+			var aria = (b.getAttribute('aria-label') || '').trim();
+			var text = String(b.textContent || '').replace(/\s+/g, ' ').trim();
+			if (navId === 'plugins' || /^(插件|Plugins)$/i.test(aria) || /^(插件|Plugins)$/i.test(text)) {
+				var child = b;
+				while (child.parentElement && child.parentElement !== nav) child = child.parentElement;
+				if (child.parentElement === nav) return child;
+			}
+		}
+		var cur = nav.firstElementChild;
+		while (cur && cur === root) cur = cur.nextElementSibling;
+		return cur;
+	}
+
+	// Kimi 模式下插入到左侧栏「插件」上方（紧邻新会话下方）；否则沿用品牌行之后的直接兄弟。
 	function findAnchor() {
+		if (document.documentElement.classList.contains('dshr-kimi')) {
+			var nav = document.querySelector('[data-slot="sidebar"] nav');
+			if (nav) {
+				var pluginsChild = findPluginsChildInNav(nav);
+				if (pluginsChild) return { mode: 'kimi-plugins', node: pluginsChild };
+				return { mode: 'kimi-nav-top', node: nav };
+			}
+		}
 		var rows = document.querySelectorAll('[data-slot="sidebar"] [data-window-drag="true"]');
 		for (var i = 0; i < rows.length; i++) {
 			var next = rows[i].nextElementSibling;
 			if (next === root) next = next.nextElementSibling;
-			if (next && next.tagName === 'BUTTON') return next;
+			if (next && next.tagName === 'BUTTON') return { mode: 'legacy', node: next };
 		}
 		return null;
+	}
+
+	function onColTransitionEnd() {
+		scheduleSync();
+	}
+
+	function clearObservedTargets() {
+		resize.disconnect();
+		if (observedCol) observedCol.removeEventListener('transitionend', onColTransitionEnd);
+		if (observedFrame) observedFrame.removeEventListener('transitionend', onColTransitionEnd);
+		observedHost = null;
+		observedCol = null;
+		observedFrame = null;
+	}
+
+	function syncObservedTargets(hostEl, colEl) {
+		var frameEl = colEl ? colEl.parentElement : null;
+		if (hostEl === observedHost && colEl === observedCol && frameEl === observedFrame) return;
+		clearObservedTargets();
+		observedHost = hostEl || null;
+		observedCol = colEl || null;
+		observedFrame = frameEl || null;
+		if (observedHost) resize.observe(observedHost);
+		if (observedCol && observedCol !== observedHost) resize.observe(observedCol);
+		if (observedCol) observedCol.addEventListener('transitionend', onColTransitionEnd);
+		if (observedFrame && observedFrame !== observedCol) observedFrame.addEventListener('transitionend', onColTransitionEnd);
 	}
 
 	function sync() {
 		frame = 0;
 		if (destroyed) return;
-		var next = findAnchor();
-		if (next !== anchor) {
+		var isKimi = document.documentElement.classList.contains('dshr-kimi');
+		var hit = (isKimi && anchor && anchor.isConnected && anchorMode === 'kimi-plugins'
+			&& root.parentElement === anchor.parentElement && root.nextElementSibling === anchor)
+			? { mode: anchorMode, node: anchor }
+			: findAnchor();
+		var next = hit ? hit.node : null;
+		var nextMode = hit ? hit.mode : '';
+		if (next !== anchor || nextMode !== anchorMode) {
 			closeIfOpen();
-			resize.disconnect();
+			clearObservedTargets();
 			anchor = next;
-			if (anchor) resize.observe(anchor);
+			anchorMode = nextMode;
+			if (anchor && anchorMode === 'legacy') resize.observe(anchor);
 		}
 		if (!anchor) {
+			clearObservedTargets();
 			root.remove();
 			return;
 		}
+		if (anchorMode === 'kimi-plugins' || anchorMode === 'kimi-nav-top') {
+			root.setAttribute('data-dshr-kimi-nav', '1');
+			if (anchorMode === 'kimi-plugins') {
+				if (root.nextElementSibling !== anchor) anchor.before(root);
+			} else {
+				if (anchor.firstElementChild !== root) anchor.prepend(root);
+			}
+			var navHost = root.parentElement || anchor;
+			var colEl = (observedHost === navHost && observedCol && observedCol.isConnected) ? observedCol : null;
+			if (!colEl) {
+				colEl = anchor.closest('[data-slot="sidebar"]');
+				while (colEl && getComputedStyle(colEl).display === 'contents') colEl = colEl.parentElement;
+			}
+			syncObservedTargets(navHost, colEl);
+			var inCollapsed = !!anchor.closest('[data-sidebar-collapsed]');
+			if (inCollapsed) {
+				if (!root.hidden) root.hidden = true;
+				root.removeAttribute('data-dshr-kimi-compact');
+				closeIfOpen();
+				return;
+			}
+			var navRect = navHost.getBoundingClientRect();
+			var colRect = colEl ? colEl.getBoundingClientRect() : navRect;
+			if (navRect.width < 24 && colRect.width < 24) {
+				if (!root.hidden) root.hidden = true;
+				root.removeAttribute('data-dshr-kimi-compact');
+				closeIfOpen();
+				return;
+			}
+			if (root.hidden) root.hidden = false;
+			var isPhone = document.documentElement.getAttribute('data-dshr-kimi-mode') === 'phone';
+			var isCompact = !isPhone && navRect.width > 0 && navRect.width < 110;
+			if (isCompact) root.setAttribute('data-dshr-kimi-compact', '1');
+			else root.removeAttribute('data-dshr-kimi-compact');
+			if (lastLayout !== '') { root.style.cssText = ''; lastLayout = ''; }
+			if (!menu.hidden) positionMenu();
+			return;
+		}
+		root.removeAttribute('data-dshr-kimi-nav');
+		root.removeAttribute('data-dshr-kimi-compact');
 		if (root.nextElementSibling !== anchor) anchor.before(root);
 		var rect = anchor.getBoundingClientRect();
 		var collapsed = !!anchor.closest('[data-sidebar-collapsed]') || rect.width < 80;
@@ -588,8 +773,8 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-mark,body[data-ds-dark-t
 			for (var j = 0; j < nodes.length; j++) {
 				var node = nodes[j];
 				if (node.nodeType !== 1 || node === root || node === menu) continue;
-				if ((anchor && node.contains(anchor)) || node.matches('[data-slot="sidebar"]')
-					|| node.querySelector('[data-slot="sidebar"]')) {
+				if ((anchor && node.contains(anchor)) || node.matches('[data-slot="sidebar"], [data-slot="sidebar"] nav')
+					|| node.querySelector('[data-slot="sidebar"], [data-slot="sidebar"] nav')) {
 					scheduleSync();
 					return;
 				}
@@ -635,7 +820,8 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-mark,body[data-ds-dark-t
 	function destroy() {
 		destroyed = true;
 		observer.disconnect();
-		resize.disconnect();
+		htmlObserver.disconnect();
+		clearObservedTargets();
 		cancelAnimationFrame(frame);
 		document.removeEventListener('pointerdown', outside, true);
 		document.removeEventListener('keydown', keydown);
@@ -651,6 +837,7 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-mark,body[data-ds-dark-t
 		delete window.__dshRemoteServerPicker;
 	}
 	var observer = new MutationObserver(onMutations);
+	var htmlObserver = new MutationObserver(scheduleSync);
 	var resize = new ResizeObserver(scheduleSync);
 	trigger.addEventListener('click', function () { if (!closeIfOpen()) openMenu(); });
 	document.addEventListener('pointerdown', outside, true);
@@ -663,7 +850,8 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-mark,body[data-ds-dark-t
 	}
 	(document.head || document.documentElement).appendChild(style);
 	document.body.appendChild(menu);
-	observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-sidebar-collapsed'] });
+	observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-sidebar-collapsed', 'data-animating'] });
+	htmlObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-dshr-kimi-mode'] });
 	window.__dshRemoteServerPicker = { update: update, destroy: destroy, closeIfOpen: closeIfOpen };
 	update(snapshot, switchServer, editServer);
 })

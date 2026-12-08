@@ -21,12 +21,14 @@
 #     CI 侧由 .github/workflows/release.yml 解码 GitHub secret 写入上述文件并设环境变量。
 #
 # 测试期可观测构建（-Debug，等价环境变量 DSH_DEBUG=1）：
-#   走 `aapt2 link --debug-mode` 产出可调试（debuggable）APK，产物另名为
-#   android/dist/dsh-remote-debug.apk，版本名带 `+debug` 后缀。仅供真机/模拟器
+#   走 `aapt2 link --debug-mode --rename-manifest-package top.d1studio.dshremote.debug`
+#   产出可调试（debuggable）且可与现有正式包并存安装的 APK，产物另名为
+#   android/dist/dsh-remote-debug.apk，包名 top.d1studio.dshremote.debug，
+#   桌面显示名 DSH Remote Debug，版本名带 `+debug` 后缀。仅供真机/模拟器
 #   取证用——MainActivity 只在 FLAG_DEBUGGABLE 时开 WebView DevTools，发布包
 #   不带该 flag，因此发布包不暴露调试口。**默认（无开关）路径逐字节不变**：
-#   不加 --debug-mode、产物名仍是 dsh-remote.apk、版本名不加后缀。
-#   用法：powershell -File android/build.ps1 -Debug
+#   不加 --debug-mode、产物名仍是 dsh-remote.apk、包名 top.d1studio.dshremote。
+#   用法：pwsh -File android/build.ps1 -Debug
 #
 # T51（R3）：未知/拼错的参数**必须报错退出**（T50 §7.3 实测 `-DebugBuild` 会 exit 0
 # 并静默产出**发布包** dsh-remote.apk，同时磁盘上留着一个**陈旧的** debug 包 ——
@@ -45,7 +47,7 @@ if ($args -and $args.Count -gt 0) {
 	Write-Host ""
 	Write-Host "构建参数错误：未知的参数 $($args -join ' ')" -ForegroundColor Red
 	Write-Host "本脚本只接受以下参数：" -ForegroundColor Red
-	Write-Host "  -Debug    产出可调试 APK（android/dist/dsh-remote-debug.apk，版本名带 +debug）" -ForegroundColor Red
+	Write-Host "  -Debug    产出可调试且并存安装的 APK（android/dist/dsh-remote-debug.apk，包名 top.d1studio.dshremote.debug，版本名带 +debug）" -ForegroundColor Red
 	Write-Host "环境变量：DSH_DEBUG=1 等价于 -Debug；DSH_RELEASE=1 走发布签名（缺密钥即报错）。" -ForegroundColor Red
 	Write-Host "例如 -DebugBuild 会被拒绝——它拼错了，PowerShell 不会当成 -Debug，"
 	Write-Host "而旧版本会照常产出**发布包**并留下陈旧的 debug 包（T50 §7.3 实测）。" -ForegroundColor Red
@@ -149,12 +151,22 @@ Write-Host "== aapt2 link（同时生成 R.java）=="
 # 默认路径不传 ⇒ 产物清单里根本没有 debuggable 属性（与改动前逐字节一致）。
 $LinkDebugArgs = @()
 $ApkVersionName = $AppVersion
+$ManifestPath = Join-Path $AppDir "src/main/AndroidManifest.xml"
 if ($DebugBuild) {
-	$LinkDebugArgs = @("--debug-mode")
+	$DebugPkg = "top.d1studio.dshremote.debug"
+	$ManifestRaw = Get-Content -Raw -LiteralPath $ManifestPath -Encoding UTF8
+	$ManifestRaw = $ManifestRaw.Replace('android:name=".MainActivity"', 'android:name="top.d1studio.dshremote.MainActivity"')
+	$ManifestRaw = $ManifestRaw.Replace('android:name=".ChooserCacheProvider"', 'android:name="top.d1studio.dshremote.ChooserCacheProvider"')
+	$ManifestRaw = $ManifestRaw.Replace('android:name=".TunnelService"', 'android:name="top.d1studio.dshremote.TunnelService"')
+	$ManifestRaw = $ManifestRaw.Replace('android:authorities="top.d1studio.dshremote.choosercache"', "android:authorities=`"$DebugPkg.choosercache`"")
+	$ManifestRaw = $ManifestRaw.Replace('android:label="DSH Remote"', 'android:label="DSH Remote Debug"')
+	$ManifestPath = Join-Path $OutDir "AndroidManifest.xml"
+	[System.IO.File]::WriteAllText($ManifestPath, $ManifestRaw, [System.Text.UTF8Encoding]::new($false))
+	$LinkDebugArgs = @("--debug-mode", "--rename-manifest-package", $DebugPkg)
 	$ApkVersionName = "$AppVersion+debug"
 }
 & "$Bt/aapt2$exe" link -o "$OutDir/base.apk" -I $PlatformJar `
-	--manifest (Join-Path $AppDir "src/main/AndroidManifest.xml") `
+	--manifest $ManifestPath `
 	--java "$OutDir/gen" `
 	--min-sdk-version 24 --target-sdk-version 35 `
 	--version-code $VersionCode --version-name $ApkVersionName `

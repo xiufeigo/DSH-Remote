@@ -41,6 +41,10 @@ public class ChooserCacheProvider extends ContentProvider {
 	/** manifest 里必须与此字符串一致（android:authorities）。 */
 	static final String AUTHORITY = "top.d1studio.dshremote.choosercache";
 
+	static String authorityFor(Context ctx) {
+		return ctx != null ? ctx.getPackageName() + ".choosercache" : AUTHORITY;
+	}
+
 	/** 缓存子目录名，位于 {@code Context.getCacheDir()} 下（系统可随时回收）。 */
 	private static final String CACHE_SUBDIR = "chooser";
 
@@ -76,9 +80,13 @@ public class ChooserCacheProvider extends ContentProvider {
 
 	/** 由缓存文件构造对外 URI。 */
 	static Uri uriFor(File file) {
+		return uriFor(null, file);
+	}
+
+	static Uri uriFor(Context ctx, File file) {
 		return new Uri.Builder()
 			.scheme("content")
-			.authority(AUTHORITY)
+			.authority(authorityFor(ctx))
 			.appendPath(file.getName())
 			.build();
 	}

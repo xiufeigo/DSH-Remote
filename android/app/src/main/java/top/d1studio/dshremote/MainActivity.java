@@ -11,13 +11,16 @@ import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -42,6 +45,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.HttpAuthHandler;
+import android.webkit.PermissionRequest;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
 import android.webkit.SslErrorHandler;
@@ -63,6 +67,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -144,6 +149,7 @@ public class MainActivity extends Activity {
 	private static final String MODE_TABLET = "tablet";
 	private static final int REQ_FILE_CHOOSER = 1001;
 	private static final int REQ_NOTIF_PERM = 1002;
+	private static final int REQ_AUDIO_PERMISSION = 1004;
 	/**
 	 * T39：logcat tag。与既有 {@code dshr-frpc} / {@code dshr-svc} 同族命名。
 	 * 用途：把每次文件选择器的原始结果（resultCode / data 是否为空 / URI scheme+authority /
@@ -169,6 +175,8 @@ public class MainActivity extends Activity {
 	}
 
 	private FrameLayout rootLayout;
+	private LinearLayout homeColumn;
+	private LinearLayout setupColumn;
 	private ScrollView homeScroll;
 	private LinearLayout profilesBox;
 	private ScrollView setupScroll;
@@ -207,6 +215,7 @@ public class MainActivity extends Activity {
 	private WebChromeClient sessionChrome;
 	private DownloadListener sessionDownload;
 	private ValueCallback<Uri[]> fileCallback;
+	private PermissionRequest pendingAudioPermissionRequest;
 	/**
 	 * T78：重连状态探针的**防抖状态机**（连续 2 次真才"显示" / 连续 3 次假才"隐藏" /
 	 * UNKNOWN 不计数）。**只允许经 {@link #hideReconnectBannerNow()} 清零**，
@@ -573,6 +582,10 @@ public class MainActivity extends Activity {
 		// PERF-03：退后台即挂起 WebView 渲染与全 WebView JS 定时器（含 DSH 的
 		// token 流 MutationObserver/rAF、mobile.js 通知扫描），让射频/CPU 能睡；
 		// frpc 隧道与前台服务保留，会话不断，只是页面暂停。回前台见 onResume。
+		if (pendingAudioPermissionRequest != null) {
+			try { pendingAudioPermissionRequest.deny(); } catch (Throwable ignored) {}
+			pendingAudioPermissionRequest = null;
+		}
 		if (webView != null) {
 			try {
 				webView.onPause();
@@ -642,6 +655,10 @@ public class MainActivity extends Activity {
 		requestPageBackground();
 		// PERF-03：与 onPause 成对恢复；在 WEB 态补一次 inset/注入（暂停期间
 		// 键盘/旋转事件可能漏掉），已有 resumeLiveSession 保证不断整页重载。
+		if (pendingAudioPermissionRequest != null) {
+			try { pendingAudioPermissionRequest.deny(); } catch (Throwable ignored) {}
+			pendingAudioPermissionRequest = null;
+		}
 		if (webView != null) {
 			try {
 				webView.onResume();
@@ -732,6 +749,10 @@ public class MainActivity extends Activity {
 		retiringWebView = null;
 		if (fade != null && fade != webView) destroyWebViewQuietly(fade);
 		if (retire != null && retire != webView && retire != fade) destroyWebViewQuietly(retire);
+		if (pendingAudioPermissionRequest != null) {
+			try { pendingAudioPermissionRequest.deny(); } catch (Throwable ignored) {}
+			pendingAudioPermissionRequest = null;
+		}
 		if (webView != null) {
 			// AND-03：非静态内部类 AppBridge 经 addJavascriptInterface 被 WebView 持有，
 			// 不销毁则 Chromium 内核与 Activity Context 全部泄漏。顺序：摘 JS 桥
@@ -845,26 +866,124 @@ public class MainActivity extends Activity {
 		return getResources().getColor(resource, getTheme());
 	}
 
+	private Drawable flatCardDrawable(boolean dark, boolean selected, float radiusDp, float d) {
+		GradientDrawable card = new GradientDrawable();
+		card.setColor(shellColor(R.color.shell_surface));
+		card.setCornerRadius(radiusDp * d);
+		int strokeW = selected ? Math.max(2, dp(1.5f, d)) : Math.max(1, dp(1, d));
+		int strokeColor = selected
+			? (dark ? 0xFF3B82F6 : 0xFF1B66FF)
+			: shellColor(R.color.shell_border);
+		card.setStroke(strokeW, strokeColor);
+		return card;
+	}
+
+	private Drawable flatInputDrawable(boolean dark, float d) {
+		GradientDrawable bg = new GradientDrawable();
+		bg.setColor(dark ? 0xFF161619 : 0xFFF7F7F9);
+		bg.setCornerRadius(10 * d);
+		bg.setStroke(Math.max(1, dp(1, d)), shellColor(R.color.shell_border));
+		return bg;
+	}
+
+	private Drawable flatButtonDrawable(boolean dark, String style, float radiusDp, float d) {
+		GradientDrawable content = new GradientDrawable();
+		content.setCornerRadius(radiusDp * d);
+		if ("primary-button".equals(style)) {
+			content.setColor(dark ? 0xFF2563EB : 0xFF1B66FF);
+		} else if ("danger-button".equals(style)) {
+			content.setColor(dark ? 0xFF2A181D : 0xFFFEECEE);
+			content.setStroke(Math.max(1, dp(1, d)), dark ? 0xFF5A2530 : 0xFFF7C9D0);
+		} else {
+			content.setColor(dark ? 0xFF26262C : 0xFFF0F0F3);
+			content.setStroke(Math.max(1, dp(1, d)), shellColor(R.color.shell_border));
+		}
+		int ripple = "primary-button".equals(style) ? 0x26FFFFFF : (dark ? 0x1FFFFFFF : 0x10000000);
+		return new RippleDrawable(ColorStateList.valueOf(ripple), content, content);
+	}
+
+	private Drawable flatBadgeDrawable(boolean dark, float d) {
+		GradientDrawable badge = new GradientDrawable();
+		badge.setCornerRadius(6 * d);
+		badge.setColor(dark ? 0xFF1B2B48 : 0xFFEBF2FF);
+		return badge;
+	}
+
+	private LinearLayout centeredNativePage(float d, ScrollView hostScroll) {
+		LinearLayout outer = new LinearLayout(this);
+		outer.setOrientation(LinearLayout.VERTICAL);
+		outer.setGravity(android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
+		LinearLayout col = new LinearLayout(this);
+		col.setOrientation(LinearLayout.VERTICAL);
+		col.setPadding(0, dp(10, d), 0, dp(32, d));
+		outer.addView(col, new LinearLayout.LayoutParams(
+			LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+		Runnable syncWidth = () -> {
+			if (col.getWidth() < 0) return;
+			int screen = hostScroll != null && hostScroll.getWidth() > 0
+				? hostScroll.getWidth()
+				: (rootLayout != null && rootLayout.getWidth() > 0
+					? rootLayout.getWidth()
+					: getResources().getDisplayMetrics().widthPixels);
+			int target = WelcomeMetrics.cardWidthPx(screen, dp(18, d), dp(580, d));
+			ViewGroup.LayoutParams lp = col.getLayoutParams();
+			if (lp instanceof LinearLayout.LayoutParams) {
+				LinearLayout.LayoutParams flp = (LinearLayout.LayoutParams) lp;
+				if (flp.width != target || flp.gravity != android.view.Gravity.CENTER_HORIZONTAL) {
+					flp.width = target;
+					flp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+					col.setLayoutParams(flp);
+				}
+			}
+		};
+		outer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+			if (r - l != or2 - ol) syncWidth.run();
+		});
+		outer.post(syncWidth);
+		return outer;
+	}
+
 	/** 重着色而不重建表单，保留未保存的输入、焦点和滚动位置。 */
 	private void tintShell(View view) {
 		if (view == null) return;
+		boolean dark = isSystemDark();
+		float d = getResources().getDisplayMetrics().density;
 		String role = view.getTag() instanceof String ? (String) view.getTag() : "";
 		if (view instanceof ScrollView) view.setBackgroundColor(shellColor(R.color.shell_background));
-		if (view.getBackground() instanceof GradientDrawable) {
-			GradientDrawable bg = (GradientDrawable) view.getBackground();
-			boolean selected = "selected-card".equals(role);
-			boolean primary = "primary-button".equals(role);
-			bg.setColor(primary ? 0xFF1B66FF : shellColor(R.color.shell_surface));
-			bg.setStroke(dp(selected ? 2 : 1, getResources().getDisplayMetrics().density),
-				selected || primary ? 0xFF1B66FF : shellColor(R.color.shell_border));
+		if ("flat-card".equals(role) || "selected-card".equals(role)) {
+			view.setBackground(flatCardDrawable(dark, "selected-card".equals(role), 14, d));
+			view.setElevation(0f);
+		} else if ("flat-input".equals(role)) {
+			view.setBackground(flatInputDrawable(dark, d));
+		} else if ("flat-badge".equals(role)) {
+			view.setBackground(flatBadgeDrawable(dark, d));
+		} else if ("flat-divider".equals(role)) {
+			view.setBackgroundColor(shellColor(R.color.shell_border));
+		} else if ("primary-button".equals(role) || "secondary-button".equals(role) || "danger-button".equals(role)) {
+			float rad = view.getLayoutParams() != null && view.getLayoutParams().height > 0 && view.getLayoutParams().height <= dp(36, d) ? 999 : 12;
+			view.setBackground(flatButtonDrawable(dark, role, rad, d));
+		} else if ("flat-row".equals(role)) {
+			view.setBackground(new RippleDrawable(
+				ColorStateList.valueOf(dark ? 0x1FFFFFFF : 0x0F000000), null, null));
 		}
-		if (view instanceof TextView) {
+		if (view instanceof Switch) {
+			Switch sw = (Switch) view;
+			sw.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+			sw.setTrackTintList(new ColorStateList(
+				new int[][] { new int[] { android.R.attr.state_checked }, new int[0] },
+				new int[] { 0xFF1B66FF, dark ? 0x44FFFFFF : 0x26000000 }));
+		} else if (view instanceof TextView) {
 			TextView text = (TextView) view;
-			text.setTextColor("primary-button".equals(role) ? Color.WHITE
-				: shellColor("muted".equals(role) ? R.color.shell_muted : R.color.shell_text));
+			if ("primary-button".equals(role)) {
+				text.setTextColor(Color.WHITE);
+			} else if ("danger-button".equals(role) || "danger-text".equals(role)) {
+				text.setTextColor(dark ? 0xFFFB7185 : 0xFFE11D48);
+			} else if ("flat-badge".equals(role) || "badge-text".equals(role)) {
+				text.setTextColor(dark ? 0xFF60A5FA : 0xFF1B66FF);
+			} else {
+				text.setTextColor(shellColor("muted".equals(role) ? R.color.shell_muted : R.color.shell_text));
+			}
 			text.setHintTextColor(shellColor(R.color.shell_muted));
-			if (text instanceof EditText) text.setBackgroundTintList(
-				android.content.res.ColorStateList.valueOf(shellColor(R.color.shell_muted)));
 		}
 		if (view instanceof android.view.ViewGroup) {
 			android.view.ViewGroup group = (android.view.ViewGroup) view;
@@ -872,103 +991,154 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	// ---------- 首页：配置组卡片 ----------
+	private LinearLayout sectionHeader(String label, String actionText, Runnable onAction, float d) {
+		LinearLayout row = new LinearLayout(this);
+		row.setOrientation(LinearLayout.HORIZONTAL);
+		row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+		row.setPadding(dp(4, d), dp(18, d), dp(2, d), dp(8, d));
+		TextView title = new TextView(this);
+		title.setText(label);
+		title.setTextSize(13);
+		title.setTypeface(null, android.graphics.Typeface.BOLD);
+		title.setTag("muted");
+		row.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+		if (actionText != null && onAction != null) {
+			Button btn = styledButton(actionText, false, d);
+			btn.setTextSize(13);
+			btn.setPadding(dp(14, d), 0, dp(14, d), 0);
+			btn.setOnClickListener(v -> onAction.run());
+			row.addView(btn, new LinearLayout.LayoutParams(
+				LinearLayout.LayoutParams.WRAP_CONTENT, dp(34, d)));
+		}
+		return row;
+	}
+
+	private View flatDividerView(float d) {
+		View line = new View(this);
+		line.setTag("flat-divider");
+		line.setBackgroundColor(shellColor(R.color.shell_border));
+		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+			LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.75f, d)));
+		lp.leftMargin = dp(16, d);
+		lp.rightMargin = dp(16, d);
+		line.setLayoutParams(lp);
+		return line;
+	}
+
+	private View flatActionRow(String label, boolean danger, String trailing, Runnable onClick, float d) {
+		LinearLayout row = new LinearLayout(this);
+		row.setOrientation(LinearLayout.HORIZONTAL);
+		row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+		row.setPadding(dp(16, d), dp(14, d), dp(16, d), dp(14, d));
+		row.setTag("flat-row");
+		row.setClickable(true);
+		row.setFocusable(true);
+		row.setOnClickListener(v -> onClick.run());
+		TextView tv = new TextView(this);
+		tv.setText(label);
+		tv.setTextSize(15);
+		if (danger) tv.setTag("danger-text");
+		row.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+		if (trailing != null && !trailing.isEmpty()) {
+			TextView arrow = new TextView(this);
+			arrow.setText(trailing);
+			arrow.setTextSize(18);
+			arrow.setTag("muted");
+			row.addView(arrow);
+		}
+		return row;
+	}
+
+	// ---------- 首页：官方纯色扁平连接设置 ----------
 
 	private void buildHomeView() {
 		float d = getResources().getDisplayMetrics().density;
-		int side = dp(18, d);
+		ScrollView scroll = insetScroll(null);
+		LinearLayout outer = centeredNativePage(d, scroll);
+		scroll.addView(outer);
+		LinearLayout box = (LinearLayout) outer.getChildAt(0);
+		homeColumn = box;
 
-		LinearLayout box = new LinearLayout(this);
-		box.setOrientation(LinearLayout.VERTICAL);
-		box.setPadding(side, dp(8, d), side, dp(28, d));
+		LinearLayout headerRow = new LinearLayout(this);
+		headerRow.setOrientation(LinearLayout.HORIZONTAL);
+		headerRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+		headerRow.setPadding(dp(4, d), dp(10, d), dp(4, d), dp(4, d));
 
 		TextView title = new TextView(this);
-		title.setText("DSH Remote");
-		title.setTextSize(24);
+		title.setText("连接设置");
+		title.setTextSize(26);
 		title.setTypeface(null, android.graphics.Typeface.BOLD);
-		title.setPadding(0, dp(12, d), 0, dp(4, d));
-		box.addView(title);
+		headerRow.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+		box.addView(headerRow);
 
-		TextView subtitle = hintText("点一张配置组即可切换并连接。四项与电脑插件设置一致：VPS 地址、控制端口、登录密钥、访客密钥。", d);
-		box.addView(subtitle);
-
-		resumeSessionBtn = styledButton("返回当前会话", true, d);
+		resumeSessionBtn = styledButton("← 返回当前会话", true, d);
 		resumeSessionBtn.setVisibility(View.GONE);
 		resumeSessionBtn.setOnClickListener(v -> resumeSession());
 		LinearLayout.LayoutParams resumeParams = new LinearLayout.LayoutParams(
 			LinearLayout.LayoutParams.MATCH_PARENT, dp(48, d));
 		resumeParams.topMargin = dp(12, d);
-		resumeParams.bottomMargin = dp(4, d);
 		box.addView(resumeSessionBtn, resumeParams);
 
+		tvTunnelState = new TextView(this);
+		tvTunnelState.setTextSize(12.5f);
+		tvTunnelState.setTag("muted");
+		tvTunnelState.setPadding(dp(4, d), dp(6, d), dp(4, d), dp(2, d));
+		tvTunnelState.setVisibility(View.GONE);
+		box.addView(tvTunnelState);
+
+		box.addView(sectionHeader("隧道服务器", "+ 添加", () -> showEditor(null), d));
 		profilesBox = new LinearLayout(this);
 		profilesBox.setOrientation(LinearLayout.VERTICAL);
 		box.addView(profilesBox);
 
-		Button add = styledButton("添加配置组", true, d);
-		add.setOnClickListener(v -> showEditor(null));
-		LinearLayout.LayoutParams addParams = new LinearLayout.LayoutParams(
-			LinearLayout.LayoutParams.MATCH_PARENT, dp(48, d));
-		addParams.topMargin = dp(16, d);
-		box.addView(add, addParams);
-
-		tvTunnelState = new TextView(this);
-		tvTunnelState.setTextSize(13);
-		tvTunnelState.setPadding(0, dp(10, d), 0, 0);
-		box.addView(tvTunnelState);
-
-		// T117：**设置页那行可见诊断块整块删除**（用户口径原话：「请你顺手把你之前加的那些测试用的
-		// 内容删了吧，免得徒增耗电。比如这串诊断字样」——指的就是下面这段 9 行计数器/键值对）。
-		// 采集与记账**一个字没删**（PinnedFetch 并发闸、StaticDiskCache 落盘缓存、TunnelPath 路径
-		// 记账、探针拍数全都照跑），只是不再往屏上画；同样的信息改由 logcat 标签 {@link #DIAG_TAG}
-		// 输出，且**只在值变化时打**（见 {@link #emitDiagLog}）。取回方式见 android/README.md。
-		// 保留的是**人话级提示**（tvTunnelState：「隧道仍在运行…」）与失败原因/重试入口。
-
-		LinearLayout direct = card(d);
-		direct.addView(cardTitle("直连入口或局域网", d));
-		direct.addView(hintText("保存多个 HTTPS 网关节点；连接和重试均不启动 FRP。", d));
+		box.addView(sectionHeader("直连节点", "+ 添加", () -> showDirectEditor(null), d));
 		directNodesBox = new LinearLayout(this);
 		directNodesBox.setOrientation(LinearLayout.VERTICAL);
-		direct.addView(directNodesBox);
-		Button addDirect = styledButton("添加直连节点", true, d);
-		addDirect.setOnClickListener(v -> showDirectEditor(null));
-		direct.addView(addDirect, new LinearLayout.LayoutParams(
-			LinearLayout.LayoutParams.MATCH_PARENT, dp(44, d)));
-		box.addView(direct, cardParams(d));
+		box.addView(directNodesBox);
 
+		box.addView(sectionHeader("偏好与维护", null, null, d));
 		LinearLayout maintain = card(d);
-		maintain.addView(cardTitle("连接维护", d));
-		android.widget.CheckBox preconnect = new android.widget.CheckBox(this);
-		preconnect.setText("后台自动连接同一中转上的其他服务器");
+		maintain.setPadding(0, dp(4, d), 0, dp(4, d));
+
+		LinearLayout preRow = new LinearLayout(this);
+		preRow.setOrientation(LinearLayout.HORIZONTAL);
+		preRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+		preRow.setPadding(dp(16, d), dp(12, d), dp(16, d), dp(12, d));
+		LinearLayout preCopy = new LinearLayout(this);
+		preCopy.setOrientation(LinearLayout.VERTICAL);
+		TextView preLabel = new TextView(this);
+		preLabel.setText("后台预连同中转服务器");
+		preLabel.setTextSize(15);
+		TextView preSub = new TextView(this);
+		preSub.setText("切换同中转节点无需等待重连");
+		preSub.setTextSize(12);
+		preSub.setTag("muted");
+		preCopy.addView(preLabel);
+		preCopy.addView(preSub);
+		preRow.addView(preCopy, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+		Switch preconnect = new Switch(this);
 		preconnect.setChecked(ProfileStore.preconnectSameFrps(prefs()));
 		preconnect.setOnCheckedChangeListener((button, checked) -> {
 			prefs().edit().putBoolean(ProfileStore.KEY_PRECONNECT_SAME_FRPS, checked).apply();
 			if (TunnelService.isRunning()) requestFleet(false);
 		});
-		maintain.addView(preconnect);
-		maintain.addView(hintText("默认打开。同一台中转上多挂几台，心跳还是一份。这些服务器的端口会先挂好，进入会话后切换不用再显示正在连接。关掉后只连接当前这一台。", d));
-		Button disconnect = styledButton("停止隧道", false, d);
-		disconnect.setOnClickListener(v -> stopTunnel());
-		maintain.addView(disconnect, new LinearLayout.LayoutParams(
-			LinearLayout.LayoutParams.MATCH_PARENT, dp(44, d)));
-		Button clear = styledButton("清除本机授权数据", false, d);
-		clear.setOnClickListener(v -> clearDeviceData());
-		LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(
-			LinearLayout.LayoutParams.MATCH_PARENT, dp(44, d));
-		clearParams.topMargin = dp(10, d);
-		maintain.addView(clear, clearParams);
-		Button about = styledButton("关于 DSH Remote", false, d);
-		about.setOnClickListener(v -> showAbout());
-		LinearLayout.LayoutParams aboutParams = new LinearLayout.LayoutParams(
-			LinearLayout.LayoutParams.MATCH_PARENT, dp(44, d));
-		aboutParams.topMargin = dp(10, d);
-		maintain.addView(about, aboutParams);
-		box.addView(maintain, cardParams(d));
+		preRow.addView(preconnect);
+		maintain.addView(preRow);
 
-		homeScroll = insetScroll(box);
+		maintain.addView(flatDividerView(d));
+		maintain.addView(flatActionRow("停止隧道", false, null, () -> stopTunnel(), d));
+		maintain.addView(flatDividerView(d));
+		maintain.addView(flatActionRow("清除本机授权数据", true, null, () -> clearDeviceData(), d));
+		maintain.addView(flatDividerView(d));
+		maintain.addView(flatActionRow("关于 DSH Remote", false, "›", () -> showAbout(), d));
+		box.addView(maintain, new LinearLayout.LayoutParams(
+			LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+		homeScroll = scroll;
 		homeScroll.setVisibility(View.GONE);
 		rootLayout.addView(homeScroll,
 			new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+		tintShell(homeScroll);
 	}
 
 	/**
@@ -1328,43 +1498,88 @@ public class MainActivity extends Activity {
 		String activeId = ProfileStore.getActiveId(prefs());
 		if (profiles.isEmpty()) {
 			LinearLayout empty = card(d);
-			empty.addView(hintText("还没有配置组。点下方按钮添加，四项与电脑「设置 → 插件 → DSH Remote」一致。", d));
-			profilesBox.addView(empty, cardParams(d));
+			TextView emptyMsg = hintText("暂无隧道服务器，点右上角「+ 添加」配置。", d);
+			emptyMsg.setPadding(0, 0, 0, 0);
+			empty.addView(emptyMsg);
+			profilesBox.addView(empty, new LinearLayout.LayoutParams(
+				LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+			tintShell(profilesBox);
 			return;
 		}
-		for (final ProfileStore.Profile profile : profiles) {
+		for (int i = 0; i < profiles.size(); i++) {
+			final ProfileStore.Profile profile = profiles.get(i);
 			boolean active = profile.id.equals(activeId);
 			LinearLayout item = card(d);
-			if (active) {
-				GradientDrawable bg = new GradientDrawable();
-				bg.setColor(0xFFFFFFFF);
-				bg.setCornerRadius(14 * d);
-				bg.setStroke(Math.max(2, dp(2, d)), 0xFF1B66FF);
-				item.setBackground(bg);
-				item.setTag("selected-card");
-			}
-			TextView name = cardTitle(TextUtils.isEmpty(profile.name) ? profile.serverAddr : profile.name, d);
-			item.addView(name);
-			TextView meta = hintText(profile.serverAddr + ":" + profile.serverPort
-				+ (active ? "  ·  当前" : ""), d);
-			item.addView(meta);
+			if (active) item.setTag("selected-card");
+			item.setPadding(dp(16, d), dp(14, d), dp(14, d), dp(14, d));
 
-			LinearLayout actions = new LinearLayout(this);
-			actions.setOrientation(LinearLayout.HORIZONTAL);
-			actions.setPadding(0, dp(4, d), 0, 0);
-			Button open = styledButton("连接", true, d);
-			open.setOnClickListener(v -> connectProfile(profile));
-			LinearLayout.LayoutParams openParams = new LinearLayout.LayoutParams(0, dp(42, d), 1f);
-			actions.addView(open, openParams);
+			LinearLayout row = new LinearLayout(this);
+			row.setOrientation(LinearLayout.HORIZONTAL);
+			row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+			View dot = new View(this);
+			GradientDrawable dotBg = new GradientDrawable();
+			dotBg.setShape(GradientDrawable.OVAL);
+			dotBg.setColor(active ? 0xFF38A677 : 0xFF9CA3AF);
+			dot.setBackground(dotBg);
+			LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8, d), dp(8, d));
+			dotLp.rightMargin = dp(10, d);
+			row.addView(dot, dotLp);
+
+			LinearLayout copy = new LinearLayout(this);
+			copy.setOrientation(LinearLayout.VERTICAL);
+
+			LinearLayout titleRow = new LinearLayout(this);
+			titleRow.setOrientation(LinearLayout.HORIZONTAL);
+			titleRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+			TextView name = new TextView(this);
+			name.setText(TextUtils.isEmpty(profile.name) ? profile.serverAddr : profile.name);
+			name.setTextSize(15.5f);
+			name.setTypeface(null, android.graphics.Typeface.BOLD);
+			name.setSingleLine(true);
+			name.setEllipsize(TextUtils.TruncateAt.END);
+			titleRow.addView(name, new LinearLayout.LayoutParams(
+				LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+			if (active) {
+				TextView badge = new TextView(this);
+				badge.setText("当前");
+				badge.setTextSize(11);
+				badge.setTypeface(null, android.graphics.Typeface.BOLD);
+				badge.setTag("flat-badge");
+				badge.setPadding(dp(8, d), dp(2, d), dp(8, d), dp(2, d));
+				LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+				bp.leftMargin = dp(8, d);
+				titleRow.addView(badge, bp);
+			}
+			copy.addView(titleRow);
+
+			TextView meta = new TextView(this);
+			meta.setText(profile.serverAddr + ":" + profile.serverPort);
+			meta.setTextSize(12.5f);
+			meta.setTag("muted");
+			meta.setPadding(0, dp(3, d), 0, 0);
+			copy.addView(meta);
+
+			row.addView(copy, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
 			Button edit = styledButton("编辑", false, d);
+			edit.setTextSize(13);
+			edit.setPadding(dp(14, d), 0, dp(14, d), 0);
 			edit.setOnClickListener(v -> showEditor(profile));
-			LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(0, dp(42, d), 1f);
-			editParams.leftMargin = dp(8, d);
-			actions.addView(edit, editParams);
-			item.addView(actions);
+			LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
+				LinearLayout.LayoutParams.WRAP_CONTENT, dp(34, d));
+			editLp.leftMargin = dp(10, d);
+			row.addView(edit, editLp);
+
+			item.addView(row);
 			item.setOnClickListener(v -> connectProfile(profile));
-			profilesBox.addView(item, cardParams(d));
+			LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+				LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+			if (i > 0) lp.topMargin = dp(10, d);
+			profilesBox.addView(item, lp);
 		}
+		tintShell(profilesBox);
 	}
 
 	private void refreshDirectNodes() {
@@ -1373,26 +1588,88 @@ public class MainActivity extends Activity {
 		float d = getResources().getDisplayMetrics().density;
 		String lastId = prefs().getString(ProfileStore.KEY_DIRECT_ACTIVE, "");
 		List<ProfileStore.DirectNode> nodes = ProfileStore.listDirect(prefs());
-		if (nodes.isEmpty()) directNodesBox.addView(hintText("还没有直连节点，点击下方添加。", d));
-		for (ProfileStore.DirectNode node : nodes) {
+		if (nodes.isEmpty()) {
+			LinearLayout empty = card(d);
+			TextView emptyMsg = hintText("暂无直连节点，可直接添加局域网或域名 HTTPS 网关。", d);
+			emptyMsg.setPadding(0, 0, 0, 0);
+			empty.addView(emptyMsg);
+			directNodesBox.addView(empty, new LinearLayout.LayoutParams(
+				LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+			tintShell(directNodesBox);
+			return;
+		}
+		for (int i = 0; i < nodes.size(); i++) {
+			final ProfileStore.DirectNode node = nodes.get(i);
+			boolean selected = node.id.equals(lastId);
 			LinearLayout item = card(d);
-			if (node.id.equals(lastId)) item.setTag("selected-card");
-			item.addView(cardTitle(node.name.isEmpty() ? node.url : node.name, d));
-			item.addView(hintText(node.url + (node.id.equals(lastId) ? "  ·  上次选择" : ""), d));
-			LinearLayout actions = new LinearLayout(this);
-			actions.setOrientation(LinearLayout.HORIZONTAL);
-			Button connect = styledButton("连接", true, d);
-			connect.setOnClickListener(v -> connectDirectNode(node));
-			actions.addView(connect, new LinearLayout.LayoutParams(0, dp(42, d), 1));
+			if (selected) item.setTag("selected-card");
+			item.setPadding(dp(16, d), dp(14, d), dp(14, d), dp(14, d));
+
+			LinearLayout row = new LinearLayout(this);
+			row.setOrientation(LinearLayout.HORIZONTAL);
+			row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+			View dot = new View(this);
+			GradientDrawable dotBg = new GradientDrawable();
+			dotBg.setShape(GradientDrawable.OVAL);
+			dotBg.setColor(selected ? 0xFF38A677 : 0xFF9CA3AF);
+			dot.setBackground(dotBg);
+			LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8, d), dp(8, d));
+			dotLp.rightMargin = dp(10, d);
+			row.addView(dot, dotLp);
+
+			LinearLayout copy = new LinearLayout(this);
+			copy.setOrientation(LinearLayout.VERTICAL);
+
+			LinearLayout titleRow = new LinearLayout(this);
+			titleRow.setOrientation(LinearLayout.HORIZONTAL);
+			titleRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+			TextView name = new TextView(this);
+			name.setText(node.name.isEmpty() ? node.url : node.name);
+			name.setTextSize(15.5f);
+			name.setTypeface(null, android.graphics.Typeface.BOLD);
+			name.setSingleLine(true);
+			name.setEllipsize(TextUtils.TruncateAt.END);
+			titleRow.addView(name);
+			if (selected) {
+				TextView badge = new TextView(this);
+				badge.setText("上次");
+				badge.setTextSize(11);
+				badge.setTypeface(null, android.graphics.Typeface.BOLD);
+				badge.setTag("flat-badge");
+				badge.setPadding(dp(8, d), dp(2, d), dp(8, d), dp(2, d));
+				LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+					LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+				bp.leftMargin = dp(8, d);
+				titleRow.addView(badge, bp);
+			}
+			copy.addView(titleRow);
+
+			TextView meta = new TextView(this);
+			meta.setText(node.url);
+			meta.setTextSize(12.5f);
+			meta.setTag("muted");
+			meta.setSingleLine(true);
+			meta.setEllipsize(TextUtils.TruncateAt.END);
+			meta.setPadding(0, dp(3, d), 0, 0);
+			copy.addView(meta);
+
+			row.addView(copy, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
 			Button edit = styledButton("编辑", false, d);
+			edit.setTextSize(13);
+			edit.setPadding(dp(14, d), 0, dp(14, d), 0);
 			edit.setOnClickListener(v -> showDirectEditor(node));
-			LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(0, dp(42, d), 1);
-			ep.leftMargin = dp(8, d);
-			actions.addView(edit, ep);
-			item.addView(actions);
+			LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
+				LinearLayout.LayoutParams.WRAP_CONTENT, dp(34, d));
+			editLp.leftMargin = dp(10, d);
+			row.addView(edit, editLp);
+
+			item.addView(row);
 			item.setOnClickListener(v -> connectDirectNode(node));
-			LinearLayout.LayoutParams ip = cardParams(d);
-			ip.bottomMargin = dp(12, d);
+			LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(
+				LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+			if (i > 0) ip.topMargin = dp(10, d);
 			directNodesBox.addView(item, ip);
 		}
 		tintShell(directNodesBox);
@@ -1457,67 +1734,74 @@ public class MainActivity extends Activity {
 
 	private void buildEditView() {
 		float d = getResources().getDisplayMetrics().density;
-		int side = dp(18, d);
-
-		LinearLayout box = new LinearLayout(this);
-		box.setOrientation(LinearLayout.VERTICAL);
-		box.setPadding(side, dp(8, d), side, dp(28, d));
+		ScrollView scroll = insetScroll(null);
+		LinearLayout outer = centeredNativePage(d, scroll);
+		scroll.addView(outer);
+		LinearLayout box = (LinearLayout) outer.getChildAt(0);
+		setupColumn = box;
 
 		Button back = styledButton("← 返回", false, d);
-		back.setPadding(dp(14, d), 0, dp(18, d), 0);
+		back.setTextSize(13.5f);
+		back.setPadding(dp(14, d), 0, dp(16, d), 0);
 		back.setOnClickListener(v -> leaveEditor());
 		box.addView(back, new LinearLayout.LayoutParams(
-			LinearLayout.LayoutParams.WRAP_CONTENT, dp(40, d)));
+			LinearLayout.LayoutParams.WRAP_CONTENT, dp(36, d)));
 
 		TextView title = new TextView(this);
-		title.setText("配置组");
+		title.setText("隧道配置组");
 		title.setTextSize(24);
 		title.setTypeface(null, android.graphics.Typeface.BOLD);
-		title.setPadding(0, dp(12, d), 0, dp(4, d));
+		title.setPadding(dp(4, d), dp(14, d), dp(4, d), dp(4, d));
 		box.addView(title);
-		box.addView(hintText("与电脑插件设置相同：VPS、控制端口、隧道名、登录密钥、访客密钥。本地端口由网关固定为 18443，无需填写。", d));
+		box.addView(hintText("与电脑端「DSH Remote」插件面板保持一致；本地网关端口固定为 18443。", d));
 
 		LinearLayout form = card(d);
 		etName = labeled(form, "名称", "例如 家里电脑", d, InputType.TYPE_CLASS_TEXT);
 		etServer = labeled(form, "VPS 地址", "与电脑端一致，例如 1.2.3.4", d,
 			InputType.TYPE_TEXT_VARIATION_URI);
-		etCport = labeled(form, "控制端口", "frps bindPort，通常 7000", d, InputType.TYPE_CLASS_NUMBER);
-		etTunnel = labeled(form, "隧道名", "与电脑插件一致，默认 dsh-remote", d, InputType.TYPE_CLASS_TEXT);
-		etToken = labeled(form, "登录密钥", "与 VPS frps.toml 的 auth.token 一致", d,
+
+		LinearLayout portTunnelPair = new LinearLayout(this);
+		portTunnelPair.setOrientation(LinearLayout.HORIZONTAL);
+		LinearLayout cportCol = new LinearLayout(this);
+		cportCol.setOrientation(LinearLayout.VERTICAL);
+		etCport = labeled(cportCol, "控制端口", "默认 7000", d, InputType.TYPE_CLASS_NUMBER);
+		LinearLayout tunnelCol = new LinearLayout(this);
+		tunnelCol.setOrientation(LinearLayout.VERTICAL);
+		etTunnel = labeled(tunnelCol, "隧道名", "dsh-remote", d, InputType.TYPE_CLASS_TEXT);
+		portTunnelPair.addView(cportCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.42f));
+		LinearLayout.LayoutParams tColLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.58f);
+		tColLp.leftMargin = dp(10, d);
+		portTunnelPair.addView(tunnelCol, tColLp);
+		form.addView(portTunnelPair);
+
+		etToken = labeled(form, "登录密钥", "与 VPS frps.toml auth.token 一致", d,
 			InputType.TYPE_TEXT_VARIATION_PASSWORD);
 		etSk = labeled(form, "访客密钥", "与电脑插件里的访客密钥一致", d,
 			InputType.TYPE_TEXT_VARIATION_PASSWORD);
 		box.addView(form, cardParams(d));
 
-		// ── T104：打洞策略人工二选一 ─────────────────────────────────────────
-		// 用户要的是「自由选择打洞还是中转」。两档的**含义**必须写在脸面上，
-		// 代价也要说清（只用中转：建连更快更确定，但数据经过 VPS）。
-		// 哪一档成立由**电脑端形态**决定（来自导入链接的 mode），不成立的档
-		// 按用户要求「如实标注/禁用 + 给出理由」，绝不做成"看起来能点、点了连不上"。
 		LinearLayout strategyCard = card(d);
-		strategyCard.addView(cardTitle("打洞策略（二选一）", d));
-		strategyCard.addView(hintText("打洞优先：先试 P2P 直连，5 秒打不通就自动回退中转。"
-			+ "只用中转：不试打洞，直接经 VPS 中转——建连更快更确定，但数据经过 VPS。", d));
+		strategyCard.addView(cardTitle("连接策略", d));
 		LinearLayout strategyRow = new LinearLayout(this);
 		strategyRow.setOrientation(LinearLayout.HORIZONTAL);
 		stratP2pBtn = styledButton("打洞优先", true, d);
 		stratP2pBtn.setOnClickListener(v -> setEditingStrategy(VisitorConfig.STRATEGY_P2P));
-		strategyRow.addView(stratP2pBtn, new LinearLayout.LayoutParams(0, dp(44, d), 1f));
+		strategyRow.addView(stratP2pBtn, new LinearLayout.LayoutParams(0, dp(42, d), 1f));
 		stratRelayBtn = styledButton("只用中转", false, d);
 		stratRelayBtn.setOnClickListener(v -> setEditingStrategy(VisitorConfig.STRATEGY_RELAY));
-		LinearLayout.LayoutParams relayParams = new LinearLayout.LayoutParams(0, dp(44, d), 1f);
+		LinearLayout.LayoutParams relayParams = new LinearLayout.LayoutParams(0, dp(42, d), 1f);
 		relayParams.leftMargin = dp(8, d);
 		strategyRow.addView(stratRelayBtn, relayParams);
 		strategyCard.addView(strategyRow);
 		strategyNote = new TextView(this);
-		strategyNote.setTextSize(13);
+		strategyNote.setTextSize(12.5f);
 		strategyNote.setTag("muted");
 		strategyNote.setLineSpacing(0, 1.25f);
-		strategyNote.setPadding(0, dp(8, d), 0, 0);
+		strategyNote.setPadding(0, dp(10, d), 0, 0);
 		strategyCard.addView(strategyNote);
 		box.addView(strategyCard, cardParams(d));
 
-		Button save = styledButton("保存", true, d);
+		Button save = styledButton("保存配置", true, d);
 		save.setOnClickListener(v -> saveEditor());
 		LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(
 			LinearLayout.LayoutParams.MATCH_PARENT, dp(48, d));
@@ -1525,15 +1809,17 @@ public class MainActivity extends Activity {
 		box.addView(save, saveParams);
 
 		Button del = styledButton("删除此配置组", false, d);
+		del.setTag("danger-button");
 		del.setOnClickListener(v -> deleteEditingProfile());
 		LinearLayout.LayoutParams delParams = new LinearLayout.LayoutParams(
 			LinearLayout.LayoutParams.MATCH_PARENT, dp(44, d));
 		delParams.topMargin = dp(10, d);
 		box.addView(del, delParams);
 
-		setupScroll = insetScroll(box);
+		setupScroll = scroll;
 		rootLayout.addView(setupScroll,
 			new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+		tintShell(setupScroll);
 	}
 
 	// ---------- T104：打洞策略二选一 ----------
@@ -1600,42 +1886,20 @@ public class MainActivity extends Activity {
 		if (strategyNote != null) strategyNote.setText(note);
 	}
 
-	/** T104：二选一按钮的选中态配色（与 styledButton 的 primary/secondary 同一套）。 */
+	/** T104：二选一按钮的选中态配色（与 styledButton 官方纯色扁平同一套）。 */
 	private void applyChoiceStyle(Button button, boolean selected) {
 		float d = getResources().getDisplayMetrics().density;
-		GradientDrawable background = new GradientDrawable();
-		background.setCornerRadius(10 * d);
-		if (selected) {
-			background.setColor(0xFF1B66FF);
-			button.setTextColor(0xFFFFFFFF);
-		} else {
-			background.setColor(0xFFFFFFFF);
-			background.setStroke(Math.max(1, dp(1, d)), 0xFFD9DBE0);
-			button.setTextColor(0xFF1B1B1F);
-		}
-		button.setBackground(background);
-		button.setTag(selected ? "primary-button" : "secondary-button");
+		String role = selected ? "primary-button" : "secondary-button";
+		button.setTag(role);
+		button.setBackground(flatButtonDrawable(isSystemDark(), role, 12, d));
+		button.setTextColor(selected ? Color.WHITE : shellColor(R.color.shell_text));
 	}
 
 	private ScrollView insetScroll(View child) {
 		ScrollView scroll = new ScrollView(this);
-		scroll.addView(child);
-		scroll.setBackgroundColor(0xFFF2F3F6);
+		if (child != null) scroll.addView(child);
+		scroll.setBackgroundColor(shellColor(R.color.shell_background));
 		scroll.setVisibility(View.GONE);
-		// ── T109（P1-1）：设置页必须**消费**触摸 ───────────────────────────────
-		// 改前这两个页面（homeScroll / setupScroll）都是 MATCH_PARENT 的 ScrollView，
-		// 自身不可点、内容又不滚动 ⇒ 落在"没有控件的地方"（标题、卡片间隙）的那次
-		// ACTION_DOWN 一路返回 false，ViewGroup 继续往下层兄弟派发 ⇒ 落到背后的 WebView
-		// （V1 实测：长按鲸鱼进设置页后，点标题处 = 背后鲸鱼位置，抽屉被 toggle
-		// expanded 0→1，设置页自己纹丝不动：scratch/v1/whale-tap-after.json）。
-		//
-		// 修法只加这一行：clickable 的 View 在 onTouchEvent 里对 ACTION_DOWN 返回 true
-		// ⇒ 这次手势被本 View 吃掉，不再回溯到兄弟节点。
-		// 为什么**不破坏**既有点击控件与滚动：
-		//   · 子 View 派发顺序在 ViewGroup.dispatchTouchEvent 里**先于**自身 onTouchEvent
-		//     （先给能接的 child，谁都不要才轮到自己）⇒ 按钮/输入框的点击一个字都不变；
-		//   · ScrollView 的滚动走 onInterceptTouchEvent + onTouchEvent 的既有路径，
-		//     与 clickable 无关（clickable 只决定"没人要时要不要自己吃掉"）。
 		scroll.setClickable(true);
 		scroll.setOnApplyWindowInsetsListener((view, insets) -> {
 			applyNativeScrollInsets((ScrollView) view);
@@ -1692,14 +1956,13 @@ public class MainActivity extends Activity {
 	}
 
 	private LinearLayout card(float d) {
+		boolean dark = isSystemDark();
 		LinearLayout card = new LinearLayout(this);
 		card.setOrientation(LinearLayout.VERTICAL);
-		card.setPadding(dp(16, d), dp(14, d), dp(16, d), dp(16, d));
-		GradientDrawable background = new GradientDrawable();
-		background.setColor(0xFFFFFFFF);
-		background.setCornerRadius(14 * d);
-		background.setStroke(Math.max(1, dp(1, d)), 0xFFE4E5E9);
-		card.setBackground(background);
+		card.setPadding(dp(16, d), dp(16, d), dp(16, d), dp(16, d));
+		card.setBackground(flatCardDrawable(dark, false, 14, d));
+		card.setElevation(0f);
+		card.setTag("flat-card");
 		return card;
 	}
 
@@ -1715,11 +1978,13 @@ public class MainActivity extends Activity {
 		t.setText(text);
 		t.setTextSize(15);
 		t.setTypeface(null, android.graphics.Typeface.BOLD);
-		t.setPadding(0, 0, 0, dp(6, d));
+		t.setPadding(0, 0, 0, dp(8, d));
 		return t;
 	}
 
 	private Button styledButton(String text, boolean primary, float d) {
+		boolean dark = isSystemDark();
+		String role = primary ? "primary-button" : "secondary-button";
 		Button button = new Button(this);
 		button.setText(text);
 		button.setAllCaps(false);
@@ -1730,18 +1995,9 @@ public class MainActivity extends Activity {
 		button.setMinimumHeight(0);
 		button.setStateListAnimator(null);
 		button.setPadding(dp(14, d), 0, dp(14, d), 0);
-		GradientDrawable background = new GradientDrawable();
-		background.setCornerRadius(10 * d);
-		if (primary) {
-			background.setColor(0xFF1B66FF);
-			button.setTextColor(0xFFFFFFFF);
-		} else {
-			background.setColor(0xFFFFFFFF);
-			background.setStroke(Math.max(1, dp(1, d)), 0xFFD9DBE0);
-			button.setTextColor(0xFF1B1B1F);
-		}
-		button.setBackground(background);
-		button.setTag(primary ? "primary-button" : "secondary-button");
+		button.setBackground(flatButtonDrawable(dark, role, 12, d));
+		button.setTextColor(primary ? Color.WHITE : shellColor(R.color.shell_text));
+		button.setTag(role);
 		return button;
 	}
 
@@ -1750,22 +2006,31 @@ public class MainActivity extends Activity {
 		t.setText(text);
 		t.setTextSize(13);
 		t.setTag("muted");
-		t.setLineSpacing(0, 1.25f);
-		t.setPadding(0, 0, 0, (int) (10 * d));
+		t.setLineSpacing(0, 1.3f);
+		t.setPadding(dp(4, d), 0, dp(4, d), dp(10, d));
 		return t;
 	}
 
 	private EditText labeled(LinearLayout parent, String label, String hint, float d, int inputType) {
+		boolean dark = isSystemDark();
 		TextView t = new TextView(this);
 		t.setText(label);
-		t.setTextSize(13);
-		t.setPadding(0, (int) (12 * d), 0, (int) (2 * d));
+		t.setTextSize(12.5f);
+		t.setTag("muted");
+		t.setPadding(dp(2, d), dp(10, d), 0, dp(4, d));
 		parent.addView(t);
 		EditText e = new EditText(this);
 		e.setHint(hint);
 		e.setInputType(inputType);
 		e.setSingleLine(true);
-		parent.addView(e);
+		e.setTextSize(14.5f);
+		e.setTag("flat-input");
+		e.setBackground(flatInputDrawable(dark, d));
+		e.setPadding(dp(12, d), 0, dp(12, d), 0);
+		LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
+			LinearLayout.LayoutParams.MATCH_PARENT, dp(42, d));
+		ep.bottomMargin = dp(2, d);
+		parent.addView(e, ep);
 		return e;
 	}
 
@@ -1791,8 +2056,13 @@ public class MainActivity extends Activity {
 			return;
 		}
 		hideWelcome();
+		if (tvTunnelState != null) tvTunnelState.setVisibility(View.GONE);
 		if (homeScroll != null) homeScroll.setVisibility(View.VISIBLE);
 		if (setupScroll != null) setupScroll.setVisibility(View.GONE);
+		if (pendingAudioPermissionRequest != null) {
+			try { pendingAudioPermissionRequest.deny(); } catch (Throwable ignored) {}
+			pendingAudioPermissionRequest = null;
+		}
 		if (webView != null) {
 			suppressGatewayErrorsBriefly();
 			webView.stopLoading();
@@ -1826,17 +2096,13 @@ public class MainActivity extends Activity {
 		if (resumeSessionBtn != null) {
 			resumeSessionBtn.setVisibility(canResumeSession ? View.VISIBLE : View.GONE);
 		}
-		if (tvTunnelState != null && canResumeSession) {
-			// T102：文案**不再承诺系统返回键**。
-			//
-			// 改前这里按「本次是不是从返回键路径进来」的那个一次性标记分两支：返回键路径进来的
-			// 那一支只承诺上方按钮，其余入口那一支多承诺了一句「系统返回键也能继续」。T102 取消了
-			// 「返回键进设置页」，设置页只剩显式入口（平板长按品牌区 / 设置按钮 / 通知动作 /
-			// AppBridge.openSettings），而返回键语义与「本次怎么进来的」已经无关，再按入口分叉
-			// 就是**把行为差异写进文案**（历史上正是这条分歧导致 T48/T58/T59/T65 反复踩坑）。
-			// 因此收敛成**唯一一句**：只承诺上方按钮。少承诺不会误导（返回键在这里仍回会话，
-			// 见 handleAppBack() 的 HOME 分支），多承诺才会。
-			tvTunnelState.setText("隧道仍在运行。点上方「返回当前会话」继续，无需重新连接。");
+		if (tvTunnelState != null) {
+			if (canResumeSession) {
+				tvTunnelState.setText("隧道仍在运行。点上方「返回当前会话」继续，无需重新连接。");
+				tvTunnelState.setVisibility(View.VISIBLE);
+			} else {
+				tvTunnelState.setVisibility(View.GONE);
+			}
 		}
 		hideWelcome();
 		if (homeScroll != null) homeScroll.setVisibility(View.VISIBLE);
@@ -3639,6 +3905,21 @@ public class MainActivity extends Activity {
 					return false;
 				}
 			}
+
+			@Override
+			public void onPermissionRequest(PermissionRequest request) {
+				if (request == null) return;
+				runOnUiThread(() -> handleWebPermissionRequest(request));
+			}
+
+			@Override
+			public void onPermissionRequestCanceled(PermissionRequest request) {
+				runOnUiThread(() -> {
+					if (pendingAudioPermissionRequest == request) {
+						pendingAudioPermissionRequest = null;
+					}
+				});
+			}
 		};
 		webView.setWebChromeClient(sessionChrome);
 		sessionDownload = (url, ua, contentDisposition, mime, length) -> {
@@ -4676,7 +4957,7 @@ public class MainActivity extends Activity {
 	private String deviceModeScript() {
 		String mode = deviceMode();
 		return "(function(){window.__DSHR_MOBILE__=Object.assign(window.__DSHR_MOBILE__||{},{device:'" + mode
-			+ "',chrome:false});var s=window.__dshrSetDevice;if(typeof s==='function')s('" + mode + "');})()";
+			+ "',chrome:false,ui:'kimi'});var s=window.__dshrSetDevice;if(typeof s==='function')s('" + mode + "');})()";
 	}
 
 	/**
@@ -6149,6 +6430,10 @@ public class MainActivity extends Activity {
 	private void suppressGatewayErrorsBriefly() {
 		suppressGatewayErrors = true;
 		final int epoch = ++suppressGatewayEpoch;
+		if (pendingAudioPermissionRequest != null) {
+			try { pendingAudioPermissionRequest.deny(); } catch (Throwable ignored) {}
+			pendingAudioPermissionRequest = null;
+		}
 		if (webView != null) {
 			webView.postDelayed(() -> {
 				if (epoch == suppressGatewayEpoch) suppressGatewayErrors = false;
@@ -6784,6 +7069,49 @@ public class MainActivity extends Activity {
 		super.onActivityResult(requestCode, resultCode, data);
 	}
 
+	private void handleWebPermissionRequest(PermissionRequest request) {
+		String[] resources = request.getResources();
+		if (uiState != UiState.WEB || !isActiveGatewayUri(request.getOrigin()) || resources == null || resources.length == 0) {
+			request.deny();
+			return;
+		}
+		for (String res : resources) {
+			if (!PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+				request.deny();
+				return;
+			}
+		}
+		if (Build.VERSION.SDK_INT < 23 || checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED) {
+			request.grant(resources);
+			return;
+		}
+		if (pendingAudioPermissionRequest != null) {
+			try { pendingAudioPermissionRequest.deny(); } catch (Throwable ignored) {}
+		}
+		pendingAudioPermissionRequest = request;
+		requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, REQ_AUDIO_PERMISSION);
+	}
+
+	@Override
+	public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+		if (requestCode == REQ_AUDIO_PERMISSION) {
+			PermissionRequest req = pendingAudioPermissionRequest;
+			pendingAudioPermissionRequest = null;
+			if (req != null) {
+				boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+				try {
+					if (granted && uiState == UiState.WEB && isActiveGatewayUri(req.getOrigin())) {
+						req.grant(req.getResources());
+					} else {
+						req.deny();
+					}
+				} catch (Throwable ignored) {}
+			}
+			return;
+		}
+		super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+	}
+
 	// ---------- T39：文件选择器结果解析 / 可读性自检 / 兜底缓存 ----------
 
 	/**
@@ -7062,7 +7390,7 @@ public class MainActivity extends Activity {
 			}
 			diag.append(" 缓存=").append(total).append("B");
 			Log.i(TAG, "copied to chooser cache: " + out.getName() + " " + total + "B");
-			return ChooserCacheProvider.uriFor(out);
+			return ChooserCacheProvider.uriFor(this, out);
 		} catch (Throwable t) {
 			diag.append(" 缓存异常=").append(t.getClass().getSimpleName());
 			Log.w(TAG, "copy to chooser cache failed", t);
@@ -7375,6 +7703,7 @@ public class MainActivity extends Activity {
 		+ "if(rp&&rp.getAttribute('aria-hidden')!=='true')return 'overlay';"
 		+ "if(document.querySelector('[data-plugin-panel]'))return 'overlay';"
 		+ "if(document.querySelector('[data-global-panel]')&&!document.querySelector('[data-composer-seat], [data-composer-card]'))return 'overlay';"
+		+ "var kp=document.querySelector('[data-dshr-kimi-overlay-open]');if(kp&&vis(kp))return 'overlay';"
 		+ "return 'none';}catch(e){return 'error';}})()";
 
 	private final class AppBridge {
