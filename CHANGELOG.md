@@ -4,6 +4,148 @@
 
 ---
 
+## 待发布（2026-12-09）：切后台回来就「重新连接」且慢 —— 会话页挂载期间保持前台服务（T138）
+
+### 现象与用户口径
+
+> 「android 端只要进后台，重新打开就会提示重新连接，而且还有点慢。我期望是能做到像 OpenCode
+> 那样无感连接，基本上不会中断的情况。」
+
+### 根因（四段，每段都有取证）
+
+1. **改前只在「智能体正在生成」时占前台服务**（`TunnelService.publishForeground()`：
+   `sessionRunning` 为假就 `leaveForeground()`）。空闲但已连上会话的 App 因此**掉出前台服务集合**，
+   落进 Android 的 cached 集合 —— 直连节点更彻底：那条路上 `TunnelService` **根本没被启动过**
+   （实测 `dumpsys activity services` 只有 chromium 的 `SandboxedProcessService0`，
+   `startForegroundCount=0`，全程零条 `dshr-svc` 日志）。
+2. **cached App 会被系统 freezer 冻结**。真机与模拟器两侧都取到了系统自己的日志：
+   `ActivityManager: freezing 3136 top.d1studio.dshremote`（模拟器 17:21:51，
+   HOME 后约 3s 触发；同一时刻 WebView 渲染进程 `3168` 被单独冻结）。
+3. **冻结期间 WebView 回不了 DSH mux 的 PING**。DSH 服务端（`dsh-api-gateway`）
+   `MAX_MISSED_HEARTBEATS = 2` × `websocketHeartbeatIntervalMs = 2000`（默认值，逐字取自安装包
+   `app.asar` 的 `lib/index.js`）⇒ **约 6 秒**就 `socket.terminate()`。实测冻结 12s 后页面记录
+   `lastCloseCode=1006`（异常关闭）、`closeAbnormalCount=1`，`close` 事件在解冻那一刻才送达 JS。
+   注意 DSH 客户端**自己不发任何 keepalive**（`client.browser.js` 里零 `setInterval`，
+   只有 mux 的真实数据帧会写 socket），所以页面被冻 = 服务端单向判死，没有第二条活路。
+4. **同一冻结也冻住内嵌 frpc** ⇒ 与 frps 的控制连接被 `heartbeatTimeout=90s` 踢掉，
+   回前台要重新登录 + 重新打洞（打洞失败还要等 `fallbackTimeoutMs=800ms` 回退中转）
+   ⇒ 这段是**秒级**的，正是用户说的「还有点慢」。
+
+> 顺带纠正一处仓库内长期沿用的说法：`webView.pauseTimers()`（PERF-03 的后台挂起）**不是**
+> 病因。实测对照臂 D1：后台 **300s** 全程未冻结、JS 定时器处于挂起态，
+> **2813 拍、0 拍 CDP 失联**，socket **一次都没断**（`wsEvents` 5→5、零 `close`、
+> 无重连 UI、无 `[connection]` 行）。⇒ 那个 ping/pong 由**网络栈**应答、不经过页面 JS，
+> 所以冻定时器不影响它；**只有进程冻结才掐得断**。
+> （这也意味着 PERF-03 的省电措施不需要为了本修复让步。）
+
+### 修法
+
+**只要会话页挂在本机，就让隧道前台服务「空闲也占着前台」**，进程不进 cached 集合 ⇒ 不被冻结
+⇒ mux 的 2s PING 一直有人回、frpc 也不被上级心跳踢掉。
+
+- `TunnelService`：新增与 `sessionRunning` **并列**的状态 `sessionAttached`
+  （「已连上会话文档」≠「智能体正在生成」，两者不可合并：生成态要带标题/正文/按钮的会话通知，
+  空闲态只要一条静音 MIN 通知）。`publishForeground()` 多一条分支：
+  `sessionRunning` → 会话渠道；`sessionAttached` → 静音保活渠道；都不是 → 仍 `leaveForeground()`
+  （**不回归**「空闲不留通知」这条既有省电语义）。
+- **直连节点也覆盖**：改前直连不启动 `TunnelService`，故新增 `ACTION_SESSION_ATTACH` +
+  `setSessionAttached()`；服务没起来时按需 `startForegroundService()` 起一个**空壳**
+  （不读配置、不同步 fleet、不跑 frpc，只为占前台）。该 action 在 `onStartCommand` 里
+  **早于**任何「读配置组 / 同步 fleet」的逻辑返回，因此不会被误当成隧道配置去起 frpc。
+  会话页离开且没有 frpc、也没配过任何隧道时，空壳自行 `stopSelf()` 干净退出。
+- `MainActivity`：接线只有**一个**写入口 —— `setUiState()`（该方法的既有纪律就是"任何新状态跃迁
+  都必须经过它"），里面按 `next == UiState.WEB` 调 `syncSessionAttachment()`。
+  撤回路径：`stopTunnel()`（用户主动停隧道）与离开会话页（`setUiState` 转 HOME/EDIT/CONNECTING）
+  都会同步 `false`。
+- **一个设计属性（实测确认，值得记下来）**：`T138 会话页挂载=true` 是在 `enterSession` 那一刻打的，
+  **早于登录/配对完成**（日志原文：`enterSession t+2823ms url=.../__dsh_remote__/login?next=%2F`
+  紧跟 `T138 会话页挂载=true`）。因为判据是 `uiState == WEB`（由会话文档提交置位，与鉴权成功无关）。
+  好处是**登录页/配对页在流程中途也不会被冻结**，不会出现"扫完码回来页面白屏"。
+
+
+### 实测（模拟器 emulator-5556 / API 35，`am freeze` 强制冻结作为确定性对照）
+
+「可用」的定义不是 `wsStateNow()==='ok'`（解冻后约 600ms 内它会在**已死的老 socket** 上
+谎报 `ok`，因为 `close` 事件还没送达 JS），而是：`ok` **且** `wsEvents` 已递增（新 socket 已接受）
+**且** 重连 UI 已消失。
+
+| arm | 场景 | 冻结 | socket 断 | 重连 UI | **T+可用** |
+|---|---|---|---|---|---|
+| A2 对照 | HOME 60s | 否 | 否（`wsEvents` 3→3） | 从未 | **31 ms** |
+| D1 对照 | HOME **300s** | 否（2813 拍、0 拍 CDP 失联） | 否（`wsEvents` 5→5） | 从未 | **65 ms** |
+| C1 网络切换 | HOME 60s + 断射频 20s | 否 | 否（见下"两个副产品"②） | 从未 | 320 ms |
+| **F2 强制冻结** | HOME 60s + 冻结 app+渲染进程，**解冻与拉起同时** | 是（CDP 静默 59 279ms） | 是 | @750ms | **1778 ms** |
+| F1 强制冻结 | 同上，但解冻比拉起早 612ms | 是 | 是 | @652ms | 1486 ms（**仅为下界**） |
+
+⇒ 改前真机观感 = **约 1.78s 死时间，其中约 780ms 是可见的「重新连接中」**（F2 时间线：
++750ms 出现官方 `[data-phase=connecting]` 按钮 → +712…1034ms `[connection] connection lost,
+retry #1` → +1529ms 重连 UI 消失 → +1778ms 可用）。隧道档还要叠上 frpc 重连那一段
+（本表是直连节点，不含隧道重建）。
+**F1 只作下界**：它解冻比拉起早 612ms，`close` 事件在 −451ms 就送达了，等于给了进程一个
+抢跑窗口 —— 手机上的真实时序是"解冻即拉起"，以 **1778ms** 为准。
+
+**改后（同一套仪器，后台期间 `dumpsys` 对拍）**——这是本修法最硬的证据：
+
+| | 改前 | 改后 |
+|---|---|---|
+| 进程行 | `Proc # 1: prev  b/ /LAST` | **`Proc # 2: fg +50 F/S/FGS (fg-service-act)`** |
+| `state:` | `cur=LAST` | **`cur=FGS`** |
+| `oom curRaw` | 700 | **50** |
+| `earliestFreezableTimeMs` | `-10m53s` / `-8m14s`（**已经是负数 ⇒ 早已可被冻结**） | **`--`（永不可冻结）** |
+| `TunnelService` | 不存在（直连节点路径） | 存在，`isForeground=true`（`channel=tunnel_keep`、`vis=SECRET`、`startForegroundCount=1`） |
+
+改后 300s 长后台的实测窗口里：1471/1472 拍存活、`isFrozen=false`、`earliestFreezableTimeMs=--`、
+`wsEvents` 保持 1、`closeCode=0`、无重连 UI、无 `[connection]` 行。
+⚠️ 该臂只跑到 **+162.4s**（模拟器客户系统整体重启，logcat 有 `vold: Killing all processes`、
+system_server 598→3733），**回前台那半段仍未测**（见下"诚实边界"）。
+
+**测试**：`pwsh -File android/test-foreground-keepalive.ps1`（新增，30 条）——
+臂 2 钉源码契约（`sessionAttached` 分支必须存在且**在** `leaveForeground()` 之前、
+`ACTION_SESSION_ATTACH` 必须早于读配置、`setUiState` 仍是 `uiState` 的唯一写入口、
+Service 与 Activity 两侧的 `onDestroy` 都必须撤回、且 Activity 那侧**不得**带 `uiState` 条件），
+臂 1 把判据顺序抽成纯函数真跑真值表（含"空闲+无会话页仍必须释放"的反向断言）。
+既有 `test-reconnect-banner` / `test-immersive` / `test-backkey` 与
+`test:routes` / `test:fixes` / `test:session` / 两个 package 的 `typecheck` 全绿。
+
+### 生效条件与诚实边界
+
+- 改的是 Java，**要重新打包 APK** 才生效（网关正文一行未动）。
+- ⚠️ **`am freeze` 会绕过前台服务保护**：F1/F2 用的是强制冻结，所以它们**在修复后仍会复现**
+  —— 那不是回归，而是"人工强制冻结"这一动作本来就不受 FGS 约束。真正验证修法的是
+  **A2/D1 那类自然路径**：断言为 `cur=FGS` / `earliestFreezableTimeMs=--` /
+  `TunnelService` 以 `isForeground=true` 在场 / logcat `dshr-svc` 有 `T138 会话页挂载=true` /
+  `wsEvents` 不变。
+- ⚠️ **未测的部分如实标注**：改后的 **回前台 T+可用**、**A2/C1 改后臂**、
+  以及**"离开会话页把前台服务释放掉"的耗电反向验证**，都**没有测到**
+  （模拟器在 40 分钟内死了 4 次：后台作业被回收 / 陈旧 AVD 锁冲突 / 快照恢复丢包 /
+  客户系统中途重启）。这三项的**可执行命令与判据**已写在 `scratch/t137/report.md` §7。
+- ⚠️ **模拟器的自然冻结不可靠复现**：改前对照里 App 常停在 `prev/LAST`（freezer 豁免）；
+  真机上自然冻结发生过（17:21:51 日志在案）。上表"改前"以**强制冻结**成立。
+- 代价：会话页挂着期间常驻一条静音 MIN 通知（Android 要求前台服务必须挂通知）。
+  离开会话页 / 停隧道即撤。若用户更在意耗电而不是"无缝"，可后续加开关。
+
+### 两个副产品（对以后排查有用，别踩回去）
+
+1. **`document.body.innerText` 匹配「重新连接中」恒为假**，哪怕横幅就在屏上 ——
+   真实信号是 `<button data-phase="connecting" aria-label="Reconnecting, reconnect now">`，
+   文案在 `aria-hidden` 的 span 里。**任何用 `innerText` 抓「重新连接中」的测试都会在
+   用户明明看着横幅时报告"没有重连"**。
+   ⚠️ 已审计本仓：唯一命中处是 `scripts/test-resume-recovery.mjs` 的
+   `__oldPageSaysReconnecting` / `newRe`，而前者**本身就被写成"T31 旧判据的对照诱饵"**
+   （源注释明说"证明这些诱饵确实骗得过它"）⇒ **不是活缺陷、无需修**。
+   生产判据走 `[data-phase]`（见 `ReconnectBanner.PROBE_JS` 层 1），与本条一致。
+
+2. **`adb reverse` 走的是 adb 传输层、不是射频**：`svc wifi/data disable` 掐不断它
+   （实测 `ping` 已 `Network is unreachable`，页面仍 `wsState:"ok"`）。C1 因此是
+   **真·零结果**；要做真的 Wi-Fi→蜂窝切换，得用局域网地址节点或在宿主侧做端口损伤。
+
+- 证据：`scratch/t137/report.md`（时间线全集、测量工具、未测项清单与命令）、
+  `scratch/t136/asar/findings.md`（DSH 包内逐行引用：服务端心跳/客户端零 keepalive/退避参数）、
+  `scratch/t138/LEAD-VERIFICATION.md`（本机独立取到的 FGS 证据原文）。
+
+
+---
+
 ## 待发布（2026-11-13）：流式输出时主线程白耗 + mobile.js 裸传 + 空闲 5 秒断连
 
 ### ④ Android 平板 & 手机端会话官方还原 + 对称左栏展开按钮

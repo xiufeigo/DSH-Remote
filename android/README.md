@@ -13,7 +13,8 @@
 | 能力 | 说明 |
 |---|---|
 | 扫码导入 | `dsh-remote visitor` 出二维码 → 任意第三方扫码器打开 `dsh-remote://visitor?...` 链接 → 本 App 自动接管导入；也支持剪贴板粘贴/手动填写 |
-| 隧道托管 | 前台服务保活内嵌 `libfrpc.so`（frp 官方 android_arm64 二进制），崩溃自动重启（指数退避）。通知在智能体正在跑时显示当前会话标题和内容；空闲走静默渠道，不再写本机端口直通文案 |
+| 隧道托管 | 前台服务保活内嵌 `libfrpc.so`（frp 官方 android_arm64 二进制），崩溃自动重启（指数退避）。通知在智能体正在跑时显示当前会话标题和内容；空闲走静默渠道，不再写本机端口直通文案。**T138 起：会话页挂在本机时前台服务空闲也保持**（原因见下「切后台不重连」） |
+| 切后台不重连 | 会话页在屏上期间保持前台服务，App 不进 Android cached 集合 ⇒ 不被 cached-app freezer 冻结 ⇒ DSH mux 的 2s PING 一直有人回、内嵌 frpc 也不被 frps 心跳踢掉。离开会话页 / 停隧道即释放（恢复「空闲不留通知」）。详见 `CHANGELOG.md` 的 T138 段与 `android/test-foreground-keepalive.ps1` |
 | 证书锁定 | 指纹随二维码下发、连接前预置（无感锁定）；直连模式退化为 TOFU 首连确认 + 变更强提示 |
 | 直连模式 | 备用：WebView 直接打开 `https://VPS:8443`（entry 形态）或局域网地址 |
 | 配对 | 复用网关配对页（一次性码），设备 Token 落 WebView Cookie 长期有效 |
@@ -218,6 +219,7 @@ pwsh -File android\test-immersive.ps1         # T94+T115 系统栏沉浸契约�
 pwsh -File android\test-reconnect-banner.ps1  # 探针/防抖 131 + StuckRescue 79 + 探针 DOM 桩 32
                                               #   + T109 判据臂：静态白名单 14 + 本网关协议族 13
 pwsh -File android\test-backkey.ps1           # 返回键探针 66 + DOM 桩 18
+pwsh -File android\test-foreground-keepalive.ps1  # T138 会话页挂载期间保持前台服务（24 断言）
 pwsh -File android\test-performance.ps1       # 请求取消、截止时间、真实 HTTPS 与救援生命周期
 ```
 
@@ -436,7 +438,7 @@ Android 壳在注入 `mobile.js` 之前写入 `window.__DSHR_MOBILE__.chrome = f
 下面从旧档位表开始的长条目记录的是退役的手机 chrome，Android 壳已经不再启用。
 
 - App 首屏不再显示连接表单。没有访客配置、直连地址或可用后端时，只显示本地连接状态；不会编造或缓存工作区、会话、消息内容。
-- 已连接时，主页面是官方 Harness。App 仍在页面加载后注入 `res/raw/mobile.js`，Android 壳写了 `chrome: false`，这份脚本只做系统栏让位、会话通知和官方抽屉跟手。**不依赖服务器端是否安装 dsh-remote-plugin**。隧道前台通知在智能体正在生成时显示当前会话标题和用户内容；任务结束后改走静默渠道。Android 要求前台服务必须挂通知，小米「正在运行」里空闲时仍可能看到一条很淡的保活项，但不会再写本机端口直通。
+- 已连接时，主页面是官方 Harness。App 仍在页面加载后注入 `res/raw/mobile.js`，Android 壳写了 `chrome: false`，这份脚本只做系统栏让位、会话通知和官方抽屉跟手。**不依赖服务器端是否安装 dsh-remote-plugin**。隧道前台通知在智能体正在生成时显示当前会话标题和用户内容；任务结束后改走静默渠道。**T138 起会话页挂载期间这条静默通知会一直保留**（前台服务不释放，否则进程会被 cached-app freezer 冻结、DSH mux 约 6s 后被服务端判死 ⇒ 切后台回来必然「重新连接」）；离开会话页或停隧道后照旧撤掉。Android 要求前台服务必须挂通知，小米「正在运行」里空闲时仍可能看到一条很淡的保活项，但不会再写本机端口直通。
 - 注入链路做了纵深防御：`onPageFinished` / `doUpdateVisitedHistory` / `onPageCommitVisible` 三个时机注入 + 1.5s/4s 延迟补注入（脚本幂等）；官方 DOM 探测带多级回退（`data-shell-overlay` 父节点 → 官方侧栏开关按钮祖先链 → `data-sidebar-collapsed`）；页面加载 6 秒后自检脚本是否真的运行，若始终缺失则自动退回**实色状态栏**模式（内容排在状态栏下方），绝不与系统栏重叠，后续注入成功会自动恢复沉浸。
 - 适配按**设备档位**启用，档位由**原生**判定：`smallestScreenWidthDp >= 600` ⇒ `tablet`（平板 / 折叠屏展开），否则 `phone`。
 

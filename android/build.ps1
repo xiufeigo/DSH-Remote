@@ -37,7 +37,18 @@
 
 param(
 	# 开关形式（-Debug）优先；未传时回落环境变量 DSH_DEBUG=1。
-	[switch]$Debug
+	[switch]$Debug,
+	# T138：**同包名**的可调试构建（A/B 前后对比专用）。与 -Debug 的区别只有一处：
+	# 不传 --rename-manifest-package，applicationId 仍是 top.d1studio.dshremote，
+	# 因此 `adb install -r` 是**真升级**（保留已配对 cookie、已保存的直连/隧道配置），
+	# 可以在同一个 App 上做「改前 / 改后」对比。产物另存 dsh-remote-debug-samepkg.apk，
+	# 绝不覆盖 -Debug 的并存包，也绝不覆盖发布产物。
+	#
+	# 为什么必须有它：-Debug 的并存语义（top.d1studio.dshremote.debug）是**故意**的，
+	# 但它让"改前/改后同机对比"无法成立——两个 applicationId 是两个 App，数据目录不同，
+	# 配对状态也不同（实测：.debug 装出来是空数据目录，连不上已有会话）。
+	# 需要真机取证又需要保留会话时，用这个开关。
+	[switch]$DebugSamePackage
 )
 
 # ── T51（R3）：参数白名单 ──
@@ -48,6 +59,7 @@ if ($args -and $args.Count -gt 0) {
 	Write-Host "构建参数错误：未知的参数 $($args -join ' ')" -ForegroundColor Red
 	Write-Host "本脚本只接受以下参数：" -ForegroundColor Red
 	Write-Host "  -Debug    产出可调试且并存安装的 APK（android/dist/dsh-remote-debug.apk，包名 top.d1studio.dshremote.debug，版本名带 +debug）" -ForegroundColor Red
+	Write-Host "  -DebugSamePackage  产出可调试、**同包名**的 APK（android/dist/dsh-remote-debug-samepkg.apk，包名仍是 top.d1studio.dshremote，覆盖升级保留配对与配置）" -ForegroundColor Red
 	Write-Host "环境变量：DSH_DEBUG=1 等价于 -Debug；DSH_RELEASE=1 走发布签名（缺密钥即报错）。" -ForegroundColor Red
 	Write-Host "例如 -DebugBuild 会被拒绝——它拼错了，PowerShell 不会当成 -Debug，"
 	Write-Host "而旧版本会照常产出**发布包**并留下陈旧的 debug 包（T50 §7.3 实测）。" -ForegroundColor Red
@@ -56,8 +68,24 @@ if ($args -and $args.Count -gt 0) {
 }
 
 if (-not $Debug -and $env:DSH_DEBUG -eq "1") { $Debug = $true }
-$DebugBuild = [bool]$Debug
-if ($DebugBuild) { Write-Host "== 测试期可观测构建（debuggable / dsh-remote-debug.apk）==" }
+# T138：同包名可调试构建（A/B 对比用）。两个开关互斥：-Debug 是"并存包"，
+# -DebugSamePackage 是"覆盖升级包"，语义相反，同时给出来必须报错而不是猜。
+if ($Debug -and $DebugSamePackage) {
+	Write-Host "构建参数冲突：-Debug 与 -DebugSamePackage 互斥。" -ForegroundColor Red
+	Write-Host "  -Debug              并存安装（包名 +.debug，数据目录独立）" -ForegroundColor Red
+	Write-Host "  -DebugSamePackage   同包名覆盖升级（保留配对与配置，供改前/改后对比）" -ForegroundColor Red
+	Write-Host "未产出任何产物。" -ForegroundColor Red
+	exit 2
+}
+$DebugBuild = [bool]($Debug -or $DebugSamePackage)
+$SamePkgDebug = [bool]$DebugSamePackage
+if ($DebugBuild) {
+	Write-Host $(if ($SamePkgDebug) {
+		"== 测试期可观测构建（debuggable / 同包名覆盖升级 / dsh-remote-debug-samepkg.apk）=="
+	} else {
+		"== 测试期可观测构建（debuggable / dsh-remote-debug.apk）=="
+	})
+}
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -153,17 +181,27 @@ $LinkDebugArgs = @()
 $ApkVersionName = $AppVersion
 $ManifestPath = Join-Path $AppDir "src/main/AndroidManifest.xml"
 if ($DebugBuild) {
-	$DebugPkg = "top.d1studio.dshremote.debug"
-	$ManifestRaw = Get-Content -Raw -LiteralPath $ManifestPath -Encoding UTF8
-	$ManifestRaw = $ManifestRaw.Replace('android:name=".MainActivity"', 'android:name="top.d1studio.dshremote.MainActivity"')
-	$ManifestRaw = $ManifestRaw.Replace('android:name=".ChooserCacheProvider"', 'android:name="top.d1studio.dshremote.ChooserCacheProvider"')
-	$ManifestRaw = $ManifestRaw.Replace('android:name=".TunnelService"', 'android:name="top.d1studio.dshremote.TunnelService"')
-	$ManifestRaw = $ManifestRaw.Replace('android:authorities="top.d1studio.dshremote.choosercache"', "android:authorities=`"$DebugPkg.choosercache`"")
-	$ManifestRaw = $ManifestRaw.Replace('android:label="DSH Remote"', 'android:label="DSH Remote Debug"')
-	$ManifestPath = Join-Path $OutDir "AndroidManifest.xml"
-	[System.IO.File]::WriteAllText($ManifestPath, $ManifestRaw, [System.Text.UTF8Encoding]::new($false))
-	$LinkDebugArgs = @("--debug-mode", "--rename-manifest-package", $DebugPkg)
+	# --debug-mode 让清单里写入 android:debuggable="true"（MainActivity 据此开
+	# WebView DevTools）。**两个可调试变体都要它**，区别只在包名改写。
+	$LinkDebugArgs = @("--debug-mode")
 	$ApkVersionName = "$AppVersion+debug"
+	if (-not $SamePkgDebug) {
+		# 并存变体：改包名 + 改 FileProvider authority（同机两个 App 不能共用 authority）
+		# + 改显示名。这是 T138 之前的既有语义，一个字未动。
+		$DebugPkg = "top.d1studio.dshremote.debug"
+		$ManifestRaw = Get-Content -Raw -LiteralPath $ManifestPath -Encoding UTF8
+		$ManifestRaw = $ManifestRaw.Replace('android:name=".MainActivity"', 'android:name="top.d1studio.dshremote.MainActivity"')
+		$ManifestRaw = $ManifestRaw.Replace('android:name=".ChooserCacheProvider"', 'android:name="top.d1studio.dshremote.ChooserCacheProvider"')
+		$ManifestRaw = $ManifestRaw.Replace('android:name=".TunnelService"', 'android:name="top.d1studio.dshremote.TunnelService"')
+		$ManifestRaw = $ManifestRaw.Replace('android:authorities="top.d1studio.dshremote.choosercache"', "android:authorities=`"$DebugPkg.choosercache`"")
+		$ManifestRaw = $ManifestRaw.Replace('android:label="DSH Remote"', 'android:label="DSH Remote Debug"')
+		$ManifestPath = Join-Path $OutDir "AndroidManifest.xml"
+		[System.IO.File]::WriteAllText($ManifestPath, $ManifestRaw, [System.Text.UTF8Encoding]::new($false))
+		$LinkDebugArgs += @("--rename-manifest-package", $DebugPkg)
+	}
+	# 同包名变体（T138）：manifest 原样用，applicationId 仍是 top.d1studio.dshremote，
+	# 因此 adb install -r 是真升级 ⇒ 已配对 cookie / 已保存的直连与隧道配置全部保留，
+	# 「改前 / 改后」在同一个 App 上可比。显示名也不改（保持 "DSH Remote" 一致）。
 }
 & "$Bt/aapt2$exe" link -o "$OutDir/base.apk" -I $PlatformJar `
 	--manifest $ManifestPath `
@@ -306,8 +344,13 @@ if ($ReleaseMode) {
 		$KeyPass = $StorePass
 	}
 }
-# 产物名：测试期开关打开时另存 dsh-remote-debug.apk，绝不覆盖发布产物。
-$Apk = if ($DebugBuild) { Join-Path $DistDir "dsh-remote-debug.apk" } else { Join-Path $DistDir "dsh-remote.apk" }
+# 产物名：测试期开关打开时另存，绝不覆盖发布产物与并存调试包。
+# T138：同包名可调试构建有**自己**的文件名（dsh-remote-debug-samepkg.apk）——
+# 它和并存包 dsh-remote-debug.apk 的包名不同，用同一个文件名会让人装错包
+# （正是 T50 §7.3 记过的"按名字装到旧代码"那类事故）。
+$Apk = if ($SamePkgDebug) { Join-Path $DistDir "dsh-remote-debug-samepkg.apk" }
+	elseif ($DebugBuild) { Join-Path $DistDir "dsh-remote-debug.apk" }
+	else { Join-Path $DistDir "dsh-remote.apk" }
 $SignArgs = @("sign", "--ks", $Keystore, "--ks-pass", "pass:$StorePass")
 if ($KeyAlias) { $SignArgs += @("--ks-key-alias", $KeyAlias) }
 if ($KeyPass -ne $StorePass) { $SignArgs += @("--key-pass", "pass:$KeyPass") }

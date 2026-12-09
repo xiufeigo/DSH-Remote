@@ -621,6 +621,12 @@ public class MainActivity extends Activity {
 		if (rootLayout != null) rootLayout.post(this::applyDeviceClassInsets);
 		// T78：回前台重启重连状态轮询（onPause 停掉的那条）。
 		startReconnectPolling();
+		// T138：回前台**重新校准**会话挂载位。前台服务可能在上一次后台期间被系统
+		// 回收过（其 onDestroy 会把 static 的 sessionAttached 清成 false），而此间
+		// uiState 一直是 WEB、不会有任何跃迁来重新写它 ⇒ 不在这里补一次，保活会
+		// 永久缺席，下一次切后台又会被冻结（用户报的症状原样回来）。
+		// 判据直接读 uiState（唯一写入口维护的真相），幂等。
+		syncSessionAttachment(uiState == UiState.WEB);
 		// T96：回前台是**新起点**——退后台期间连接可能已经死了（页面侧 JS 被 pauseTimers 冻住），
 		// 所以回前台后第一次读到「正在重连」就允许温和层**立刻**动作，不等 TIER1_AFTER_MS，
 		// 更不等 hook 那条（平板档根本没有 hook 自愈）。判据合并在 stuckRescue 里。
@@ -709,6 +715,14 @@ public class MainActivity extends Activity {
 		destroyed = true;
 		cancelTunnelDotProbe();
 		cancelRescueLinkProbe();
+		// T138：Activity 真被销毁 ⇒ 这一页的会话文档已经不在了，撤回"空闲保活"许可。
+		// **无条件撤**，判据不需要看 uiState：用户按返回键退出 App 时 uiState 仍是 WEB
+		// （handleAppBack → finish()），若不撤，隧道服务会带着一条静音通知永远留在前台。
+		// 配置变化重建（转屏/locale）也走这里，顺序是 旧 onDestroy → 新 onResume，
+		// 新实例的 onResume 会按 uiState 重新挂上，中间那次短暂释放无副作用。
+		// 注：会话内切服务器只在同一个 Activity 里换 WebView，不触发 onDestroy，故不受影响。
+		syncSessionAttachment(false);
+
 		// T78：停掉重连状态轮询（rootLayout 随 Activity 一起销毁）。
 		stopReconnectPolling();
 		bgExecutor.shutdownNow();
@@ -3021,6 +3035,9 @@ public class MainActivity extends Activity {
 		tunnelDotRetries = 0;
 		siblingRefreshTarget = null;
 		cancelTunnelDotProbe();
+		// T138：用户主动停隧道 ⇒ 会话页不再挂载，撤回"空闲也占前台服务"的许可，
+		// 否则服务停了进程还压在"应保持前台"的状态上，下次冷启动会留下一条空通知。
+		syncSessionAttachment(false);
 		stopService(new Intent(this, TunnelService.class));
 		if (tvTunnelState != null) tvTunnelState.setText("隧道已停止");
 		showHome();
@@ -5813,10 +5830,32 @@ public class MainActivity extends Activity {
 	private void setUiState(UiState next) {
 		uiState = next;
 		applyDeviceClassInsets();
+		// T138：会话页在屏上 ⇒ 让隧道前台服务**空闲也保持**（静音 min 渠道）。
+		// 根因链：空闲时不占前台 ⇒ 进程进 Android cached 集合 ⇒ 被 cached-app freezer 冻结
+		// ⇒ WebView 回不了 DSH mux 的 PING（服务端 2s 一拍、漏 2 拍即 terminate ≈ 6s）
+		// ⇒ 回前台必然重连；同一次冻结也会把内嵌 frpc 冻住 ⇒ 隧道要重新登录+打洞，于是"慢"。
+		// 与 setUiState 的既有纪律一致：写入口只有一个，任何新的状态跃迁都自动带上这条，
+		// 不靠"每个调用点自己记得调"。离开会话（HOME/EDIT/CONNECTING 失败壳）即撤回。
+		syncSessionAttachment(next == UiState.WEB);
 		if (next == UiState.WEB && webView != null) {
 			// 冷启动首帧兜底：此刻 rootWindowInsets 可能还没分发/刚变（旋转、折叠、
 			// 任务栏拉出都算），下一帧再算一次。setPadding 幂等，成本一次。
 			webView.post(this::applyDeviceClassInsets);
+		}
+	}
+
+	/**
+	 * T138：把"会话页在不在屏上"同步给前台服务。幂等，跨进程部分由
+	 * {@link TunnelService#setSessionAttached} 自己判重。
+	 *
+	 * <p>走 {@code getApplicationContext()}：Service 侧是静态 state，不需要 Activity 实例，
+	 * 避免把已销毁的 Activity 带进服务回调。
+	 */
+	private void syncSessionAttachment(boolean attached) {
+		try {
+			TunnelService.setSessionAttached(getApplicationContext(), attached);
+		} catch (Exception e) {
+			Log.w("dshr-perf", "T138 会话挂载同步失败（按原行为继续）：" + e);
 		}
 	}
 

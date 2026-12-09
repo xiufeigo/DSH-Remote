@@ -56,6 +56,10 @@ public class TunnelService extends Service {
 	public static final String EXTRA_FLEET_SCOPE = "dshr_fleet_scope";
 	public static final String SCOPE_FULL = "full";
 	public static final String SCOPE_ACTIVE = "active";
+	/** 新增：会话页挂载/离开时只切前台状态，不碰隧道进程（T138）。 */
+	public static final String ACTION_SESSION_ATTACH = "top.d1studio.dshremote.action.SESSION_ATTACH";
+	/** {@link #ACTION_SESSION_ATTACH} 的载荷：true = 会话页在屏上。 */
+	public static final String EXTRA_SESSION_ATTACHED = "dshr_session_attached";
 	/** 当前这台，加上同一台 frps 上的其他服务器。 */
 	public static final String SCOPE_SAME_FRPS = "same-frps";
 	/** MainActivity 传入协商后的本地绑定端口（AND-07）；缺省时服务侧自行协商。 */
@@ -70,7 +74,30 @@ public class TunnelService extends Service {
 
 	private static volatile TunnelService instance;
 	private static volatile boolean sessionRunning;
-	/** 当前是否正处于前台服务。空闲时为 false，通知也已撤掉。 */
+	/**
+	 * T138：会话页是否**挂在本机**（已连上 DSH 会话文档，不一定在生成）。
+	 *
+	 * <p><b>为什么需要它与 {@link #sessionRunning} 分开</b>：改前只有"智能体正在跑时才占前台服务"，
+	 * 空闲时 {@link #publishForeground()} 会 {@link #leaveForeground()}。掉出前台服务之后进程
+	 * 变成 cached app，Android 12+ 的 cached app freezer 会把它**整体冻结**（WebView 与内嵌
+	 * frpc 一起冻）。用户切后台再回来看到"重新连接"且很慢，就是这条链：
+	 * <ol>
+	 *   <li>进程被冻结 ⇒ WebView 不再回 DSH mux 的 PING；DSH 服务端
+	 *       {@code MAX_MISSED_HEARTBEATS = 2} × {@code websocketHeartbeatIntervalMs = 2000}
+	 *       ⇒ **约 6 秒**后 {@code socket.terminate()} 掐掉 mux；</li>
+	 *   <li>同一冻结也冻住 frpc 子进程 ⇒ 与 frps 的控制连接被心跳超时踢掉，
+	 *       回前台要重新登录 + 重新打洞（失败还要等 {@code fallbackTimeoutMs} 回退中转）。</li>
+	 * </ol>
+	 * 而 DSH 客户端只会因 {@code close} 或浏览器 {@code online/offline} 重连，退避首跳虽只要
+	 * 250–500ms，但**隧道重建**那一段是秒级的 ⇒ 观感就是"慢"。
+	 *
+	 * <p>⇒ 只要会话页还挂着，就把前台服务占住（静音 min 渠道，见 {@link #buildNotification()}），
+	 * 进程不进 cached 集合，frpc 与 WebView 都不被冻结。离开会话页 / 停隧道 / 用户断开时清掉。
+	 *
+	 * <p>{@code volatile}：写在主线程（Activity 的 UI 状态机），读在 Service 的主线程回调里。
+	 */
+	private static volatile boolean sessionAttached;
+	/** 当前是否正处于前台服务。空闲且无会话时为 false，通知也已撤掉。 */
 	private boolean holdingForeground;
 	private static volatile String sessionTitle = "";
 	private static volatile String sessionText = "";
@@ -112,6 +139,40 @@ public class TunnelService extends Service {
 		TunnelService svc = instance;
 		if (svc == null || ctx == null) return;
 		svc.publishForeground();
+	}
+
+	/**
+	 * T138：会话页挂上/离开本机时调用 —— 决定"空闲也要不要占住前台服务"。
+	 *
+	 * <p>{@code true} = 已连上 DSH 会话文档：占住前台服务（静音 min 渠道），
+	 * 让进程留在前台服务集合里，不被 cached app freezer 冻结，于是 DSH mux 的
+	 * 2s PING 一直有人回、frpc 也不会被上级心跳踢掉。
+	 * {@code false} = 离开会话页 / 停隧道 / 断开：回到改前的行为（空闲不留通知）。
+	 *
+	 * <p>只切前台状态，**不碰 frpc 进程**：会话在、隧道就还在，这是既有语义。
+	 */
+	public static void setSessionAttached(Context ctx, boolean attached) {
+		boolean changed = sessionAttached != attached;
+		sessionAttached = attached;
+		TunnelService svc = instance;
+		if (!changed || ctx == null) return;
+		Log.i(TAG, "T138 会话页挂载=" + attached + "（空闲也保持前台服务=" + attached + "）");
+		if (svc != null) {
+			svc.publishForeground();
+			return;
+		}
+		// 服务还没起来（直连节点不跑隧道，改前这个服务根本不存在）⇒ 起一个空壳：
+		// 它不读配置、不同步 fleet、不跑 frpc，只为把进程留在前台服务集合里。
+		if (!attached) return;
+		Intent svcIntent = new Intent(ctx, TunnelService.class);
+		svcIntent.setAction(ACTION_SESSION_ATTACH);
+		svcIntent.putExtra(EXTRA_SESSION_ATTACHED, true);
+		try {
+			if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(svcIntent);
+			else ctx.startService(svcIntent);
+		} catch (Exception e) {
+			Log.w(TAG, "T138 保活服务启动失败（按原行为继续）：" + e);
+		}
 	}
 
 	@Override
@@ -167,6 +228,23 @@ public class TunnelService extends Service {
 			}
 			return START_STICKY;
 		}
+		// T138：会话页挂载/离开。**只切前台状态**，不读配置、不同步 fleet、不碰 frpc。
+		// 直连节点（不经过隧道）也会走这条：那时服务里没有任何 frpc，
+		// 存在的唯一目的就是把进程留在前台服务集合里，避免被 cached-app freezer 冻结。
+		if (intent != null && ACTION_SESSION_ATTACH.equals(intent.getAction())) {
+			sessionAttached = intent.getBooleanExtra(EXTRA_SESSION_ATTACHED, false);
+			publishForeground();
+			// 会话页走了、又没有 frpc、也没配过任何隧道 ⇒ 这个壳再无存在意义，干净退出
+			// （否则它会以"空壳"永久占着一条静音通知）。**判据里必须有 hasAnyTunnelProfile**：
+			// 配过隧道时这个服务可能马上要被 syncFleet 接手，先退掉会丢掉它的生命周期。
+			if (!sessionAttached && !sessionRunning
+				&& frpc == null && pendingFrpc == null && !overlapStarting
+				&& !hasAnyTunnelProfile()) {
+				stopSelfHonoringForegroundContract();
+				return START_NOT_STICKY;
+			}
+			return START_STICKY;
+		}
 		SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
 		ProfileStore.migrateLegacy(prefs);
 		String scope;
@@ -179,6 +257,19 @@ public class TunnelService extends Service {
 		}
 		syncFleet(canonicalScope(scope, prefs));
 		return START_STICKY;
+	}
+
+	/** 是否配置过任何可用的隧道配置组（决定空壳保活服务该不该继续留着）。 */
+	private boolean hasAnyTunnelProfile() {
+		try {
+			for (ProfileStore.Profile profile : ProfileStore.list(
+				getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE))) {
+				if (profile.isValid() && !ProfileStore.tunnelUnavailable(profile)) return true;
+			}
+		} catch (Exception e) {
+			Log.w(TAG, "T138 读取配置组失败（按无配置处理）：" + e);
+		}
+		return false;
 	}
 
 	/** 旧的「全部中转」在这个开关打开时收成同一台 frps，关掉时只留当前这台。 */
@@ -527,11 +618,18 @@ public class TunnelService extends Service {
 			mainHandler.post(this::publishForeground);
 			return;
 		}
+		// T138：生成中就占前台（会话渠道，带标题/正文/按钮）；
+		// 空闲但**会话页还挂着**也占前台 —— 只是走静音 min 渠道、不带按钮。
+		// 后者是"切后台回来不重连"的关键：离开前台服务集合 = 进 cached 集合 = 被冻结。
 		if (sessionRunning) {
 			enterForeground(buildNotification());
 			return;
 		}
-		// 空闲不留通知。若这次由 startForegroundService 拉起且还没进过前台，
+		if (sessionAttached) {
+			enterForeground(buildNotification());
+			return;
+		}
+		// 空闲且没有会话页：不留通知。若这次由 startForegroundService 拉起且还没进过前台，
 		// 必须先 startForeground，否则约 5 秒后系统会杀掉服务；随后立刻撤掉。
 		// 这条临时通知不带按钮，Android 12+ 会推迟显示，撤掉时通常还没出现。
 		if (!holdingForeground) enterForeground(buildNotification());
@@ -687,6 +785,12 @@ public class TunnelService extends Service {
 			sessionRunning = false;
 			sessionTitle = "";
 			sessionText = "";
+			// T138：会话挂载位必须跟着实例一起清。它是 static，服务若被系统/用户停掉而
+			// 页面还挂着，这个 true 会活到下一实例 —— 那时可能没有任何 uiState 跃迁来
+			// 重新校准，服务就会拿上一轮的值当真相。清成 false 后由
+			// MainActivity.onResume 的 reassertSessionAttachment() 重新挂上（每条回前台
+			// 路径都会经过它，且幂等）。
+			sessionAttached = false;
 		}
 		fleetGeneration += 1;
 		if (networkCallback != null) {
