@@ -435,6 +435,9 @@ public class ReconnectBannerTest {
 				"T109 S1：hook 连接态必须有陈旧上界（一次假 reconnecting 不许永久钉死）");
 			check(main.contains("private String freshHookConnState() {"),
 				"T109 S1：必须有一个「新鲜度」读法供投票处使用");
+			String freshBody = javaMethodBody(main, "private String freshHookConnState()");
+			check(freshBody.contains("if (isTabletClass()) return null;"),
+				"平板档无持续推送，freshHookConnState() 必须直接返回 null，防止电平闩锁误伤健康页");
 			check(hpr.contains("freshHookConnState()"),
 				"T109 S1：handleReconnectProbe 的投票必须走新鲜度（否则一次假推送把状态钉死）");
 			check(hpr.contains("\"reconnecting\".equals(hookConnState)"),

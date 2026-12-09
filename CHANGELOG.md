@@ -143,6 +143,15 @@ Service 与 Activity 两侧的 `onDestroy` 都必须撤回、且 Activity 那侧
   `scratch/t136/asar/findings.md`（DSH 包内逐行引用：服务端心跳/客户端零 keepalive/退避参数）、
   `scratch/t138/LEAD-VERIFICATION.md`（本机独立取到的 FGS 证据原文）。
 
+### 叠加加固（防闪刷、平板电平闩锁与 7s 握手守卫）
+
+在 T138 后台不断连的基础上，针对切换网络、进电梯、电脑休眠或服务被杀等**真实断网恢复**场景叠加 4 项互补修复：
+
+1. **屏蔽平板档 `hookConnState` 20s 电平闩锁**（[MainActivity.java](android/app/src/main/java/top/d1studio/dshremote/MainActivity.java)）：平板档 hook 严格 OFF（无持续推送），`freshHookConnState()` / `refreshHookConnState()` / `setUiDiag` 翻转通知对平板档直接短路，回归纯实时 DOM 探针，消除建连瞬间状态被钉死 20s 后误触发 `tier1 nudge` 与 `tier2` 重载的问题；手机档在首次 `open` 时清空 `lastUiDiagKey` 防恢复上报被去抖吞掉。
+2. **放宽 `StuckRescue` 平板档回前台快速升级**（[StuckRescue.java](android/app/src/main/java/top/d1studio/dshremote/StuckRescue.java)）：新增 `FAST_UPGRADE_AFTER_MS = 6000` 与 `FAST_UPGRADE_POST_NUDGE_MS = 5000`，不再在温和 nudge 后 500ms 抢跑 `webView.reload()`，给 WS 重连与慢握手留足观察时间。
+3. **重载前实时复查 DOM/WS**（[MainActivity.java](android/app/src/main/java/top/d1studio/dshremote/MainActivity.java) `confirmStillDownAndReload`）：链路探针返回 200 后不再按旧缓存直接刷新，而是实时复查确认仍处于重连中才执行 `webView.reload()` 并提示「正在恢复连接…」，避免刚连上又闪刷整页。
+4. **双端 7s WebSocket 握手挂死守卫**（[mobile-web.js](packages/gateway/assets/mobile-web.js) 与 `res/raw/mobile.js`）：为手机档 `wsWatch` 与 Android 壳平板档轻量守卫（`installWsHandshakeGuard`）统一增加同源 `CONNECTING` WebSocket `7000ms` 超时自动 `.close()`，触发正常重连而非逼出整页重载。
+
 
 ---
 

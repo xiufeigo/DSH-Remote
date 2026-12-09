@@ -93,6 +93,10 @@ public final class StuckRescue {
 	public static final int RELOAD_MIN_INTERVAL_MS = 60000;
 	/** 单次进程生命周期的受控重载上限（到了就只观测，不再动）。 */
 	public static final int MAX_RELOADS = 2;
+	/** 回前台快速升级的最短总卡住时长，给温和层后的重连留足握手时间。 */
+	public static final int FAST_UPGRADE_AFTER_MS = 6000;
+	/** 温和层派发后最短观察时长，避免 500ms 抢跑重载。 */
+	public static final int FAST_UPGRADE_POST_NUDGE_MS = 5000;
 
 	/**
 	 * 温和层脚本：**只派发一对事件**给 window，不碰 DOM / 不换构造器 / 不导航。
@@ -254,7 +258,12 @@ public final class StuckRescue {
 			//         手机档刻意抬到 25s 让 hook 先干活，抢它 = 治好了平板弄坏了手机；
 			//         ③ 温和层**已经试过一次**（nudges>0）——页面已拿到那次廉价机会且没自愈。
 			// 满足时不再等满 12s，直接升级（真机实测 17.3s → 约 0.5s）。
-			boolean fastUpgrade = foregroundFastPath && !hookLive && nudges > 0;
+			boolean fastUpgrade = foregroundFastPath
+				&& !hookLive
+				&& nudges > 0
+				&& (now - downSince) >= FAST_UPGRADE_AFTER_MS
+				&& nudgedAt > 0
+				&& (now - nudgedAt) >= FAST_UPGRADE_POST_NUDGE_MS;
 			boolean tier2Due = fastUpgrade || (now - downSince) >= tier2;
 			if (reloads < MAX_RELOADS
 				&& (now - lastReloadAt) >= RELOAD_MIN_INTERVAL_MS

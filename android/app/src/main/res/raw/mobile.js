@@ -178,17 +178,22 @@
 	var WS_WATCH_KEY = '__dshrWsWatch';
 	var WS_CONNECT_GRACE_MS = 8000;
 	var WS_CLOSE_GRACE_MS = 1500;
+	var WS_HANDSHAKE_TIMEOUT_MS = 7000;
 	var wsWatchState = null;
+	var wsGuardState = null;
 	// 包装标记：挂在**包装器自己**上，供 pending 重启后的第二次进来"认领"同一个状态对象。
 	// 用 `Symbol.for` 而不是字符串属性：`Object.getOwnPropertyNames(WebSocket)` 是**可枚举的
 	// 面**（第三方脚本/自检会拿它比对），多两个自有属性就是透传上的可见偏差；符号属性
 	// 不进 getOwnPropertyNames ⇒ 自有属性集合与原生**逐条相同**（T90 真值台有断言）。
 	// 老引擎没有 Symbol 时回落到字符串属性（仍能工作，只是多两个自有键）。
 	var WS_WATCH_MARK = null;
+	var WS_GUARD_MARK = null;
 	try {
 		WS_WATCH_MARK = (typeof Symbol === 'function' && typeof Symbol.for === 'function')
 			? Symbol.for('dshr.wsWatch.state') : null;
-	} catch (ignoredWsSymbol) { WS_WATCH_MARK = null; }
+		WS_GUARD_MARK = (typeof Symbol === 'function' && typeof Symbol.for === 'function')
+			? Symbol.for('dshr.wsGuard.state') : null;
+	} catch (ignoredWsSymbol) { WS_WATCH_MARK = null; WS_GUARD_MARK = null; }
 
 	// T90：**连接态信号源**（UI 无关）必须在最早一步装上，且必须在下面这条
 	// pending 早退**之前** —— 文档还没给出 <html> 时本函数会先返回、等
@@ -196,6 +201,7 @@
 	// 重启之前就被建出来（T27-B 的"半装"窗口同理）。函数声明提升保证可用；
 	// 它只读 window、不依赖本文后面才赋值的任何变量。平板档在里面直接跳过。
 	installWsStateWatch();
+	installWsHandshakeGuard();
 	if (window.__dshRemoteMobileInstalled) return;
 	if (document.documentElement) {
 		window.__dshRemoteMobilePending = false;
@@ -3160,7 +3166,14 @@
 		// T90：连接态观测跟着 hook 启用态走 —— 严格 OFF（平板）与关闭态一律还原
 		// `window.WebSocket`（零痕迹不只 DOM），启用态安装（幂等）。必须放在下面那条
 		// strictOff 早退**之前**，否则切到平板档时构造器还原不掉。
-		syncWsStateWatch((officialAndroidShell() && deviceMode !== 'tablet') || (on && !isStrictOff()));
+		var wantWatch = (officialAndroidShell() && deviceMode !== 'tablet') || (on && !isStrictOff());
+		if (wantWatch) {
+			uninstallWsHandshakeGuard();
+			syncWsStateWatch(true);
+		} else {
+			syncWsStateWatch(false);
+			syncWsHandshakeGuard(wsHandshakeGuardWanted());
+		}
 		// T97/T103：档位闸（T103 起手机档也挂）。**只**由 brandLongPressWanted() 决定：
 		// 平板档（严格 OFF）与手机档（hook 启用态 = 竖屏）挂；手机横屏 / auto 档
 		// **一个监听器都不挂** ⇒ 那些档位的既有鲸鱼、抽屉拖动、右栏、焦点守卫零影响。
@@ -7439,6 +7452,7 @@
 			cancelResumeVerifyRetry();
 			// T112（S1）：撤销探活判定本身会改变 isConnectionDown()（而 wsWatchDown() 可能
 			// 一直没变）⇒ 这次相变不会从"翻转"通道出去，这里补一次上桥（去抖键变了才真推）。
+			if (s.openNow === 1) lastUiDiagKey = null;
 			try { reportUiDiag(); } catch (ignoredWsOpenDiag) { /* 上报失败不影响判据 */ }
 		} else if (rec.opened) {
 			if (s.openNow > 0) s.openNow -= 1;
@@ -7485,13 +7499,14 @@
 		try { url = String(socket.url || ''); } catch (ignoredWsWatchUrl) {}
 		s.lastUrl = url.slice(0, 200);
 		// 每条 socket 一份自己的记录：**是否 OPEN 过** + 是否同类（S10）+ 自己的 URL（T112b 记账用）。
-		var rec = { opened: false, bystander: !wsWatchSameOrigin(url), url: url.slice(0, 200) };
+		var rec = { opened: false, bystander: !wsWatchSameOrigin(url), url: url.slice(0, 200), socket: socket, handshakeTimer: 0 };
 		if (rec.bystander) {
 			s.bystanders += 1;
 			s.lastBystanderUrl = url.slice(0, 200);
 			return;
 		}
 		s.sockets += 1;
+		wsArmHandshakeTimeout(socket, rec, s.connecting);
 		// T116（P0·重叠交接）：新 socket 在老 socket 还没关时就建出来是常态
 		// （页面主动重建），此时 openNow>0。改前只在 openNow===0 时记 pending，
 		// 于是这条新链没有宽限 —— 老链一关、1.5s 后即报断（即使新链还在正常握手）。
@@ -7499,15 +7514,15 @@
 		if (s.pendingSince === 0) s.pendingSince = Date.now();
 		wsWatchRecheck();
 		try {
-			socket.addEventListener('open', function () { wsWatchEvent(rec, true); wsWatchRecheck(); wsWatchNotifyEdge(); });
+			socket.addEventListener('open', function () { wsClearHandshakeTimeout(rec, s.connecting); wsWatchEvent(rec, true); wsWatchRecheck(); wsWatchNotifyEdge(); });
 			// T112b：把 CloseEvent 本体透传给记账（用的就是这条既有监听器，不新增监听器数量）。
-			socket.addEventListener('close', function (ev) { wsWatchEvent(rec, false, ev); wsWatchRecheck(); wsWatchNotifyEdge(); });
+			socket.addEventListener('close', function (ev) { wsClearHandshakeTimeout(rec, s.connecting); wsWatchEvent(rec, false, ev); wsWatchRecheck(); wsWatchNotifyEdge(); });
 			// error 不单独判"断"：Chromium 里失败路径必然紧跟 close，重复计数会让
 			// openNow/closeSeen 失衡（T90 实测：只认 open/close，真机 45s 断线窗口内
 			// 事件序列恒为 close→(重连)→open）。
 			socket.addEventListener('error', function () { s.errors += 1; });
 		} catch (ignoredWsWatchListen) {
-			try { socket.onclose = function (ev) { wsWatchEvent(rec, false, ev); wsWatchRecheck(); wsWatchNotifyEdge(); }; } catch (ignoredWsWatchOnClose) {}
+			try { socket.onclose = function (ev) { wsClearHandshakeTimeout(rec, s.connecting); wsWatchEvent(rec, false, ev); wsWatchRecheck(); wsWatchNotifyEdge(); }; } catch (ignoredWsWatchOnClose) {}
 		}
 	}
 
@@ -7563,6 +7578,7 @@
 			lastCloseUrl: '',
 			closeCleanCount: 0,
 			closeAbnormalCount: 0,
+			connecting: [],
 			lastDown: false,
 			notify: null,
 		};
@@ -7650,6 +7666,7 @@
 		s.installed = false;
 		s.reason = 'uninstalled';
 		s.notify = null;
+		wsClearAllHandshakeTimers(s.connecting);
 		wsWatchCancelRecheck();
 		return true;
 	}
@@ -7721,6 +7738,155 @@
 			wsWatchNotifyEdge();
 			wsWatchRecheck();      // 仍未到判"断"条件（宽限内又来了新 socket）⇒ 顺延
 		}, Math.max(20, due - Date.now() + 20));
+	}
+
+	/** 握手超时兜底：防止上游无超时的 CONNECTING socket 永久挂死，触发正常重连而不必整页重载。 */
+	function wsClearHandshakeTimeout(rec, bucket) {
+		if (rec && rec.handshakeTimer) {
+			try { window.clearTimeout(rec.handshakeTimer); } catch (ignoredHsClear) {}
+			rec.handshakeTimer = 0;
+		}
+		if (bucket && rec) {
+			var idx = bucket.indexOf(rec);
+			if (idx >= 0) bucket.splice(idx, 1);
+		}
+	}
+
+	function wsArmHandshakeTimeout(socket, rec, bucket) {
+		if (!socket || !rec) return;
+		if (bucket && bucket.indexOf(rec) < 0) bucket.push(rec);
+		if (rec.handshakeTimer) {
+			try { window.clearTimeout(rec.handshakeTimer); } catch (ignoredHsReClear) {}
+			rec.handshakeTimer = 0;
+		}
+		rec.handshakeTimer = window.setTimeout(function () {
+			rec.handshakeTimer = 0;
+			if (bucket) {
+				var idx = bucket.indexOf(rec);
+				if (idx >= 0) bucket.splice(idx, 1);
+			}
+			if (rec.opened) return;
+			try {
+				if (socket.readyState === 0) socket.close();
+			} catch (ignoredHsClose) {}
+		}, WS_HANDSHAKE_TIMEOUT_MS);
+	}
+
+	function wsClearAllHandshakeTimers(bucket) {
+		if (!bucket || !bucket.length) return;
+		for (var i = 0; i < bucket.length; i++) {
+			var r = bucket[i];
+			if (r && r.handshakeTimer) {
+				try { window.clearTimeout(r.handshakeTimer); } catch (ignoredHsClearAll) {}
+				r.handshakeTimer = 0;
+			}
+		}
+		bucket.length = 0;
+	}
+
+	function wsHandshakeGuardWanted() {
+		try {
+			var cfg = window.__DSHR_MOBILE__;
+			if (!isAndroidShell() || !cfg || cfg.chrome !== false) return false;
+			var dev = (typeof deviceMode === 'string' && deviceMode !== 'auto')
+				? deviceMode
+				: (typeof cfg.device === 'string' ? cfg.device.trim().toLowerCase() : '');
+			return dev === 'tablet';
+		} catch (ignoredGuardWanted) { return false; }
+	}
+
+	/** Android 壳平板档轻量握手守卫：不写 DOM、不挂 window 全局，只给同源 CONNECTING 加 7s 超时。 */
+	function installWsHandshakeGuard() {
+		if (wsWatchState && wsWatchState.installed) return false;
+		if (wsGuardState && wsGuardState.installed) return true;
+		if (!wsHandshakeGuardWanted()) return false;
+		var nativeCtor = null;
+		try { nativeCtor = window.WebSocket; } catch (ignoredGuardCtor) { nativeCtor = null; }
+		if (typeof nativeCtor !== 'function') return false;
+		try {
+			var adopted = WS_GUARD_MARK ? nativeCtor[WS_GUARD_MARK] : nativeCtor.__dshrWsGuardState;
+			if (adopted) { wsGuardState = adopted; return true; }
+		} catch (ignoredGuardAdopt) {}
+
+		var state = {
+			installed: false,
+			native: nativeCtor,
+			wrapped: null,
+			connecting: [],
+		};
+
+		var Wrapped = function (url, protocols) {
+			if (typeof new.target !== 'function') {
+				throw new TypeError("Failed to construct 'WebSocket': Please use the 'new' operator, "
+					+ "this DOM object constructor cannot be called as a function.");
+			}
+			var args = Array.prototype.slice.call(arguments);
+			var socket = Reflect.construct(nativeCtor, args, new.target);
+			try {
+				var u = '';
+				try { u = String(socket.url || url || ''); } catch (ignoredGuardUrl) {}
+				if (wsWatchSameOrigin(u)) {
+					var rec = { opened: false, socket: socket, handshakeTimer: 0 };
+					wsArmHandshakeTimeout(socket, rec, state.connecting);
+					var clear = function () {
+						rec.opened = true;
+						wsClearHandshakeTimeout(rec, state.connecting);
+					};
+					var onClose = function () {
+						wsClearHandshakeTimeout(rec, state.connecting);
+					};
+					try {
+						socket.addEventListener('open', clear);
+						socket.addEventListener('close', onClose);
+					} catch (ignoredGuardListen) {}
+				}
+			} catch (ignoredGuardWrap) {}
+			return socket;
+		};
+		Wrapped.prototype = nativeCtor.prototype;
+		var names = [];
+		try { names = Object.getOwnPropertyNames(nativeCtor); } catch (ignoredGuardNames) { names = ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']; }
+		for (var i = 0; i < names.length; i++) {
+			var key = names[i];
+			if (key === 'prototype') continue;
+			try {
+				Object.defineProperty(Wrapped, key, Object.getOwnPropertyDescriptor(nativeCtor, key));
+			} catch (ignoredGuardProp) {}
+		}
+		try {
+			if (WS_GUARD_MARK) Object.defineProperty(Wrapped, WS_GUARD_MARK, { value: state });
+			else Object.defineProperty(Wrapped, '__dshrWsGuardState', { value: state });
+		} catch (ignoredGuardMark) {}
+
+		state.wrapped = Wrapped;
+		wsGuardState = state;
+		try {
+			window.WebSocket = Wrapped;
+		} catch (ignoredGuardAssign) {}
+		if (window.WebSocket !== Wrapped) {
+			state.installed = false;
+			wsGuardState = null;
+			return false;
+		}
+		state.installed = true;
+		return true;
+	}
+
+	function uninstallWsHandshakeGuard() {
+		var s = wsGuardState;
+		if (!s) return false;
+		try { if (window.WebSocket === s.wrapped) window.WebSocket = s.native; } catch (ignoredGuardRestore) {}
+		s.installed = false;
+		wsClearAllHandshakeTimers(s.connecting);
+		return true;
+	}
+
+	function syncWsHandshakeGuard(enabled) {
+		if (enabled) {
+			try { installWsHandshakeGuard(); } catch (ignoredGuardSync) {}
+			return;
+		}
+		uninstallWsHandshakeGuard();
 	}
 
 	// ── T31-3 / T38-2：切后台 / 锁屏回来时，若连接**确实**断了就立刻恢复 ──

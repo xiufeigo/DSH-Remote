@@ -480,6 +480,7 @@ public class MainActivity extends Activity {
 	 * 长于此的（切别的 App、锁屏、接电话）才发。
 	 */
 	private static final long FOREGROUND_FAST_PATH_MIN_BG_MS = 5000L;
+	private int rescueConfirmEpoch = 0;
 	/**
 	 * DIAG-30s：本次连接起点（openGateway 落点）。onPageStarted/onPageFinished/
 	 * 首次进入会话三处打 t+xxms，用户复现时抓 `adb logcat -s dshr-perf` 即可
@@ -566,6 +567,7 @@ public class MainActivity extends Activity {
 	protected void onPause() {
 		super.onPause();
 		appInForeground = false;
+		rescueConfirmEpoch += 1;
 		// T118：记下退后台时刻（供 onResume 判定该不该发快速升级许可）。
 		backgroundedAtMs = System.currentTimeMillis();
 		cancelTunnelDotProbe();
@@ -3741,6 +3743,7 @@ public class MainActivity extends Activity {
 				}
 				cancelRescueLinkProbe();
 				rescueReloadArmed = false;
+				rescueConfirmEpoch += 1;
 				stuckRescue.abortReload();
 				// DIAG-30s：主帧导航提交点。首包慢（TLS/网关/上游）会体现在
 				// openGateway→onPageStarted 的差值里。
@@ -4188,7 +4191,7 @@ public class MainActivity extends Activity {
 	 * 前台正常路径完全靠 hook 在状态翻转时**推**（{@code setUiDiag}）。
 	 */
 	private void refreshHookConnState() {
-		if (webView == null || destroyed) return;
+		if (webView == null || destroyed || isTabletClass()) return;
 		try {
 			webView.evaluateJavascript(
 				"(function(){try{var b=window.__dshRemoteAndroidMobile;"
@@ -4238,6 +4241,8 @@ public class MainActivity extends Activity {
 	 * 正好与"去横幅省电"的目标相反。
 	 */
 	private String freshHookConnState() {
+		// 平板档 hook 严格 OFF（无持续推送），仅靠纯 DOM 探针，防止一次性读取将 hookConnState 钉死 20s。
+		if (isTabletClass()) return null;
 		String value = hookConnState;
 		if (value == null) return null;
 		long at = hookConnStateAt;
@@ -4286,6 +4291,7 @@ public class MainActivity extends Activity {
 		// 等链路探针回来就在健康页上打出一发 WebView.reload()。
 		if (o != StuckRescue.Observed.RECONNECTING && rescueReloadArmed) {
 			rescueReloadArmed = false;
+			rescueConfirmEpoch += 1;
 			cancelRescueLinkProbe();
 			stuckRescue.abortReload();
 			Log.i("dshr-rescue", "tier2 取消武装（页面已"
@@ -4299,6 +4305,7 @@ public class MainActivity extends Activity {
 		// 这条路要么动手、要么在 logcat 里说清楚为什么不动手。
 		if (rescueReloadArmed && System.currentTimeMillis() - rescueReloadArmedAt > RELOAD_ARM_TIMEOUT_MS) {
 			rescueReloadArmed = false;
+			rescueConfirmEpoch += 1;
 			cancelRescueLinkProbe();
 			stuckRescue.abortReload();
 			Log.w("dshr-rescue", "tier2 看门狗：链路探针 " + RELOAD_ARM_TIMEOUT_MS
@@ -4313,16 +4320,6 @@ public class MainActivity extends Activity {
 			rescueLinkOk = false;
 			Log.i("dshr-rescue", "tier2 升级意图（stuckFor=" + stuckRescue.stuckForMs(rescueReloadArmedAt)
 				+ "ms reloads=" + stuckRescue.reloads() + "/" + StuckRescue.MAX_RELOADS + "）⇒ 先查链路");
-			// T118：把"马上要整页重载"这件事**说破**。
-			//
-			// 改前用户只看到一次莫名其妙的闪（真机实测 scroll 2500→0、整页重载），
-			// 前面 12~17 秒里页面一直卡着、零提示 ⇒ 观感是"App 抽风"。
-			// 改后：先看到"正在恢复连接…"，紧接着页面重载 ⇒ 闪有了前因。
-			//
-			// 为什么用 Toast 而不是横幅：T109 删横幅是**为了省电**（持续可见的覆盖条要一直画），
-			// 而这里是**一次性动作的前摇**——只在真的要动手重载的那一刻打一次，
-			// 不新增任何常驻 View、不新增任何定时器 ⇒ 不违背 T109 的口径。
-			toast("正在恢复连接…");
 			startRescueLinkProbe();
 		}
 	}
@@ -4378,6 +4375,7 @@ public class MainActivity extends Activity {
 		long stuck = stuckRescue.stuckForMs(System.currentTimeMillis());
 		Log.i("dshr-rescue", "tier2 受控重载 url=" + url + " stuckFor=" + stuck
 			+ "ms reloads=" + stuckRescue.reloads() + "/" + StuckRescue.MAX_RELOADS);
+		toast("正在恢复连接…");
 		// 重载后旧观测一律作废：横幅不许活过这次动作（新文档 onPageCommitVisible 还会再清一次）。
 		hideReconnectBannerNow();
 		stuckRescue.onDocumentChanged();
@@ -4386,6 +4384,46 @@ public class MainActivity extends Activity {
 			webView.reload();
 		} catch (Exception e) {
 			Log.w("dshr-rescue", "tier2 受控重载失败 " + e);
+		}
+	}
+
+	/** 链路探针通过后，向页面做一次实时复查，避免刚重连成功仍按旧缓存刷新。 */
+	private void confirmStillDownAndReload() {
+		if (destroyed || !appInForeground || webView == null || uiState != UiState.WEB
+			|| !rescueLinkOk || !stuckRescue.reloadedSinceDown()) {
+			stuckRescue.abortReload();
+			return;
+		}
+		final int confirmEpoch = ++rescueConfirmEpoch;
+		try {
+			webView.evaluateJavascript(ReconnectBanner.PROBE_JS, value -> {
+				if (destroyed || !appInForeground || confirmEpoch != rescueConfirmEpoch
+					|| !stuckRescue.reloadedSinceDown()) {
+					return;
+				}
+				boolean liveReconnecting = false;
+				if (value != null && !value.isEmpty() && !"null".equals(value)) {
+					try {
+						JSONObject o = new JSONObject(value);
+						if (o.optInt("ok", 0) == 1 && o.optInt("re", 0) == 1) {
+							liveReconnecting = true;
+						}
+					} catch (Exception ignored) {
+					}
+				}
+				if (!liveReconnecting && "reconnecting".equals(freshHookConnState())) {
+					liveReconnecting = true;
+				}
+				if (!liveReconnecting) {
+					stuckRescue.abortReload();
+					Log.i("dshr-rescue", "tier2 取消：实时复查显示页面已恢复，不重载");
+					return;
+				}
+				runStuckReload();
+			});
+		} catch (Exception e) {
+			stuckRescue.abortReload();
+			Log.w("dshr-rescue", "tier2 实时复查失败，放弃重载 " + e);
 		}
 	}
 
@@ -4485,7 +4523,7 @@ public class MainActivity extends Activity {
 					+ lastProbeObserved + "），回滚配额、不重载");
 				return;
 			}
-			runStuckReload();
+			confirmStillDownAndReload();
 		} else {
 			// 撤回：不消耗配额、episode 归零 ⇒ 链路一回来第一拍就能重新动手。
 			stuckRescue.abortReload();
@@ -7835,7 +7873,7 @@ public class MainActivity extends Activity {
 			// T108：**推送即真相**——连接态真的翻转时（hook 侧按去抖键只在翻转时上报），
 			// 原生不再等下一拍兜底：立刻切快档 + 补办一拍，横幅时延由推送决定。
 			// 只在这个字段**真的变化**时才投递（同状态重复上报不会产生任何额外工作）。
-			if (hookConnState != null && !hookConnState.equals(previousConnState)) {
+			if (!isTabletClass() && hookConnState != null && !hookConnState.equals(previousConnState)) {
 				// ⚠️ 必须写成 lambda 而不是 `this::onHookConnStateFlip`：这里的 `this` 是
 				// 内部类 AppBridge（不是 MainActivity），方法引用会绑定错对象、编译直接报
 				// "方法引用无效"（本轮实测踩到，见 report §4.0 的构建自证）。

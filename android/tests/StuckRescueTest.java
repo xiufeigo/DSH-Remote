@@ -277,7 +277,9 @@ public final class StuckRescueTest {
 
 		// ── ⑬ T118：回前台快速升级许可（平板档收短 12s；手机档不动；健康页作废；一次性）──
 		{
-			// ⑬-A 平板档 + 许可已开：0s NUDGE → 下一拍（500ms）就 RELOAD
+			// ⑬-A 平板档 + 许可已开：0s NUDGE → +500ms/+5500ms 不抢跑 → +6000ms 才 RELOAD
+			eq("常量 FAST_UPGRADE_AFTER_MS", 6000, StuckRescue.FAST_UPGRADE_AFTER_MS);
+			eq("常量 FAST_UPGRADE_POST_NUDGE_MS", 5000, StuckRescue.FAST_UPGRADE_POST_NUDGE_MS);
 			StuckRescue.Decider d = new StuckRescue.Decider();
 			long t0 = 50_000_000L;
 			d.onForeground();
@@ -285,10 +287,30 @@ public final class StuckRescueTest {
 			ok("⑬-A 许可已开", d.foregroundFastPathArmed(), "");
 			eq("⑬-A 第一拍 ⇒ NUDGE（温和层仍先给一次廉价机会）",
 				StuckRescue.Action.NUDGE, d.observe(StuckRescue.Observed.RECONNECTING, t0, false));
-			eq("⑬-A 第二拍（+500ms）⇒ RELOAD（不再等满 12s）",
-				StuckRescue.Action.RELOAD, d.observe(StuckRescue.Observed.RECONNECTING, t0 + 500, false));
+			eq("⑬-A +500ms ⇒ NONE（不抢跑重载，留足重连握手时间）",
+				StuckRescue.Action.NONE, d.observe(StuckRescue.Observed.RECONNECTING, t0 + 500, false));
+			eq("⑬-A +5500ms ⇒ NONE（仍在快速升级观察窗内）",
+				StuckRescue.Action.NONE, d.observe(StuckRescue.Observed.RECONNECTING, t0 + 5_500, false));
+			eq("⑬-A +6000ms ⇒ RELOAD（总卡住与 nudge 后观察窗均已满）",
+				StuckRescue.Action.RELOAD, d.observe(StuckRescue.Observed.RECONNECTING, t0 + 6_000, false));
 			eq("⑬-A 升级后配额用掉 1", 1, d.reloads());
 			ok("⑬-A 许可一次性：用掉即作废", !d.foregroundFastPathArmed(), "");
+
+			// ⑬-A2 重新断线后总卡未满 6s 不重载，满 6s 且 nudge 后观察窗满 5s 才 RELOAD
+			StuckRescue.Decider dLate = new StuckRescue.Decider();
+			long tl = 50_500_000L;
+			dLate.onForeground();
+			dLate.armForegroundFastPath();
+			eq("⑬-A2 +0ms 首次 ⇒ NUDGE", StuckRescue.Action.NUDGE, dLate.observe(StuckRescue.Observed.RECONNECTING, tl, false));
+			dLate.observe(StuckRescue.Observed.OK, tl + 500, false);
+			dLate.armForegroundFastPath();
+			eq("⑬-A2 再次断线（tl+2000）⇒ NUDGE", StuckRescue.Action.NUDGE, dLate.observe(StuckRescue.Observed.RECONNECTING, tl + 2_000, false));
+			eq("⑬-A2 再断后 +4500ms ⇒ NONE（总卡/观察窗均未满）",
+				StuckRescue.Action.NONE, dLate.observe(StuckRescue.Observed.RECONNECTING, tl + 6_500, false));
+			eq("⑬-A2 再断后 +5500ms ⇒ NONE（总卡未满 6s 门槛）",
+				StuckRescue.Action.NONE, dLate.observe(StuckRescue.Observed.RECONNECTING, tl + 7_500, false));
+			eq("⑬-A2 再断后 +6000ms ⇒ RELOAD（总卡满 6s 且 nudge 后满 5s）",
+				StuckRescue.Action.RELOAD, dLate.observe(StuckRescue.Observed.RECONNECTING, tl + 8_000, false));
 
 			// ⑬-B 许可**未**开（冷启动那条路）：老时序一字不变，绝不自造重载
 			StuckRescue.Decider d2 = new StuckRescue.Decider();

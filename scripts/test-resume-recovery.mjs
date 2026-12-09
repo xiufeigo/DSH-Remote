@@ -82,6 +82,7 @@ const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; cha
 
 // 夹具页面：模拟 DSH 外壳（含 __dsh_boot__ 注入点），并把 hook 打进去
 const FIXTURE = "/scratch/t31-fixture-resume.html";
+const TABLET_FIXTURE = "/scratch/t31-fixture-tablet-guard.html";
 // T38-2：健康态页面里**故意**放四种诱饵 —— 它们都会骗过 T31 的裸写法
 // （整页 innerText + 不锚定的 /reconnect/i），但都不代表"正在重连"：
 //   · 一个真人可点的 <button>Reconnect</button>（是"让你点"，不是"正在重连"）
@@ -115,11 +116,23 @@ window.__oldPageSaysReconnecting = function () {
 <script>window.__dshBoot && window.__dshBoot();</script>
 </body></html>`;
 
+const tabletFixtureHtml = `<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>tablet guard fixture</title></head><body>
+<script>window.__DSHR_MOBILE__ = { device: 'tablet', chrome: false };</script>
+<script src="/packages/gateway/assets/mobile-web.js"></script>
+</body></html>`;
+
+const hungUpgradeSockets = new Set();
 const server = createServer((req, res) => {
 	const url = decodeURIComponent((req.url || "/").split("?")[0]);
 	if (url === FIXTURE) {
 		res.writeHead(200, { "content-type": MIME[".html"] });
 		res.end(fixtureHtml);
+		return;
+	}
+	if (url === TABLET_FIXTURE) {
+		res.writeHead(200, { "content-type": MIME[".html"] });
+		res.end(tabletFixtureHtml);
 		return;
 	}
 	const file = join(ROOT, ...url.replace(/^\//, "").split("/").filter(Boolean));
@@ -129,6 +142,11 @@ const server = createServer((req, res) => {
 	}
 	res.writeHead(200, { "content-type": MIME[extname(file)] || "application/octet-stream" });
 	res.end(readFileSync(file));
+});
+server.on("upgrade", (req, socket) => {
+	hungUpgradeSockets.add(socket);
+	socket.on("close", () => hungUpgradeSockets.delete(socket));
+	socket.on("error", () => hungUpgradeSockets.delete(socket));
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
@@ -292,7 +310,64 @@ try {
 	await sleep(1500);
 	const diag2 = JSON.parse(await evaluate(call, `JSON.stringify(window.__dshrMobileDiag())`) ?? "{}");
 	check("恢复正常后 wsState 变为 ok-recovered", diag2.wsState === "ok-recovered", String(diag2.wsState));
+
+	// --- 挂死 WS 握手 7s 超时关闭（手机档与 Android 壳平板档） ---
+	await evaluate(call, `(function(){
+		window.__hangWsResult = null;
+		var t0 = Date.now();
+		var ws = new WebSocket('ws://127.0.0.1:${String(port)}/hang-ws');
+		ws.addEventListener('close', function () {
+			window.__hangWsResult = { elapsed: Date.now() - t0, readyState: ws.readyState };
+		});
+		return true;
+	})()`);
+	let phoneHang = null;
+	for (let i = 0; i < 24; i++) {
+		await sleep(500);
+		phoneHang = await evaluate(call, `window.__hangWsResult`);
+		if (phoneHang) break;
+	}
+	check("手机档挂死 WebSocket 握手在 7s 左右自动 close 退出 CONNECTING",
+		phoneHang !== null && phoneHang.readyState === 3 && phoneHang.elapsed >= 6000 && phoneHang.elapsed <= 10500,
+		JSON.stringify(phoneHang));
+
+	await call("Network.enable");
+	await call("Network.setUserAgentOverride", {
+		userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 DSHRemoteAndroid/1",
+	});
+	await call("Page.navigate", { url: `http://127.0.0.1:${String(port)}${TABLET_FIXTURE}` });
+	await sleep(1000);
+	const tabletState = await evaluate(call, `({
+		hasWatch: typeof window.__dshrWsWatch !== 'undefined',
+		htmlClass: document.documentElement.className,
+		hasMobileApi: typeof window.__dshRemoteAndroidMobile === 'object',
+	})`);
+	check("Android 壳平板档零痕迹：不挂 __dshrWsWatch、不写 html 类名",
+		tabletState?.hasWatch === false && tabletState?.htmlClass === "" && tabletState?.hasMobileApi === true,
+		JSON.stringify(tabletState));
+
+	await evaluate(call, `(function(){
+		window.__tabletHangWsResult = null;
+		var t0 = Date.now();
+		var ws = new WebSocket('ws://127.0.0.1:${String(port)}/hang-ws');
+		ws.addEventListener('close', function () {
+			window.__tabletHangWsResult = { elapsed: Date.now() - t0, readyState: ws.readyState };
+		});
+		return true;
+	})()`);
+	let tabletHang = null;
+	for (let i = 0; i < 24; i++) {
+		await sleep(500);
+		tabletHang = await evaluate(call, `window.__tabletHangWsResult`);
+		if (tabletHang) break;
+	}
+	check("Android 壳平板档挂死 WebSocket 握手同样在 7s 左右自动 close",
+		tabletHang !== null && tabletHang.readyState === 3 && tabletHang.elapsed >= 6000 && tabletHang.elapsed <= 10500,
+		JSON.stringify(tabletHang));
 } finally {
+	for (const s of hungUpgradeSockets) {
+		try { s.destroy(); } catch { /* 已关闭 */ }
+	}
 	try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
 	server.close();
 }
