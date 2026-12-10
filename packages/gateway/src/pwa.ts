@@ -25,6 +25,11 @@ const SW_PATH = "/__dsh_remote__/sw.js";
  * 插件加载前补上这个标记。设备 Cookie 与 Host 改写仍是真正的门禁。
  */
 const OWNS_HOST_MARK = "__DSHR_OWNS_HOST__";
+/**
+ * 远程目录选择器引导标记：在官方插件运行前挂载 `window.__DSH_DIRECTORY_PICKER__`，
+ * 仅在未由桌面原生壳注入时生效，按需懒加载 `/__dsh_remote__/dir-picker.js`。
+ */
+const DIR_PICKER_MARK = "__DSHR_DIR_PICKER__";
 /** apple-touch-icon（iOS 只认 PNG，不读 manifest 图标）。 */
 export const APPLE_TOUCH_ICON_PATH = "/__dsh_remote__/icon-192.png";
 /** 大图标：安装型 PWA 的 manifest 里给 512 一档（Chrome 的安装 UI 用）。 */
@@ -143,6 +148,14 @@ export function ownsHostHeadTag(): string {
 }
 
 /**
+ * 插在 `<head>` 中、`__DSH_BOOT__` 之前：若未由 Electron 原生壳注入
+ * `__DSH_DIRECTORY_PICKER__`，则挂载远程目录选择器懒加载代理。
+ */
+export function dirPickerHeadTag(): string {
+	return `<script>window.${DIR_PICKER_MARK}=1;(function(){if(window.__DSH_DIRECTORY_PICKER__&&typeof window.__DSH_DIRECTORY_PICKER__.pick==="function")return;var pending=null;function loadPicker(){if(window.__dshRemoteDirPicker&&typeof window.__dshRemoteDirPicker.pick==="function"){return Promise.resolve(window.__dshRemoteDirPicker);}if(pending)return pending;pending=new Promise(function(resolve,reject){var s=document.createElement("script");s.src="/__dsh_remote__/dir-picker.js";s.async=true;s.onload=function(){var api=window.__dshRemoteDirPicker;if(api&&typeof api.pick==="function"){resolve(api);}else{pending=null;reject(new Error("目录选择器初始化失败"));}};s.onerror=function(){pending=null;s.remove();reject(new Error("目录选择器加载失败"));};(document.head||document.documentElement).appendChild(s);});return pending;}window.__DSH_DIRECTORY_PICKER__={pick:function(){return loadPicker().then(function(api){return api.pick();});}};})();</script>`;
+}
+
+/**
  * 在 HTML 里注入主屏标记：优先插到 <head…> 开标签之后；
  * 没有 head 标签时插到文档最前（宽松处理，避免破坏上游页面）。
  */
@@ -180,10 +193,12 @@ export function makeHtmlInjector(options: HtmlInjectOptions = {}): (body: Buffer
 		const needHome = !text.includes(SW_PATH);
 		const needMobile = extraTags !== "" && !text.includes("/__dsh_remote__/mobile.js");
 		const needOwnsHost = !text.includes(OWNS_HOST_MARK);
+		const needDirPicker = !text.includes(DIR_PICKER_MARK);
 		let html = text;
-		if (needHome || needMobile || needOwnsHost) {
+		if (needHome || needMobile || needOwnsHost || needDirPicker) {
 			const payload =
 				(needOwnsHost ? ownsHostHeadTag() : "")
+				+ (needDirPicker ? dirPickerHeadTag() : "")
 				+ (needHome ? homeScreenHeadTags() : "")
 				+ (needMobile ? extraTags : "");
 			const headOpen = /<head(?:\s[^>]*)?>/i.exec(html);

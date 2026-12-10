@@ -4,6 +4,21 @@
 
 ---
 
+## 待发布（2026-12-10）：Android / 远程浏览器「添加工作区」无法打开文件夹 —— 自研 DSH 主题远程目录选择器
+
+### 现象与根因
+
+- **现象**：在 Android 手机、平板端以及远程浏览器中点击左侧栏或空会话页的「添加工作区（Ctrl+O）」时，页面无反应或无法选择电脑端文件夹。
+- **根因**：DSH 0.2.x 宿主在本机回环监听时默认挂载 `@deepseek-ai/dsh-host-directory-picker-native` + `@deepseek-ai/dsh-client-ui-directory-picker-native`，后者调用 `window.__DSH_DIRECTORY_PICKER__.pick()`（仅 Electron 桌面壳注入）或回退到 RPC `ctx.uiWorkspace.pickDirectory()`，从而把系统原生目录弹窗弹在 PC 桌面上，手机/平板/远程端看不到任何界面。
+
+### 修法
+
+1. **宿主机目录接口（`packages/gateway/src/fs-browse.ts` + `server.ts`）**：在网关新增受设备 Cookie 与同源校验保护的 `GET /__dsh_remote__/fs/list` 与 `POST /__dsh_remote__/fs/mkdir` 接口（支持绝对路径 / `~` / 盘符校验、单段文件夹名校验、1000 条有界流式枚举、Windows 盘符与 DSH 已有工作区快捷入口；`edge` 角色自动透传至对端桌面网关）。
+2. **DSH 主题目录选择器（`packages/gateway/assets/dir-picker.js` + `dir-picker.ts`）**：实现零依赖、懒加载的模态目录浏览器（跟随官方 `--dsw-*` 深浅色与品牌蓝主题、支持路径输入与自动补全、盘符与已有工作区/最近路径快捷条、面包屑导航、筛选、隐藏目录切换、内联新建文件夹、`visualViewport` 键盘避让，且不含 `<nav>` 避免与移动端设置面板桥冲突，复用既有 Android 返回键与手势拦截逻辑）。
+3. **无感接入（`packages/gateway/src/pwa.ts`）**：在 `<head>` 注入轻量引导桩，仅当宿主未注入原生 `__DSH_DIRECTORY_PICKER__` 时挂载懒加载代理，不影响桌面端原生壳与平板端零痕迹契约。
+
+---
+
 ## 待发布（2026-12-09）：切后台回来就「重新连接」且慢 —— 会话页挂载期间保持前台服务（T138）
 
 ### 现象与用户口径

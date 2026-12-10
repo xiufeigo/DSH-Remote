@@ -64,6 +64,8 @@ import {
 	type FrpHeartbeatInput,
 } from "./frp.ts";
 import { loadMobileScript, selectMobileScriptVariant } from "./mobile.ts";
+import { DIR_PICKER_SCRIPT_PATH, loadDirPickerScript, selectDirPickerVariant } from "./dir-picker.ts";
+import { FsBrowseError, createSubdirectory, listDirectory } from "./fs-browse.ts";
 import { BRAND_SVG, iconPng, injectIntoHtml, makeHtmlInjector, renderServiceWorker, renderShellManifest } from "./pwa.ts";
 import { proxyHttp, type Upstream } from "./proxy.ts";
 import { UpstreamSession } from "./session.ts";
@@ -594,8 +596,8 @@ export class GatewayServer {
 				res.writeHead(400).end();
 				return;
 			}
-			// —— 内部路由 ——
-			if (pathname.startsWith(INTERNAL_PREFIX)) {
+			// —— 内部路由（/__dsh_remote__/fs/* 走下方统一设备认证 + 同源门）——
+			if (pathname.startsWith(INTERNAL_PREFIX) && !pathname.startsWith(`${INTERNAL_PREFIX}fs/`)) {
 				if (pathname.startsWith(`${INTERNAL_PREFIX}admin`)) {
 					// P0-2：管理端点三重门——回环来源 + 同源 Origin + 管理密钥。
 					// 前两道挡不住「同机反代转来的公网流量」：frpc 隧道转发与宿主
@@ -661,6 +663,9 @@ export class GatewayServer {
 					case "GET /__dsh_remote__/mobile.js":
 						await this.handleMobileScript(req, res);
 						return;
+					case `GET ${DIR_PICKER_SCRIPT_PATH}`:
+						await this.handleDirPickerScript(req, res);
+						return;
 					default:
 						if (pathname.startsWith(`${INTERNAL_PREFIX}admin/`)) {
 							await this.handleAdmin(req, res, url);
@@ -706,7 +711,7 @@ export class GatewayServer {
 					return;
 				}
 				const acceptsHtml = String(req.headers.accept ?? "").includes("text/html");
-				if (acceptsHtml) {
+				if (acceptsHtml && !pathname.startsWith(INTERNAL_PREFIX)) {
 					const authPage = this.loginCredential !== undefined
 						&& (this.config.role === "edge" || this.loginCredential.kind === "visitor-key") ? LOGIN_PAGE : PAIR_PAGE;
 					res.writeHead(302, { location: `${authPage}?next=${encodeURIComponent(pathname + url.search)}` });
@@ -721,6 +726,12 @@ export class GatewayServer {
 			if (req.method !== "GET" && req.method !== "HEAD" && !sameOriginAsHost(req)) {
 				res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
 				res.end("dsh-remote: 跨站请求已拒绝");
+				return;
+			}
+
+			// —— 宿主机目录选择器接口（desktop 本地执行；edge 透传给对端桌面网关）——
+			if (this.config.role !== "edge" && pathname.startsWith(`${INTERNAL_PREFIX}fs/`)) {
+				await this.handleFsRequest(req, res, url);
 				return;
 			}
 
@@ -880,6 +891,105 @@ export class GatewayServer {
 		if (variant.encoding !== undefined) headers["content-encoding"] = variant.encoding;
 		res.writeHead(200, headers);
 		res.end(variant.body);
+	}
+
+	// ---------- 远程目录选择器资产与宿主机目录接口 ----------
+
+	private async handleDirPickerScript(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		const verdict = await checkRequest(req, {
+			store: this.store,
+			config: this.config,
+			credentialHash: this.credentialHash,
+			instanceId: this.instanceId,
+		});
+		if (!verdict.ok) {
+			res.writeHead(401, { "content-type": "application/json" });
+			res.end(JSON.stringify({ error: "unpaired-device", reason: verdict.reason }));
+			return;
+		}
+		const asset = await loadDirPickerScript();
+		if (asset === undefined) {
+			res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("dsh-remote: dir-picker.js 缺失");
+			return;
+		}
+		const variant = selectDirPickerVariant(asset, req.headers["accept-encoding"]);
+		if (req.headers["if-none-match"] === variant.etag) {
+			res.writeHead(304, { etag: variant.etag, vary: "Accept-Encoding" }).end();
+			return;
+		}
+		const headers: Record<string, string> = {
+			"content-type": "text/javascript; charset=utf-8",
+			"cache-control": "public, max-age=3600",
+			etag: variant.etag,
+			vary: "Accept-Encoding",
+			"x-content-type-options": "nosniff",
+		};
+		if (variant.encoding !== undefined) headers["content-encoding"] = variant.encoding;
+		res.writeHead(200, headers);
+		res.end(variant.body);
+	}
+
+	private async handleFsRequest(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+		const sendJson = (status: number, payload: unknown) => {
+			if (res.destroyed || res.headersSent) return;
+			res.writeHead(status, {
+				"content-type": "application/json; charset=utf-8",
+				"cache-control": "no-store",
+				"x-content-type-options": "nosniff",
+			});
+			res.end(JSON.stringify(payload));
+		};
+		try {
+			if (url.pathname === `${INTERNAL_PREFIX}fs/list`) {
+				if (req.method !== "GET") {
+					sendJson(405, { ok: false, code: "method-not-allowed", message: "仅支持 GET" });
+					return;
+				}
+				const ac = new AbortController();
+				const onClose = () => {
+					if (!res.writableEnded) ac.abort();
+				};
+				res.once("close", onClose);
+				try {
+					const rawPath = url.searchParams.get("path");
+					const result = await listDirectory({
+						path: rawPath ?? undefined,
+						includeMeta: url.searchParams.get("meta") === "1",
+						signal: ac.signal,
+					});
+					sendJson(200, result);
+				} finally {
+					res.off("close", onClose);
+				}
+				return;
+			}
+			if (url.pathname === `${INTERNAL_PREFIX}fs/mkdir`) {
+				if (req.method !== "POST") {
+					sendJson(405, { ok: false, code: "method-not-allowed", message: "仅支持 POST" });
+					return;
+				}
+				const parsed = await readJsonBody<{ path?: unknown; name?: unknown }>(req);
+				if (!parsed.ok) {
+					respondInvalidBody(req, res, parsed.oversized === true);
+					return;
+				}
+				const created = await createSubdirectory({
+					path: parsed.value.path,
+					name: parsed.value.name,
+				});
+				sendJson(200, created);
+				return;
+			}
+			sendJson(404, { ok: false, code: "not-found", message: "未知接口" });
+		} catch (error) {
+			if (res.destroyed) return;
+			if (error instanceof FsBrowseError) {
+				sendJson(error.httpStatus, { ok: false, code: error.code, message: error.message });
+				return;
+			}
+			if (error instanceof Error && error.name === "AbortError") return;
+			sendJson(500, { ok: false, code: "internal-error", message: "读取目录失败" });
+		}
 	}
 
 	// ---------- 管理（仅回环） ----------
