@@ -1093,6 +1093,15 @@ function assertSourceContracts() {
 	if (!java.includes("IME_PAD_HYSTERESIS_DP")) {
 		throw new Error("源码契约：syncImeFromVisibleFrame 必须有平移滞回");
 	}
+	if (!java.includes("IME_MIN_REAL_HEIGHT_DP")) {
+		throw new Error("源码契约：必须过滤硬件键盘在场时的幻影 IME inset（聚焦输入框不得抬页）");
+	}
+	if (!java.includes("isVisible(WindowInsets.Type.ime())")) {
+		throw new Error("源码契约：IME 不可见时不得采用其 inset 高度抬页");
+	}
+	if (!java.includes("HARDKEYBOARDHIDDEN_NO")) {
+		throw new Error("源码契约：必须识别硬件键盘在场，动画途中的幻影条同样要拦截");
+	}
 	if (!java.includes("setTranslationY(-shift)")) {
 		throw new Error("源码契约：键盘必须用 translationY 抬起，不得改 WebView 高度");
 	}

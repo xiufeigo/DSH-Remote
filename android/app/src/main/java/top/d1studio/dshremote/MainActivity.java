@@ -142,6 +142,14 @@ public class MainActivity extends Activity {
 	private static final String KEY_HTTP_AUTH_REMEMBER_PREFIX = "http_auth_remember_";
 	private static final String MOBILE_UA_TOKEN = " DSHRemoteAndroid/1";
 	private static final int IME_PAD_HYSTERESIS_DP = 12;
+	/**
+	 * 视为「真软键盘在显示」的 IME 高度下限（dp）。硬件键盘在场时聚焦输入框仍会
+	 * 派发一个远小于真键盘量级的 IME inset（工具条级幻影高度；真机实测整页被抬约
+	 * 7dp，底部露出一截窗口底色），但屏幕上并没有软键盘，照旧抬页只会把界面
+	 * 抬离底部导航小白条。真软键盘（全尺寸/紧凑档）都远大于此值；展开动画途中
+	 * 的中间高度由 {@link #effectiveImePx(int)} 放行，不受此下限影响。
+	 */
+	private static final int IME_MIN_REAL_HEIGHT_DP = 64;
 	/** 平板档门槛（契约 3.1）：smallestScreenWidthDp >= 600 即平板 / 折叠屏展开。 */
 	private static final int TABLET_SW_DP = 600;
 	/** 设备档位：契约里 device 的两个原生取值。 */
@@ -4735,7 +4743,35 @@ public class MainActivity extends Activity {
 
 	private int imeBottomPx(WindowInsets insets) {
 		if (insets == null) return 0;
-		if (Build.VERSION.SDK_INT >= 30) return insets.getInsets(WindowInsets.Type.ime()).bottom;
+		if (Build.VERSION.SDK_INT >= 30) {
+			// IME 不可见却报了高度（硬件键盘在场时的幻影 inset）：动画之外一律不信。
+			// 动画期间照常返回，让 onProgress 平滑跟随展开/收起；动画结束（onEnd 已先
+			// 清 imeAnimating）再复核时，收起终态高度本就为 0、展开终态必然可见。
+			if (!imeAnimating && !insets.isVisible(WindowInsets.Type.ime())) return 0;
+			return insets.getInsets(WindowInsets.Type.ime()).bottom;
+		}
+		return 0;
+	}
+
+	/** 硬件（外接/内置）键盘在场且未隐藏：Configuration 口径，插拔与收起都跟随系统。 */
+	private boolean hasHardwareKeyboard() {
+		Configuration config = getResources().getConfiguration();
+		return config.keyboard == Configuration.KEYBOARD_QWERTY
+			&& config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
+	}
+
+	/**
+	 * 滤掉幻影 IME inset：低于真实软键盘量级的 ime 高度视为「没有软键盘」。
+	 * 硬件键盘在场时聚焦输入框仍会派发工具条级的小高度 inset（实测仅十几 dp），
+	 * 屏幕上并无软键盘，照旧抬页只会把整页抬离底部导航小白条。
+	 * 真键盘展开动画途中的中间高度照常放行（imeAnimating），否则抬升会跳变；
+	 * 硬件键盘在场时动画也可能是幻影条，动画中同样拦截。
+	 */
+	private int effectiveImePx(int imePx) {
+		if (imePx <= 0) return 0;
+		float density = getResources().getDisplayMetrics().density;
+		if (imePx > dp(IME_MIN_REAL_HEIGHT_DP, density)) return imePx;
+		if (imeAnimating && !hasHardwareKeyboard()) return imePx;
 		return 0;
 	}
 
@@ -4744,6 +4780,9 @@ public class MainActivity extends Activity {
 		if (rootLayout == null) return;
 		if (Build.VERSION.SDK_INT < 30) return;
 		if (imePx < 0) imePx = 0;
+		// 唯一收口：原生表单留白、WebView 平移、JS 桥复核三条调用路都先过幻影滤网，
+		// 滤掉后按「无键盘」走（currentImePadding 记的也是滤后值，不留半截状态）。
+		imePx = effectiveImePx(imePx);
 		ScrollView nativeScroll = visibleNativeScroll();
 		if (nativeScroll != null) {
 			if (rootLayout.getTranslationY() != 0f) rootLayout.setTranslationY(0f);
@@ -4830,7 +4869,8 @@ public class MainActivity extends Activity {
 		WindowInsets insets = decor.getRootWindowInsets();
 		if (insets != null) {
 			nav = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
-			ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+			// 与其它入口同一把尺：不可见的幻影 IME 高度不参与兜底猜测（可见框差仍单独走 guessed）。
+			ime = imeBottomPx(insets);
 		}
 		float density = getResources().getDisplayMetrics().density;
 		int guessed = covered > nav + dp(64, density) ? covered : 0;
