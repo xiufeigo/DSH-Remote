@@ -1890,6 +1890,10 @@ try {
 	let nextId = 1;
 	const call = (method, params) => cdpCall(ws, nextId++, method, params);
 
+	// 抽屉交接用例需要经过 340ms 动画，远程 Windows 会话可能默认关闭动画。
+	await call("Emulation.setEmulatedMedia", {
+		features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+	});
 	await call("Emulation.setDeviceMetricsOverride", {
 		width: 390,
 		height: 844,

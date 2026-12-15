@@ -320,6 +320,10 @@ try {
 		if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
 		return result.result.value;
 	};
+	// 与移动端逐帧测试使用同一动画偏好。
+	await call("Emulation.setEmulatedMedia", {
+		features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+	});
 	await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 	await call("Emulation.setUserAgentOverride", {
 		userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36 DSHRemoteAndroid/0.2.0",
