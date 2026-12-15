@@ -771,8 +771,9 @@ function assertSourceContracts() {
 		if (!hprBody.includes("\"reconnecting\".equals(hookConnState)")) {
 			throw new Error("源码契约：T90 handleReconnectProbe 必须 OR hook 上报的连接态（否则 rail 下横幅永不出现）");
 		}
-		const pageStart = main.slice(main.indexOf("public void onPageStarted(WebView view, String url, Bitmap favicon) {"));
-		if (!pageStart.slice(0, 800).includes("hookConnState = null;")) {
+		// 只检查整个回调，避免切机分支或注释的长度把重置语句挤出固定字符窗口。
+		const pageStart = main.match(/^([ \t]*)public void onPageStarted\(WebView view, String url, Bitmap favicon\) \{[\s\S]*?^\1\}/m)?.[0];
+		if (!pageStart?.includes("hookConnState = null;") || !pageStart.includes("hookConnStateAt = 0L;")) {
 			throw new Error("源码契约：T90 新文档必须重置 hook 上报的连接态（页面级数据源，不许跨页带）");
 		}
 	}
