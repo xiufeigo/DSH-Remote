@@ -70,7 +70,8 @@ jobs:
         run: node --test scripts/test-install-lifecycle.mjs
 
   browser:
-    runs-on: ubuntu-latest
+    # 与 DSH Desktop 的 Windows 开发和验收环境一致，使用 runner 预装的 Chrome。
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -80,13 +81,14 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
-      - name: Chrome 目录选择器与移动端
+      - name: 定位 Chrome
         run: |
-          export CHROME_PATH="$(command -v google-chrome)"
-          test -x "$CHROME_PATH"
-          pnpm test:dir-picker
-          pnpm test:mobile
-          pnpm test:official-shell
+          $chrome = Get-Item -LiteralPath (Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe') -ErrorAction Stop
+          Write-Output "Chrome $($chrome.VersionInfo.ProductVersion)"
+          "CHROME_PATH=$($chrome.FullName)" >> $env:GITHUB_ENV
+      - run: pnpm test:dir-picker
+      - run: pnpm test:mobile
+      - run: pnpm test:official-shell
 
   official-host:
     runs-on: ubuntu-latest
