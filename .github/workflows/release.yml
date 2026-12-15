@@ -38,6 +38,21 @@ jobs:
             node scripts/version.mjs check
           fi
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: 打包桌面插件、配套网关及运行依赖
+        shell: pwsh
+        run: ./scripts/package-plugin.ps1 -OutputDir (Join-Path $env:RUNNER_TEMP 'plugin-release')
+
+      - name: 上传桌面插件
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-remote-plugin
+          path: ${{ runner.temp }}/plugin-release/dsh-remote-plugin-*.zip
+          if-no-files-found: error
+
       - name: JDK 17（build.ps1 走 JAVA_HOME）
         uses: actions/setup-java@v4
         with:
@@ -103,5 +118,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             android/dist/dsh-remote-*.apk
+            ${{ runner.temp }}/plugin-release/dsh-remote-plugin-*.zip

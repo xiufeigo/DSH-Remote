@@ -5,7 +5,7 @@
 
 [![CI](https://github.com/xiufeigo/DSH-Remote/actions/workflows/ci.yml/badge.svg)](https://github.com/xiufeigo/DSH-Remote/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg)]()
-[![DSH Baseline](https://img.shields.io/badge/DSH%20Baseline-0.2.0--rc.2-blue.svg)]()
+[![DSH Baseline](https://img.shields.io/badge/DSH%20Baseline-0.3.0--rc.2-blue.svg)]()
 [![License](https://img.shields.io/badge/license-MIT-green.svg)]()
 
 ---
@@ -215,6 +215,8 @@ node packages/gateway/src/cli.ts revoke <设备ID>
 ---
 
 ### 随 DSH 自启与可视化设置
+
+从 [GitHub Releases](https://github.com/xiufeigo/DSH-Remote/releases/latest) 下载 `dsh-remote-plugin-<版本号>.zip`，按[安装说明](docs/plugin-install.md)操作。ZIP 已包含网关和运行依赖。Android 手机或平板请下载同一版本的 `.apk`。
 
 将网关注册为 DSH 插件，实现跟随 DSH 启动以及在桌面端图形化配置：
 ```powershell

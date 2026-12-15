@@ -92,7 +92,12 @@ git push && git push origin $tagName
 推送 tag 触发 [release.yml](../.github/workflows/release.yml)。工作流拉取完整标签，
 在准备签名之前运行 `check --tag`，额外校验 tag 必须等于 `v` 加根 `package.json` 版本。
 [`android/build.ps1`](../android/build.ps1) 也在准备构建目录之前运行 `check`，将同一份
-`version` 和 `versionCode` 注入 APK。发布产物名为 `dsh-remote-<版本号>.apk`，不含 `v` 前缀。
+`version` 和 `versionCode` 注入 APK。同一标签发布 `dsh-remote-<版本号>.apk` 和
+`dsh-remote-plugin-<版本号>.zip`，文件名均不含 `v` 前缀。
+
+桌面包由 `scripts/package-plugin.ps1` 从已提交的 `HEAD` 生成，包含插件、网关和锁定版本的运行依赖。
+本地复核可运行 `pwsh -File scripts/package-plugin.ps1 -OutputDir scratch/plugin-release`，使用新的输出目录。
+安装步骤见[插件安装说明](plugin-install.md)。
 
 > **发布签名（CI-01）**：为保证跨版本 APK 签名一致（可覆盖升级，无需卸载重装），
 > CI 从仓库 Secrets 解码固定 keystore 到 `~/.android/dsh-remote.jks`，并以
@@ -108,10 +113,10 @@ git push && git push origin $tagName
 
 | 项 | 值 |
 |---|---|
-| deepseek-harness 基线 | `0.2.2-rc.1` |
-| 当前已发布版本 | `0.2.2-rc.1.4`（tag `v0.2.2-rc.1.4`） |
+| deepseek-harness 基线 | `0.3.0-rc.2` |
+| 当前已发布版本 | `0.3.0-rc.2.1`（tag `v0.3.0-rc.2.1`） |
 | 另一条线已发布版本 | `0.1.5-rc.1.5`（tag `v0.1.5-rc.1.5`）—— 由并行的性能/省电线发布，基线 `0.1.5-rc.1`，其性能与省电改动已于本轮并入本基线 |
-| 下一次发布 | `0.2.2-rc.1.5` |
+| 下一次发布 | `0.3.0-rc.2.2` |
 
 > 本表以根 `package.json` 为准。`version.mjs bump` 自动更新「deepseek-harness 基线」、
 > 「当前已发布版本」和「下一次发布」三行（OPS-07）。请保留这三个行标签，以便自动同步。
