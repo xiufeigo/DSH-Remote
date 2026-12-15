@@ -6,6 +6,7 @@
 #   sudo bash install-edge.sh --from-dir /path/to/DSH-Remote   # 从本地目录安装
 #   sudo bash install-edge.sh                                  # 从 GitHub main 分支拉取
 #   sudo bash install-edge.sh --token <访问Token> --frp-role frps --domain remote.example.com
+#   sudo bash install-edge.sh --frp-role visitor --frp-server-addr frps.example.com
 #   sudo bash install-edge.sh --uninstall                      # 停止并移除服务（保留数据）
 #
 # 重复执行 = 升级：只覆盖 /opt/dsh-remote/app 代码，数据目录 /var/lib/dsh-remote 不动。
@@ -36,11 +37,12 @@ SERVICE_NAME="dsh-remote-edge"
 FROM_DIR=""
 TOKEN=""
 FRP_ROLE="frps"
+FRP_SERVER_ADDR=""
 DOMAIN=""
 LISTEN="127.0.0.1"
 CONTROL_PORT=7000
 TUNNEL_NAME="dsh-remote"
-VISITOR_BIND_PORT=18443
+VISITOR_BIND_PORT=18444
 UNINSTALL=0
 
 while [[ $# -gt 0 ]]; do
@@ -48,6 +50,7 @@ while [[ $# -gt 0 ]]; do
 		--from-dir)        FROM_DIR="$2"; shift 2 ;;
 		--token)           TOKEN="$2"; shift 2 ;;
 		--frp-role)        FRP_ROLE="$2"; shift 2 ;;
+		--frp-server-addr) FRP_SERVER_ADDR="$2"; shift 2 ;;
 		--control-port)    CONTROL_PORT="$2"; shift 2 ;;
 		--tunnel-name)     TUNNEL_NAME="$2"; shift 2 ;;
 		--visitor-bind-port) VISITOR_BIND_PORT="$2"; shift 2 ;;
@@ -83,11 +86,26 @@ case "$FRP_ROLE" in
 	frps|visitor|off) ;;
 	*) echo "--frp-role 只支持 frps | visitor | off" >&2; exit 1 ;;
 esac
+if [[ "$FRP_ROLE" == "visitor" && ! "$FRP_SERVER_ADDR" =~ ^[a-zA-Z0-9_.:-]+$ ]]; then
+	echo "visitor 需要 --frp-server-addr <外部 frps 地址>" >&2
+	exit 1
+fi
+for port in "$CONTROL_PORT" "$VISITOR_BIND_PORT"; do
+	if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ || "$port" -gt 65535 ]]; then
+		echo "端口必须是 1 到 65535 的整数" >&2
+		exit 1
+	fi
+done
+if [[ "$FRP_ROLE" != "off" && "$VISITOR_BIND_PORT" == 18443 ]] ||
+	[[ "$FRP_ROLE" == "frps" && ( "$CONTROL_PORT" == 18443 || "$CONTROL_PORT" == "$VISITOR_BIND_PORT" ) ]]; then
+	echo "端口冲突，请为网关 HTTPS (18443)、visitor 和本机 frps 分配不同的端口" >&2
+	exit 1
+fi
 
 ARCH="$(uname -m)"
 case "$ARCH" in
-	x86_64) FRP_ARCH="amd64" ;;
-	aarch64|arm64) FRP_ARCH="arm64" ;;
+	x86_64) FRP_ARCH="amd64"; NODE_ARCH="x64" ;;
+	aarch64|arm64) FRP_ARCH="arm64"; NODE_ARCH="arm64" ;;
 	*) echo "不支持的架构: $ARCH" >&2; exit 1 ;;
 esac
 
@@ -120,7 +138,7 @@ if command -v node >/dev/null 2>&1 && [[ "$(node -p 'parseInt(process.versions.n
 	echo "  使用系统 Node：$NODE_BIN ($(node --version))"
 else
 	NODE_VER="v24.10.0"
-	NODE_PKG="node-${NODE_VER}-linux-${FRP_ARCH}"
+	NODE_PKG="node-${NODE_VER}-linux-${NODE_ARCH}"
 	if [[ ! -x "$NODE_DIR/bin/node" ]]; then
 		mkdir -p "$NODE_DIR" /tmp/dshr-node
 		URL="https://nodejs.org/dist/${NODE_VER}/${NODE_PKG}.tar.xz"
@@ -142,6 +160,7 @@ else
 		rm -rf /tmp/dshr-node
 	fi
 	NODE_BIN="$NODE_DIR/bin/node"
+	export PATH="$NODE_DIR/bin:$PATH"
 	echo "  使用独立 Node：$NODE_BIN ($($NODE_BIN --version))"
 fi
 
@@ -150,8 +169,8 @@ mkdir -p "$OPT_DIR"
 if [[ -n "$FROM_DIR" ]]; then
 	[[ -f "$FROM_DIR/packages/gateway/src/server.ts" ]] || { echo "目录里找不到 packages/gateway/src/server.ts：$FROM_DIR" >&2; exit 1; }
 	rm -rf "$APP_DIR"
-	mkdir -p "$APP_DIR"
-	cp -a "$FROM_DIR/packages/gateway" "$APP_DIR/gateway"
+	mkdir -p "$APP_DIR/gateway"
+	cp -a "$FROM_DIR/packages/gateway/"{package.json,src,assets} "$APP_DIR/gateway/"
 	# OPS-05：留下根 package.json 供后面读取 config.frpVersion
 	cp -f "$FROM_DIR/package.json" "$TMP_ROOT_PKG" 2>/dev/null || true
 else
@@ -194,8 +213,8 @@ rm -f "$TMP_ROOT_PKG"
 echo "▶ 4/6 frp v$FRP_VERSION 二进制"
 VENDOR_DIR="$DATA_DIR/vendor/frp"
 mkdir -p "$VENDOR_DIR"
-if [[ -x "$VENDOR_DIR/frpc" ]]; then
-	echo "  已存在，跳过下载（删除 $VENDOR_DIR 可强制重下）"
+if [[ -x "$VENDOR_DIR/frpc" && -x "$VENDOR_DIR/frps" ]]; then
+	echo "  frpc 和 frps 均已安装，跳过下载"
 else
 	TARBALL="frp_${FRP_VERSION}_linux_${FRP_ARCH}.tar.gz"
 	BASE="https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}"
@@ -235,14 +254,15 @@ fi
 
 cat > "$CONF_DIR/env" <<EOF
 # 由 install-edge.sh 维护；手改后 systemctl restart ${SERVICE_NAME}
+DSH_REMOTE_HOME=${DATA_DIR}
 DSHR_ROLE=edge
 DSHR_LISTEN_HOST=${LISTEN}
 DSHR_LISTEN_PORT=18443
 DSHR_ACCESS_TOKEN=${TOKEN}
 DSHR_TOKEN_LOGIN_DAYS=30
-DSHR_UPSTREAM_TLS=true
 DSHR_VISITOR_BIND_PORT=${VISITOR_BIND_PORT}
 DSHR_FRP_ROLE=${FRP_ROLE}
+DSHR_FRP_SERVER_ADDR=${FRP_SERVER_ADDR}
 DSHR_FRP_SERVER_PORT=${CONTROL_PORT}
 DSHR_FRP_NAME=${TUNNEL_NAME}
 DSHR_EDGE_CONSUME=stcp
@@ -275,7 +295,6 @@ Wants=network-online.target
 User=dsh-remote
 Group=dsh-remote
 EnvironmentFile=${CONF_DIR}/env
-Environment=DSH_REMOTE_HOME=${DATA_DIR}
 WorkingDirectory=${APP_DIR}/gateway
 ExecStart=${NODE_BIN} src/cli.ts start
 Restart=on-failure
@@ -287,7 +306,8 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now "$SERVICE_NAME"
+systemctl enable "$SERVICE_NAME"
+systemctl restart "$SERVICE_NAME"
 
 # ── 防火墙尽力放行 ──────────────────────────────────────────────────────────
 FW_PORTS="443 80"
@@ -301,8 +321,21 @@ for port in $FW_PORTS; do
 done
 command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --reload >/dev/null 2>&1 || true
 
-sleep 1
-systemctl --no-pager --lines 5 status "$SERVICE_NAME" || true
+if command -v curl >/dev/null 2>&1; then
+	for ((attempt = 1; attempt <= 20; attempt++)); do
+		if [[ -s "$DATA_DIR/certs/gateway.crt" ]] &&
+			curl -fs --noproxy '*' --max-time 2 --cacert "$DATA_DIR/certs/gateway.crt" \
+				https://127.0.0.1:18443/__dsh_remote__/health >/dev/null; then
+			break
+		fi
+		if [[ "$attempt" -eq 20 ]]; then
+			echo "网关 HTTPS 健康检查失败，请查看 journalctl -u ${SERVICE_NAME}" >&2
+			exit 1
+		fi
+		sleep 1
+	done
+fi
+systemctl --no-pager --lines 5 status "$SERVICE_NAME"
 
 ENTRY_HINT="https://127.0.0.1:18443（本机自测）"
 if [[ -n "$DOMAIN" ]]; then ENTRY_HINT="https://${DOMAIN}/（配好 Caddy/nginx 反代后）"; fi
@@ -316,6 +349,11 @@ PCDOC
 )
 NEXT_STEPS_PC="${NEXT_STEPS_PC//<控制端口>/$CONTROL_PORT}"
 NEXT_STEPS_PC="${NEXT_STEPS_PC//<隧道名>/$TUNNEL_NAME}"
+if [[ "$FRP_ROLE" == "visitor" ]]; then
+	NEXT_STEPS_PC="${NEXT_STEPS_PC//<本服务器公网IP>/$FRP_SERVER_ADDR}"
+elif [[ "$FRP_ROLE" == "off" ]]; then
+	NEXT_STEPS_PC="    直连模式，请在 ${CONF_DIR}/env 配置 DSHR_UPSTREAM_HOST、DSHR_UPSTREAM_PORT 和 DSHR_UPSTREAM_TLS。"
+fi
 
 cat <<EOF
 
@@ -325,7 +363,7 @@ cat <<EOF
    监听:      ${LISTEN}:18443（自签 TLS；对外请置于反代之后）
    frp 角色:  $FRP_ROLE（控制端口 $CONTROL_PORT，隧道名 $TUNNEL_NAME）
    数据目录:  $DATA_DIR    日志: journalctl -u ${SERVICE_NAME} -f
-   体检:      sudo ${NODE_BIN} ${APP_DIR}/gateway/src/cli.ts doctor
+   体检:      sudo -u dsh-remote ${NODE_BIN} --env-file=${CONF_DIR}/env ${APP_DIR}/gateway/src/cli.ts doctor
 
    云厂商安全组放行 TCP：80、443$( [[ "$FRP_ROLE" == "frps" ]] && echo "、${CONTROL_PORT}(frps 控制口)" )。
 

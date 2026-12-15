@@ -38,6 +38,21 @@ export interface PendingCode {
 	note?: string;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isDevice(value: unknown): value is DeviceRecord {
+	return isRecord(value)
+		&& typeof value.id === "string" && value.id.length > 0
+		&& typeof value.name === "string"
+		&& typeof value.tokenHash === "string" && /^[0-9a-f]{64}$/.test(value.tokenHash)
+		&& typeof value.createdAt === "string" && Number.isFinite(Date.parse(value.createdAt))
+		&& typeof value.lastSeenAt === "string" && Number.isFinite(Date.parse(value.lastSeenAt))
+		&& (value.credentialHash === undefined || typeof value.credentialHash === "string")
+		&& (value.revokedAt === undefined || (typeof value.revokedAt === "string" && Number.isFinite(Date.parse(value.revokedAt))));
+}
+
 interface SecretsFile {
 	/** frpc↔frps 登录密钥 */
 	frpAuthToken: string;
@@ -105,27 +120,30 @@ export class Store {
 
 	async readJson<T>(relPath: string): Promise<T | undefined> {
 		try {
-			return JSON.parse(await readFile(this.path(relPath), "utf8")) as T;
+			const text = await readFile(this.path(relPath), "utf8");
+			// 只有一次性配对码消费后会主动写入空文件。
+			if (relPath === "state/pending-codes.json" && text === "") return undefined;
+			return JSON.parse(text) as T;
 		} catch (error) {
-			// 文件不存在或被原子写清空（如已消费的配对码）都视为缺失
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code === "ENOENT" || error instanceof SyntaxError) return undefined;
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+			if (error instanceof SyntaxError) throw new Error(`${relPath} 已损坏，拒绝覆盖原文件`);
 			throw error;
 		}
 	}
 
 	// ---------- 配置 ----------
 
-	/**
-	 * GW-09：磁盘 config.json 的原始补丁副本（加载时保留）。
-	 * 回写时只在它上面打增量，applyEnvOverrides 的运行时覆盖值不会被烙进磁盘。
-	 */
-	private diskConfigPatch?: Record<string, unknown>;
+	private async readConfigPatch(): Promise<Record<string, unknown>> {
+		const patch = await this.readJson<unknown>("config.json");
+		if (patch === undefined) return {};
+		if (!isRecord(patch) || ["frp", "auth", "mobile", "tls", "ws"].some((key) => patch[key] !== undefined && !isRecord(patch[key]))) {
+			throw new Error("config.json 数据结构异常，拒绝覆盖原文件");
+		}
+		return patch;
+	}
 
 	async loadConfig(): Promise<GatewayConfig> {
-		const patch = (await this.readJson<Record<string, unknown>>("config.json")) ?? {};
-		this.diskConfigPatch = patch;
-		return mergeConfig(DEFAULT_CONFIG, patch);
+		return mergeConfig(DEFAULT_CONFIG, await this.readConfigPatch());
 	}
 
 	/**
@@ -134,9 +152,8 @@ export class Store {
 	 * 环境变量覆盖（角色/监听面等）保持「重启即失效、不落盘」的承诺。
 	 */
 	async patchDiskConfig(updates: Record<string, unknown>): Promise<void> {
-		const base = this.diskConfigPatch ?? (await this.readJson<Record<string, unknown>>("config.json")) ?? {};
-		const next = { ...base, ...updates };
-		this.diskConfigPatch = next;
+		// 端口探测期间配置可能被外部编辑，重新读取以保留最新内容并发现损坏。
+		const next = { ...await this.readConfigPatch(), ...updates };
 		await this.writeAtomic("config.json", `${JSON.stringify(next, null, "\t")}\n`);
 	}
 
@@ -149,6 +166,7 @@ export class Store {
 		}
 		// 兼容旧版 secrets.json（缺哪个补哪个，其余保留）。损坏文件不在这里重生。
 		const fresh: SecretsFile = {
+			...existing,
 			frpAuthToken: existing?.frpAuthToken ?? randomBytes(32).toString("base64url"),
 			frpVisitorKey: existing?.frpVisitorKey ?? randomBytes(32).toString("base64url"),
 			adminToken: existing?.adminToken ?? randomBytes(32).toString("base64url"),
@@ -170,12 +188,21 @@ export class Store {
 			throw error;
 		}
 		try {
-			return JSON.parse(text) as SecretsFile;
+			const value: unknown = JSON.parse(text);
+			if (!isRecord(value) || ["frpAuthToken", "frpVisitorKey", "adminToken", "instanceId", "accessTokenHash"]
+				.some((key) => value[key] !== undefined && typeof value[key] !== "string")) {
+				throw new Error(`${relPath} 数据结构异常，拒绝重新生成密钥`);
+			}
+			return value as unknown as SecretsFile;
 		} catch (error) {
 			if (!(error instanceof SyntaxError)) throw error;
 			const src = this.path(relPath);
 			const backup = `${src}.corrupt-${Date.now()}`;
-			await copyFile(src, backup).catch(() => {});
+			try {
+				await copyFile(src, backup);
+			} catch {
+				throw new Error(`${relPath} 已损坏，备份失败，原文件已保留`);
+			}
 			throw new Error(`state/secrets.json 已损坏，已备份到 ${backup}，拒绝重新生成密钥`);
 		}
 	}
@@ -197,8 +224,11 @@ export class Store {
 		if (this.devicesCache !== undefined && Date.now() - this.devicesCache.at < 1500) {
 			return this.devicesCache.devices;
 		}
-		const file = await this.readJson<{ devices: DeviceRecord[] }>("state/devices.json");
-		const devices = file?.devices ?? [];
+		const file = await this.readJson<unknown>("state/devices.json");
+		const devices = file === undefined ? [] : isRecord(file) ? file.devices : undefined;
+		if (!Array.isArray(devices) || !devices.every(isDevice)) {
+			throw new Error("state/devices.json 数据结构异常，拒绝覆盖原文件");
+		}
 		this.devicesCache = { at: Date.now(), devices };
 		return devices;
 	}

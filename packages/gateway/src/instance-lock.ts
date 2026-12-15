@@ -15,7 +15,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { open, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 
 /** 锁文件版本号。 */
 export const LOCK_VERSION = 1;
@@ -155,55 +155,74 @@ function reasonText(reason: LockVerdictReason): string {
 	}
 }
 
-/** 原子创建锁文件（'wx' 排他）；已存在返回 false。 */
-async function createLock(lockPath: string, record: InstanceLockRecord): Promise<boolean> {
-	let handle;
+/** 仅 ENOENT 表示没有锁，读取失败不能当成损坏锁回收。 */
+function readLock(lockPath: string): string | undefined {
 	try {
-		handle = await open(lockPath, "wx", 0o600);
+		return readFileSync(lockPath, "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw error;
 	}
+}
+
+/**
+ * SQLite 只提供同目录的跨进程写互斥。保留空库文件，避免等候者与新来者锁住不同文件。
+ * 连接关闭（含进程崩溃）即释放锁。事务内只同步复核和修改小文件，绝不等待网络探测。
+ */
+async function withLockGuard(lockPath: string, change: (current: string | undefined) => boolean): Promise<boolean> {
+	const { DatabaseSync } = await import("node:sqlite");
+	const guard = new DatabaseSync(`${lockPath}.guard.sqlite`, { timeout: 5_000 });
 	try {
-		await handle.writeFile(`${JSON.stringify(record)}\n`);
+		guard.exec("BEGIN IMMEDIATE");
+		return change(readLock(lockPath));
 	} finally {
-		await handle.close();
+		guard.close();
 	}
-	return true;
+}
+
+/** 在互斥区内一次发布完整 JSON，首次创建和回收时都不暴露空文件。 */
+function publishLock(lockPath: string, record: InstanceLockRecord): void {
+	const tmp = `${lockPath}.tmp-${newLockToken()}`;
+	writeFileSync(tmp, `${JSON.stringify(record)}\n`, { flag: "wx", mode: 0o600 });
+	try {
+		renameSync(tmp, lockPath);
+	} catch (error) {
+		unlinkSync(tmp);
+		throw error;
+	}
 }
 
 /**
  * 获取单实例排他锁。拿到返回锁文件路径；冲突（确有网关在运行）返回 undefined。
- * 陈旧锁（原进程已退出 / PID 被复用 / 内容损坏）自动清除并重抢一次。
+ * 陈旧锁（原进程已退出 / PID 被复用 / 内容损坏）仅在探测快照仍有效时替换。
  */
 export async function acquireInstanceLock(
 	lockPath: string,
 	record: InstanceLockRecord,
 	deps: LockDeps,
 ): Promise<string | undefined> {
-	if (await createLock(lockPath, record)) return lockPath;
-
-	let raw = "";
-	try {
-		raw = await readFile(lockPath, "utf8");
-	} catch {
-		raw = "";
-	}
-	const parsed = parseLockFile(raw);
-	const verdict = await evaluateLock(parsed, { host: record.host, port: record.port }, deps);
-	if (verdict.live) {
+	const snapshot = readLock(lockPath);
+	const verdict = snapshot === undefined ? undefined : await evaluateLock(parseLockFile(snapshot), record, deps);
+	if (verdict?.live) {
 		const pidText = verdict.holderPid !== undefined ? String(verdict.holderPid) : "未知";
 		deps.log?.(`已有网关实例在运行（pid=${pidText}，锁文件 ${lockPath}）。`);
 		return undefined;
 	}
 
-	await unlink(lockPath).catch(() => {});
-	if (!(await createLock(lockPath, record))) {
+	const acquired = await withLockGuard(lockPath, (current) => {
+		// 探测期间可能换了持有者，或同一持有者回填了端口。两者都会使旧结论失效。
+		if (current !== undefined && current !== snapshot) return false;
+		publishLock(lockPath, record);
+		return true;
+	});
+	if (!acquired) {
 		deps.log?.(`已有网关实例在运行（锁文件 ${lockPath}）。`);
 		return undefined;
 	}
-	const pidText = verdict.holderPid !== undefined ? String(verdict.holderPid) : "不可读";
-	deps.log?.(`[dsh-remote] 已清除陈旧锁文件（原 pid=${pidText}；${reasonText(verdict.reason)}）`);
+	if (verdict !== undefined) {
+		const pidText = verdict.holderPid !== undefined ? String(verdict.holderPid) : "不可读";
+		deps.log?.(`[dsh-remote] 已清除陈旧锁文件（原 pid=${pidText}；${reasonText(verdict.reason)}）`);
+	}
 	return lockPath;
 }
 
@@ -224,30 +243,36 @@ export function probePidAlive(pid: number): boolean | undefined {
 	}
 }
 
-/**
- * 更新已持有的锁记录（原子写）。用于 listenPort=0 时把 OS 分配的真实端口回填，
- * 否则后续判活探测会一直打到端口 0 上。
- */
-export async function updateLockRecord(
+type LockOwner = Pick<InstanceLockRecord, "pid" | "token">;
+
+function withOwnedLock(
 	lockPath: string,
+	owner: LockOwner,
+	change: (current: InstanceLockRecord) => void,
+): Promise<boolean> {
+	return withLockGuard(lockPath, (raw) => {
+		const current = raw === undefined ? undefined : parseLockFile(raw).record;
+		if (current === undefined || current.pid !== owner.pid || current.token !== owner.token) return false;
+		change(current);
+		return true;
+	});
+}
+
+/** 监听后复核持有者，按需回填 OS 分配的端口。锁已丢失时返回 false。 */
+export function updateLockRecord(
+	lockPath: string,
+	owner: LockOwner,
 	patch: Partial<Pick<InstanceLockRecord, "host" | "port">>,
-): Promise<void> {
-	let raw;
-	try {
-		raw = await readFile(lockPath, "utf8");
-	} catch {
-		return;
-	}
-	const parsed = parseLockFile(raw);
-	if (parsed.record === undefined) return;
-	const next: InstanceLockRecord = { ...parsed.record, ...patch };
-	const tmp = `${lockPath}.tmp-${process.pid}-${Date.now()}`;
-	await writeFile(tmp, `${JSON.stringify(next)}\n`, { encoding: "utf8", mode: 0o600 });
-	try {
-		await rename(tmp, lockPath);
-	} finally {
-		await unlink(tmp).catch(() => {});
-	}
+): Promise<boolean> {
+	return withOwnedLock(lockPath, owner, (current) => {
+		const { host = current.host, port = current.port } = patch;
+		if (host !== current.host || port !== current.port) publishLock(lockPath, { ...current, host, port });
+	});
+}
+
+/** 只释放本次启动持有的锁，不能按路径删除继任者的锁。 */
+export function releaseInstanceLock(lockPath: string, owner: LockOwner): Promise<boolean> {
+	return withOwnedLock(lockPath, owner, () => unlinkSync(lockPath));
 }
 
 /** 供 CLI 复用的管理端点探测超时。 */

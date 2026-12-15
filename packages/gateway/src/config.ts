@@ -31,7 +31,7 @@ export type EdgeFrpRole = "off" | "visitor" | "frps";
 export interface FrpConfig {
 	/** 是否启用 frp 传输适配器 */
 	enabled: boolean;
-	/** frpc 可执行文件路径；缺省在 <home>/vendor/frp/ 下寻找 */
+	/** frpc 可执行文件路径，优先于 DSHR_FRP_BIN_DIR 和 <home>/vendor/frp/。 */
 	binaryPath?: string;
 	/** VPS 公网地址 */
 	serverAddr?: string;
@@ -54,7 +54,7 @@ export interface FrpConfig {
 	name?: string;
 	/** edge 角色（role="edge" 时生效）：off / visitor / frps；缺省 off。 */
 	edge?: EdgeFrpRole;
-	/** visitor 在本机的绑定端口（edge=visitor/frps 时上游生效地址指向它）；缺省 18443。 */
+	/** Edge 的本地 visitor 端口，缺省 18444。手机端导出的访客配置另用 listenPort。 */
 	visitorBindPort?: number;
 	/**
 	 * edge=frps 时如何消费隧道：
@@ -229,8 +229,8 @@ export function normalizeEdgeConsume(raw: unknown): "stcp" | "entry-port" {
 	return raw === "entry-port" ? "entry-port" : "stcp";
 }
 
-/** visitor 本地绑定端口缺省值（与 desktop 网关监听端口一致，便于记忆）。 */
-export const DEFAULT_VISITOR_BIND_PORT = 18443;
+/** Edge 的 visitor 与 HTTPS 网关在同一台主机上监听，必须分开端口。 */
+export const DEFAULT_VISITOR_BIND_PORT = 18444;
 
 /**
  * 上游是否按 HTTPS 访问：

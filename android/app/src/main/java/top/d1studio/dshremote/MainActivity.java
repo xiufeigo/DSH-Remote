@@ -177,6 +177,7 @@ public class MainActivity extends Activity {
 	private enum UiState {
 		BOOTSTRAP,
 		CONNECTING,
+		LOGIN,
 		WEB,
 		HOME,
 		EDIT
@@ -400,7 +401,7 @@ public class MainActivity extends Activity {
 	 */
 	private static final String STAGING_TAG = "dshr-staging";
 	private static final long SWITCH_REVEAL_INTERVAL_MS = 80L;
-	private static final int SWITCH_REVEAL_MAX_TRIES = 40;
+	private static final long SWITCH_LOAD_TIMEOUT_MS = 45000L;
 	private static final long SWITCH_FADE_MS = 220L;
 	private static final long SWITCH_PRESENT_DELAY_MS = 64L;
 	/** 关掉「同一中转一起挂」之后，退后台超过这段时间就只留当前这台。 */
@@ -418,25 +419,35 @@ public class MainActivity extends Activity {
 	private volatile boolean serverSwitchInFlight;
 	private boolean stagingCommitting;
 	private boolean abortingSeamless;
-	private boolean switchRevealArmed;
+	private SessionPage activePage;
+	private SessionPage stagingPage;
 	private boolean switchPresentationDone;
-	private boolean switchOverlapTunnel;
-	private int switchOverlapPort;
-	private String switchOverlapProfileId = "";
-	private String switchOverlapStrategy = "";
 	private boolean switchVisualLock;
-	private int switchRevealTries;
 	private int switchPresentationTicket;
-	private final Runnable switchRevealPoll = new Runnable() {
-		@Override public void run() { pollStagingReveal(); }
+	private String stagingTunnelId = "";
+	/** 还没提交文档或渲染进程没有返回 JS 结果时，也必须能解除切换状态。 */
+	private final Runnable switchLoadTimeout = new Runnable() {
+		@Override public void run() {
+			if (destroyed || stagingWebView == null || stagingCommitting) return;
+			if (awaitingCertificateDecision || pendingHttpAuthCancel != null) {
+				rootLayout.postDelayed(this, SWITCH_LOAD_TIMEOUT_MS);
+				return;
+			}
+			abortSeamlessSwitch("打开目标服务器超时，已保留原会话。");
+		}
 	};
-	private boolean switchRollbackArmed;
-	private boolean switchDisplacedTunnel;
-	private String switchRollbackActiveId = "";
-	private String pendingSwitchUrl = "";
-	private String pendingSwitchProfileId = "";
+	/** SW 回调在后台线程。将目标源和 pin 所属配置一起发布，避免切换时跨机混用。 */
+	private static final class PendingGateway {
+		final String url;
+		final String profileId;
+
+		PendingGateway(String url, String profileId) {
+			this.url = url == null ? "" : url.trim();
+			this.profileId = profileId == null ? "" : profileId;
+		}
+	}
+	private volatile PendingGateway pendingGateway = new PendingGateway("", "");
 	private int pendingSwitchGeneration;
-	private String stagingFailedUrl = "";
 	private ServerPicker.Current pendingSwitchCurrent;
 	private ProfileStore.Profile pendingSwitchProfile;
 	private ProfileStore.DirectNode pendingSwitchNode;
@@ -447,7 +458,7 @@ public class MainActivity extends Activity {
 	 * 有它才能按配置档身份核对指纹（CertPin.PROFILE_PREFIX）。每次 openGateway 一次性赋值，
 	 * 不跨连接残留。
 	 */
-	private String activeProfileId = "";
+	private volatile String activeProfileId = "";
 	/**
 	 * T49：当前网关的 host/port。Service Worker 的子资源必须由 App 自己按已锁定
 	 * 指纹去取（SW 自己的 fetch 拿不到 proceed 放行），而那条通道只对**当前网关**
@@ -755,16 +766,10 @@ public class MainActivity extends Activity {
 		// 那要靠 onSaveInstanceState 才能救），但**页面 input 一定不会永久悬空**。
 		releaseInFlightFileCallback("onDestroy");
 		if (rootLayout != null) {
-			rootLayout.removeCallbacks(switchRevealPoll);
+			rootLayout.removeCallbacks(switchLoadTimeout);
 			rootLayout.removeCallbacks(trimFleet);
 		}
-		if (switchOverlapTunnel) {
-			if (!stagingCommitting && switchRollbackArmed) {
-				ProfileStore.setActiveId(prefs(), switchRollbackActiveId);
-			}
-			finishOverlap(stagingCommitting);
-		}
-		switchRevealArmed = false;
+		finishStagingTunnel();
 		switchVisualLock = false;
 		discardStagingWebView();
 		WebView fade = fadingOutWebView;
@@ -2063,6 +2068,7 @@ public class MainActivity extends Activity {
 	 * 停止/清除隧道、以及长按鲸鱼。返回键不得调用本方法。
 	 */
 	private void showHome() {
+		activePage = null;
 		connectionGeneration += 1;
 		sessionHistoryRooted = false;
 		// T94：回首页（离开会话）⇒ 作废页面采样色，重新用壳底色（applySystemBars 会读会话态）。
@@ -2102,8 +2108,8 @@ public class MainActivity extends Activity {
 	private void showConnectionSettings() {
 		awaitingCertificateDecision = false;
 		dismissPendingHttpAuth();
-		boolean fromSession = webView != null
-			&& (isSessionUrl(webView.getUrl()) || !TextUtils.isEmpty(activeUrl));
+		boolean fromSession = webView != null && activePage != null && activePage.state() == SessionPage.State.READY
+			&& isSessionUrl(webView.getUrl());
 		if (fromSession) {
 			if (TextUtils.isEmpty(activeUrl) && isSessionUrl(webView.getUrl())) {
 				activeUrl = webView.getUrl();
@@ -2332,7 +2338,8 @@ public class MainActivity extends Activity {
 	}
 
 	private void resumeSession() {
-		if (!canResumeSession || TextUtils.isEmpty(resumeUrl) || webView == null) {
+		if (!canResumeSession || TextUtils.isEmpty(resumeUrl) || webView == null
+				|| activePage == null || activePage.state() != SessionPage.State.READY) {
 			clearResumeSession();
 			connectFromStoredTarget();
 			return;
@@ -2565,6 +2572,7 @@ public class MainActivity extends Activity {
 
 	private void showLocalShell(UiState nextState, String state, String title, String message,
 			String primaryHref, String primaryLabel, String secondaryHref, String secondaryLabel) {
+		activePage = null;
 		activeUrl = "";
 		awaitingCertificateDecision = false;
 		dismissPendingHttpAuth();
@@ -2680,7 +2688,7 @@ public class MainActivity extends Activity {
 			runOnUiThread(() -> {
 				if (destroyed) return;
 				if (generation != connectionGeneration) {
-					if (seamless && serverSwitchInFlight && stagingWebView == null && pendingSwitchUrl.isEmpty()) {
+					if (seamless && serverSwitchInFlight && stagingWebView == null && pendingGateway.url.isEmpty()) {
 						abortSeamlessSwitch(null);
 					}
 					return;
@@ -2738,6 +2746,7 @@ public class MainActivity extends Activity {
 		boolean sameFrps = !activeOnly && ProfileStore.preconnectSameFrps(prefs());
 		Intent svc = new Intent(this, TunnelService.class);
 		svc.setAction(TunnelService.ACTION_SYNC);
+		svc.putExtra(TunnelService.EXTRA_STAGING_PROFILE, stagingTunnelId);
 		svc.putExtra(TunnelService.EXTRA_FLEET_SCOPE, sameFrps
 			? TunnelService.SCOPE_SAME_FRPS : TunnelService.SCOPE_ACTIVE);
 		try {
@@ -2901,7 +2910,7 @@ public class MainActivity extends Activity {
 			runOnUiThread(() -> {
 				if (destroyed) return;
 				if (generation != connectionGeneration) {
-					if (seamless && serverSwitchInFlight && stagingWebView == null && pendingSwitchUrl.isEmpty()) {
+					if (seamless && serverSwitchInFlight && stagingWebView == null && pendingGateway.url.isEmpty()) {
 						abortSeamlessSwitch(null);
 					}
 					return;
@@ -3209,7 +3218,9 @@ public class MainActivity extends Activity {
 					// 类注释）。它填不满自己的缓存 ⇒ 页面 net::ERR_FAILED 白屏。
 					// 这里改由 App 用**已锁定的指纹**自己取（只复用主框架 TOFU 弹窗已经
 					// 落盘的那把锁；未信任/已变更一律不放行）。
-					WebResourceResponse fetched = fetchForServiceWorker(url);
+					if (!"GET".equalsIgnoreCase(request.getMethod()) || request.isForMainFrame()
+						|| isStreamingPath(request.getUrl().getPath()) || isEventStreamRequest(request)) return null;
+					WebResourceResponse fetched = fetchForServiceWorker(url, StaticDiskCache.bypass(request.getRequestHeaders()));
 					if (fetched != null) return fetched;
 					Log.i("dshr-perf", "swIntercept passthrough url=" + url);
 					return null;
@@ -3225,7 +3236,7 @@ public class MainActivity extends Activity {
 	/**
 	/**
 	 * SW 子资源的可信取数（见 PinnedFetch 类注释：这是 SW 唯一能拿到字节的路）。
-	 * 只处理**当前网关**自己的 host:port，别的一律放行。返回 null = 放行原路径。
+	 * 限当前网关，切机期间额外允许目标网关白名单静态包。返回 null = 放行原路径。
 	 * 回调在后台线程，阻塞取数是允许的（SW 本来就在等这次响应）。
 	 *
 	 * <p><b>T65</b>：这一条通道会**先查 App 私有目录的落盘缓存**。原因见
@@ -3235,7 +3246,7 @@ public class MainActivity extends Activity {
 	 * 两条通道共用同一个 {@link StaticDiskCache}，所以首屏那份字节在哪条路上被要，
 	 * 都在另一条路上命中。
 	 */
-	private WebResourceResponse fetchForServiceWorker(String url) {
+	private WebResourceResponse fetchForServiceWorker(String url, boolean bypass) {
 		String host = activeGatewayHost;
 		int port = activeGatewayPort;
 		if (host.isEmpty() || port <= 0) return null;
@@ -3243,34 +3254,34 @@ public class MainActivity extends Activity {
 		if (!"https".equals(uri.getScheme())) return null;
 		String reqHost = uri.getHost() == null ? "" : uri.getHost();
 		int reqPort = uri.getPort() == -1 ? 443 : uri.getPort();
-		if (!host.equalsIgnoreCase(reqHost) || port != reqPort) return null;
-
-		// T65：只有白名单静态资源才查盘。/api/*、/favicon.svg、SW 脚本等照旧走可信链取数。
-		if (isStaticCachePath(uri.getPath() == null ? "" : uri.getPath())) {
-			StaticDiskCache.Hit hit = StaticDiskCache.get(staticCacheDir(), url);
+		String profileId = activeProfileId;
+		boolean asset = isStaticCachePath(uri.getPath());
+		if (!host.equalsIgnoreCase(reqHost) || port != reqPort) {
+			// 另一台机器已安装 SW 时，no-cache 的静态包也要能用它自己的 pin 回源。
+			PendingGateway target = pendingGateway;
+			if (!asset || stagingWebView == null || !ServerPicker.sameGateway(url, target.url)) return null;
+			Uri base = Uri.parse(target.url);
+			host = base.getHost();
+			port = effectivePort(base);
+			profileId = target.profileId;
+		}
+		File dir = asset ? staticCacheDir() : null;
+		if (asset && !bypass) {
+			StaticDiskCache.Hit hit = StaticDiskCache.get(dir, url);
 			if (hit != null) {
 				Log.i("dshr-perf", "swIntercept 落盘命中 bytes=" + hit.body.length + " url=" + url);
-				// 这里**不能**用 no-store：SW 正是靠 cache-control 决定要不要
-				// 把这条响应写进自己的 CacheStorage，抹掉会让该缓存的不缓存。
-				return webResourceResponse(hit.contentType, hit.cacheControl, hit.body, false);
+				return webResourceResponse(hit.contentType, hit.cacheControl, hit.responseTime, hit.body, false);
 			}
-			PinnedFetch.Result r = PinnedFetch.get(url, host, port, activeProfileId, certPinStore(), "sw");
-			if (r == null) return null;
-			StaticDiskCache.noteFetched(r.body.length);
-			StaticDiskCache.put(staticCacheDir(), url, r.body, r.contentType, r.cacheControl);
-			Map<String, String> h = new HashMap<String, String>();
-			if (r.contentType != null) h.put("Content-Type", r.contentType);
-			if (r.cacheControl != null) h.put("Cache-Control", r.cacheControl);
-			Log.i("dshr-perf", "swIntercept 可信链供给子资源 bytes=" + r.body.length
-				+ " mime=" + r.contentType + " url=" + url);
-			return webResourceResponse(r.contentType, r.cacheControl, r.body, false);
 		}
-
-		PinnedFetch.Result r = PinnedFetch.get(url, host, port, activeProfileId, certPinStore(), "sw");
+		PinnedFetch.Result r = PinnedFetch.get(url, host, port, profileId, certPinStore(), "sw");
 		if (r == null) return null;
+		if (asset) {
+			StaticDiskCache.noteFetched(r.body.length);
+			StaticDiskCache.put(dir, url, r.body, r.contentType, bypass ? "no-store" : r.cacheControl, r.responseTime);
+		}
 		Log.i("dshr-perf", "swIntercept 可信链供给子资源 bytes=" + r.body.length
 			+ " mime=" + r.contentType + " url=" + url);
-		return webResourceResponse(r.contentType, r.cacheControl, r.body, false);
+		return webResourceResponse(r.contentType, r.cacheControl, r.responseTime, r.body, bypass);
 	}
 
 	// ───────────────────── T65：首屏静态资源落盘（WebViewClient 侧） ─────────────────────
@@ -3423,11 +3434,12 @@ public class MainActivity extends Activity {
 		// ---- 到这里才接管 ----
 		final String url = uri.toString();
 		File dir = staticCacheDir();
-		// 命中：直接回盘上字节（0 传输）。这正是把「第二次进入」从 ~6.2 MB 打到 ≈0 的那一步。
-		StaticDiskCache.Hit hit = StaticDiskCache.get(dir, url);
+		// 路径白名单只控制取数通道。稳定 URL 和强制刷新必须经过 PinnedFetch 回源。
+		boolean bypass = StaticDiskCache.bypass(request.getRequestHeaders());
+		StaticDiskCache.Hit hit = bypass ? null : StaticDiskCache.get(dir, url);
 		if (hit != null) {
 			Log.i("dshr-perf", "静态落盘 命中 bytes=" + hit.body.length + " url=" + url);
-			return webResourceResponse(hit.contentType, hit.cacheControl, hit.body, true);
+			return webResourceResponse(hit.contentType, hit.cacheControl, hit.responseTime, hit.body, true);
 		}
 		// 未命中：用**既有** PinnedFetch 取（复用它的 MAX_INFLIGHT 闸门、32 MB 硬顶、
 		// 45 s 总量预算与证书 pin 语义），落盘再返回。
@@ -3437,15 +3449,15 @@ public class MainActivity extends Activity {
 			return null;
 		}
 		StaticDiskCache.noteFetched(r.body.length);
-		StaticDiskCache.put(dir, url, r.body, r.contentType, r.cacheControl);
-		Log.i("dshr-perf", "静态落盘 取回并落盘 bytes=" + r.body.length + " mime=" + r.contentType
+		StaticDiskCache.put(dir, url, r.body, r.contentType, bypass ? "no-store" : r.cacheControl, r.responseTime);
+		Log.i("dshr-perf", "静态资源 取回 bytes=" + r.body.length + " mime=" + r.contentType
 			+ " url=" + url);
-		return webResourceResponse(r.contentType, r.cacheControl, r.body, true);
+		return webResourceResponse(r.contentType, r.cacheControl, r.responseTime, r.body, true);
 	}
 
 	/**
 	 * T65 静态白名单判定（{@code /assets/} 目录段 + {@code /plugins} 组合包精确路径）。
-	 * WebViewClient 与 ServiceWorkerClient 两条通道共用。
+	 * WebViewClient 与 ServiceWorkerClient 两条取数通道共用。是否可复用另由 StaticDiskCache 判定。
 	 *
 	 * <p>T109 两处收紧（与浏览器侧 {@code pwa.ts} 同语义）：
 	 * <ol>
@@ -3518,7 +3530,7 @@ public class MainActivity extends Activity {
 	 *                     原始 cache-control：SW 靠它决定「no-cache 响应不进缓存」，
 	 *                     抹掉会让本该穿透的资源被缓存住（T49 原注释的理由，逐字保留）。
 	 */
-	private WebResourceResponse webResourceResponse(String contentType, String cacheControl,
+	private WebResourceResponse webResourceResponse(String contentType, String cacheControl, long responseTime,
 			byte[] body, boolean forceNoStore) {
 		String mime = "application/octet-stream";
 		String enc = null;
@@ -3536,7 +3548,12 @@ public class MainActivity extends Activity {
 		Map<String, String> headers = new HashMap<String, String>();
 		if (contentType != null) headers.put("Content-Type", contentType);
 		if (forceNoStore) headers.put("Cache-Control", "no-store");
-		else if (cacheControl != null) headers.put("Cache-Control", cacheControl);
+		else {
+			if (cacheControl != null) headers.put("Cache-Control", cacheControl);
+			SimpleDateFormat httpDate = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US);
+			httpDate.setTimeZone(java.util.TimeZone.getTimeZone("GMT"));
+			headers.put("Date", httpDate.format(new Date(responseTime)));
+		}
 		return new WebResourceResponse(mime, enc, 200, "OK", headers, new ByteArrayInputStream(body));
 	}
 
@@ -3721,7 +3738,7 @@ public class MainActivity extends Activity {
 				boolean web = "http".equals(scheme) || "https".equals(scheme);
 				if (web) {
 					if (isStaging(view)) {
-						if (isGatewayOf(uri, pendingSwitchUrl)) return false;
+						if (isGatewayOf(uri, pendingGateway.url)) return false;
 						if (view == stagingWebView) {
 							abortSeamlessSwitch("目标服务器跳到了不支持的地址，已停留在当前主机。");
 						}
@@ -3745,9 +3762,16 @@ public class MainActivity extends Activity {
 			public void onPageStarted(WebView view, String url, Bitmap favicon) {
 				if (isRetiring(view)) return;
 				if (isStaging(view)) {
+					if (view != stagingWebView) return;
+					stagingPage = new SessionPage(true);
 					// 文档一开始就把状态栏高度写上。露出之后再补，用户会看到顶进状态栏再弹回去。
-					if (isSessionUrl(url)) armStagingInsets(view);
+					if (ServerPicker.sameGateway(url, pendingGateway.url)) armStagingInsets(view);
 					return;
+				}
+				if (view != webView) return;
+				activePage = isSessionUrl(url) ? new SessionPage(false) : null;
+				if (activePage != null && (uiState == UiState.LOGIN || uiState == UiState.WEB)) {
+					setUiState(UiState.CONNECTING);
 				}
 				cancelRescueLinkProbe();
 				rescueReloadArmed = false;
@@ -3778,16 +3802,15 @@ public class MainActivity extends Activity {
 			public void onPageFinished(WebView view, String url) {
 				if (isRetiring(view)) return;
 				if (isStaging(view)) {
-					if (isSessionUrl(url)) armStagingInsets(view);
-					// 资源下完不等于已经画出界面。只在还没开始等首屏时兜底，避免空白页被换上来。
-					if (!switchRevealArmed) onStagingDocumentReady(view, url);
+					if (ServerPicker.sameGateway(url, pendingGateway.url)) armStagingInsets(view);
+					observeDocument(view, url, 200);
 					return;
 				}
 				if (connectStartMs > 0 && isSessionUrl(url)) {
 					Log.i("dshr-perf", "onPageFinished t+"
 						+ (System.currentTimeMillis() - connectStartMs) + "ms url=" + url);
 				}
-				enterSessionPage(view, url);
+				observeDocument(view, url, 200);
 				applyInsetsToPage(view);
 			}
 
@@ -3801,8 +3824,8 @@ public class MainActivity extends Activity {
 			public void onPageCommitVisible(WebView view, String url) {
 				if (isRetiring(view)) return;
 				if (isStaging(view)) {
-					if (isSessionUrl(url)) armStagingInsets(view);
-					onStagingDocumentReady(view, url);
+					if (ServerPicker.sameGateway(url, pendingGateway.url)) armStagingInsets(view);
+					observeDocument(view, url, 200);
 					return;
 				}
 				// T78：新文档这一刻立即收起横幅并把防抖清零——上一页的"重新连接中"
@@ -3813,7 +3836,7 @@ public class MainActivity extends Activity {
 				stuckRescue.onDocumentChanged();
 				cancelRescueLinkProbe();
 				rescueReloadArmed = false;
-				if (Build.VERSION.SDK_INT >= 23) enterSessionPage(view, url);
+				observeDocument(view, url, 200);
 			}
 
 			@Override
@@ -3833,12 +3856,12 @@ public class MainActivity extends Activity {
 				// 窗口长度从此不再决定用户看到什么：主框架错误结构性绕过本标志。
 				if (isIgnorableWebError(error)) return;
 				if (isStaging(view)) {
-					String failed = request.getUrl() == null ? "" : request.getUrl().toString();
-					onStagingMainFrameError(view, failed, "网络连接中断，请确认网关和隧道仍在运行。");
+					onStagingMainFrameError(view, "目标服务器连接中断，已保留原会话。");
 					return;
 				}
 				suppressGatewayErrors = false;
 				if (isActiveGatewayUri(request.getUrl())) {
+					activePage = null;
 					failedMainFrameUrl = request.getUrl().toString();
 					rememberVisibleServerDown();
 					showGatewayFailure("网络连接中断，请确认网关和隧道仍在运行。");
@@ -3855,20 +3878,20 @@ public class MainActivity extends Activity {
 					Log.w("dshr-perf", "mainFrame httpError status=" + response.getStatusCode()
 						+ " url=" + request.getUrl());
 				}
-				if (awaitingCertificateDecision || response == null
+				if (response == null
 					|| request == null || !request.isForMainFrame()) return;
-				if (response.getStatusCode() < 500) return;
-				if (isStaging(view)) {
-					onStagingMainFrameError(view, request.getUrl().toString(),
-						"网关已连接，但电脑上的 DSH Web 暂时不可用。");
+				Uri uri = request.getUrl();
+				if (uri == null) return;
+				if (response.getStatusCode() == 401 && view == webView && isActiveGatewayUri(uri)
+						&& "text/plain".equalsIgnoreCase(response.getMimeType())) {
+					// 老版宿主纯文本 401 没有可操作的表单。提供重试入口，HTML 登录页则保持可见。
+					failedMainFrameUrl = uri.toString();
+					showLocalShell(UiState.CONNECTING, "failed", "DSH 宿主待登录",
+						"网关已连接。请在电脑上确认 DSH 登录状态后重试。",
+						"dsh-remote://app/retry", "重新连接", "dsh-remote://app/home", "返回服务器列表");
 					return;
 				}
-				if (!isActiveGatewayUri(request.getUrl())) return;
-				// 同 onReceivedError：主框架 5xx 也不受错误抑制窗口影响。
-				suppressGatewayErrors = false;
-				failedMainFrameUrl = request.getUrl().toString();
-				rememberVisibleServerDown();
-				showGatewayFailure("网关已连接，但电脑上的 DSH Web 暂时不可用。");
+				observeDocument(view, uri.toString(), response.getStatusCode());
 			}
 
 			@Override
@@ -4983,30 +5006,6 @@ public class MainActivity extends Activity {
 	}
 
 	/**
-	 * 1 = 可以换上；2 = 内容有了但让位还没生效；0 = 还是空白。
-	 * evaluateJavascript 会给数字再加一层引号，调用方两种都认。
-	 */
-	private String switchReadyJs() {
-		int top = readInsetCssPx()[0];
-		return "(function(){try{var b=document.body;if(!b)return 0;"
-			+ "var painted=!!document.querySelector('[data-slot=\"sidebar\"]')"
-			+ "||((b.innerText||'').replace(/\\s+/g,' ').trim().length>24);"
-			+ "if(!painted)return 0;"
-			+ "var want=" + top + ";if(want<=0)return 2;"
-			+ "var got=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dshr-inset-top'));"
-			+ "if(!(got>=want-0.5))return 2;"
-			+ "function pad(el){return el?(parseFloat(getComputedStyle(el).paddingTop)||0):0;}"
-			+ "var frame=document.querySelector('[data-dshr-frame]');"
-			+ "if(frame&&pad(frame)+0.5>=want)return 1;"
-			+ "var slots=document.querySelectorAll('[data-slot=\"sidebar\"],[data-slot=\"main\"]');"
-			+ "for(var i=0;i<slots.length;i++){var host=slots[i].parentElement;if(host&&pad(host)+0.5>=want)return 1;}"
-			+ "var cols=document.querySelectorAll('[data-dshr-sidebar-col],[data-dshr-main-col]');"
-			+ "for(var j=0;j<cols.length;j++){if(pad(cols[j])+0.5>=want)return 1;}"
-			+ "if(pad(b)+0.5>=want)return 1;"
-			+ "return 2;}catch(e){return 0;}})()";
-	}
-
-	/**
 	 * 页面 inset 的**唯一写入口**（T115）：把四向（CSS px）交给页面。
 	 * 与 {@link #applyInsetsToPage(WebView)} 共用同一段 JS，两条来源（系统栏口径 /
 	 * 避让四向口径）写的是同一个 API，页面上不会出现两个写点打架。
@@ -5429,10 +5428,7 @@ public class MainActivity extends Activity {
 		serverSwitchInFlight = true;
 		cancelTunnelDotProbe();
 		siblingRefreshTarget = profile;
-		switchRollbackArmed = true;
-		switchRollbackActiveId = ProfileStore.getActiveId(prefs());
-		switchDisplacedTunnel = false;
-		ProfileStore.setActiveId(prefs(), profile.id);
+		stagingTunnelId = profile.id;
 		syncServerPicker(webView);
 		beginTunnel(profile, true);
 	}
@@ -5441,8 +5437,6 @@ public class MainActivity extends Activity {
 		serverSwitchInFlight = true;
 		cancelTunnelDotProbe();
 		siblingRefreshTarget = null;
-		switchRollbackArmed = false;
-		switchDisplacedTunnel = false;
 		clearResumeSession();
 		syncServerPicker(webView);
 		int generation = ++connectionGeneration;
@@ -5458,22 +5452,22 @@ public class MainActivity extends Activity {
 			return;
 		}
 		discardStagingWebView();
-		pendingSwitchUrl = url == null ? "" : url.trim();
-		pendingSwitchProfileId = profileId == null ? "" : profileId;
+		pendingGateway = new PendingGateway(url, profileId);
 		pendingSwitchCurrent = current;
 		pendingSwitchProfile = profile;
 		pendingSwitchNode = node;
 		pendingSwitchGeneration = generation;
-		stagingFailedUrl = "";
-		if (pendingSwitchUrl.isEmpty()) {
+		if (pendingGateway.url.isEmpty()) {
 			abortSeamlessSwitch("服务器地址无效，已停留在当前主机。");
 			return;
 		}
 		WebView stage = spawnSessionWebView();
 		stagingWebView = stage;
+		stagingPage = new SessionPage(true);
+		rootLayout.postDelayed(switchLoadTimeout, SWITCH_LOAD_TIMEOUT_MS);
 		rootLayout.addView(stage, 0, sessionLayoutParams());
-		Log.i("dshr-server-picker", "后台打开 " + pendingSwitchUrl);
-		stage.loadUrl(pendingSwitchUrl);
+		Log.i("dshr-server-picker", "后台打开 " + pendingGateway.url);
+		stage.loadUrl(pendingGateway.url);
 	}
 
 	private FrameLayout.LayoutParams sessionLayoutParams() {
@@ -5494,72 +5488,120 @@ public class MainActivity extends Activity {
 		return view != null && (view == fadingOutWebView || view == retiringWebView);
 	}
 
-	private void onStagingDocumentReady(WebView view, String url) {
-		if (view != stagingWebView || destroyed || stagingCommitting || switchRevealArmed) return;
-		if (!stagingFailedUrl.isEmpty() && stagingFailedUrl.equals(url)) return;
-		if (!isSessionUrl(url)) return;
-		if (pendingSwitchGeneration != connectionGeneration) {
-			abortSeamlessSwitch(null);
+	/** 主帧 HTTP 状态和文档提交共用入口。历史记录回调自身不能证明新页面就绪。 */
+	private void observeDocument(WebView view, String url, int status) {
+		if (destroyed || !isSessionUrl(url)) return;
+		boolean staging = view == stagingWebView;
+		if (staging) {
+			if (stagingCommitting || !ServerPicker.sameGateway(url, pendingGateway.url)) {
+				abortSeamlessSwitch("目标服务器跳到了别的地址，已停留在当前主机。");
+				return;
+			}
+		} else if (view != webView || !isActiveGatewayUri(Uri.parse(url)) || url.equals(failedMainFrameUrl)) {
 			return;
 		}
-		if (!ServerPicker.sameGateway(url, pendingSwitchUrl)) {
-			abortSeamlessSwitch("目标服务器跳到了别的地址，已停留在当前主机。");
+		SessionPage page = staging ? stagingPage : activePage;
+		if (page == null) return;
+		SessionPage.State before = page.state();
+		SessionPage.State state = page.response(Uri.parse(url).getPath(), status);
+		if (!page.probing()) {
+			if (state != before) handleDocumentResult(view, page, staging, url);
 			return;
 		}
-		switchRevealArmed = true;
-		switchRevealTries = 0;
-		if (rootLayout != null) rootLayout.post(switchRevealPoll);
+		if (page.beginProbe()) pollSessionPage(view, page, staging);
 	}
 
-	/** 等目标页真的画出侧栏或正文，再淡入。空白文档不换。 */
-	private void pollStagingReveal() {
-		final WebView stage = stagingWebView;
-		if (stage == null || destroyed || stagingCommitting) return;
-		if (pendingSwitchGeneration != connectionGeneration) {
+	private boolean currentDocument(WebView view, SessionPage page, boolean staging) {
+		if (destroyed || !page.probing()) return false;
+		if (!staging) return view == webView && page == activePage && !isRetiring(view);
+		if (view != stagingWebView || page != stagingPage || stagingCommitting) return false;
+		if (pendingSwitchGeneration != connectionGeneration || uiState != UiState.WEB) {
 			abortSeamlessSwitch(null);
-			return;
+			return false;
 		}
-		stage.evaluateJavascript(switchReadyJs(), value -> {
-			if (stagingWebView != stage || destroyed || stagingCommitting) return;
-			switchRevealTries++;
-			// 2：界面已经有了，但状态栏让位还没落到列上。再写一次，不要先换上去。
-			if ("\"2\"".equals(value) || "2".equals(value)) armStagingInsets(stage);
-			if ("\"1\"".equals(value) || "1".equals(value) || switchRevealTries >= SWITCH_REVEAL_MAX_TRIES) {
-				String shown = stage.getUrl();
-				if (TextUtils.isEmpty(shown)) shown = pendingSwitchUrl;
-				commitStaging(stage, shown);
-			} else if (rootLayout != null) {
-				rootLayout.postDelayed(switchRevealPoll, SWITCH_REVEAL_INTERVAL_MS);
+		return true;
+	}
+
+	private void pollSessionPage(WebView view, SessionPage page, boolean staging) {
+		if (!currentDocument(view, page, staging)) return;
+		view.evaluateJavascript(SessionPage.probeJs(staging ? readInsetCssPx()[0] : -1), value -> {
+			if (!currentDocument(view, page, staging)) return;
+			String shown = view.getUrl();
+			if (isSessionUrl(shown)) page.response(Uri.parse(shown).getPath(), 200);
+			SessionPage.State state = page.sample(value);
+			if (!page.probing()) {
+				handleDocumentResult(view, page, staging, shown);
+				return;
 			}
+			if (state == SessionPage.State.INSETS_PENDING && staging) armStagingInsets(view);
+			view.postDelayed(() -> pollSessionPage(view, page, staging), staging ? SWITCH_REVEAL_INTERVAL_MS : 150L);
 		});
 	}
 
-	private void onStagingMainFrameError(WebView view, String url, String message) {
+	private void handleDocumentResult(WebView view, SessionPage page, boolean staging, String url) {
+		SessionPage.State state = page.state();
+		if (state == SessionPage.State.READY) {
+			if (staging) commitStaging(view, url);
+			else enterSessionPage(view, url);
+			return;
+		}
+		boolean gatewayLogin = state == SessionPage.State.GATEWAY_LOGIN;
+		if (gatewayLogin || state == SessionPage.State.HOST_LOGIN) {
+			if (staging) {
+				abortSeamlessSwitch(gatewayLogin
+					? "目标网关需要配对，请从服务器列表打开并完成登录。已保留原会话。"
+					: "目标网关已连接，DSH 宿主待登录。请确认电脑端登录后重试。已保留原会话。");
+			} else if (uiState != UiState.HOME && uiState != UiState.EDIT) {
+				// 保留可操作的登录表单。登录后的新导航会建立新的 SessionPage。
+				setUiState(UiState.LOGIN);
+				applySystemBars();
+				String message = gatewayLogin ? "请先完成网关配对。" : "网关已连接，DSH 宿主待登录。请登录或在电脑端确认后重试。";
+				setTunnelState(message);
+				Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+			}
+			return;
+		}
+		String message = state == SessionPage.State.TIMEOUT
+			? "等待 DSH 会话界面超时，请重试。" : "网关已连接，但电脑上的 DSH Web 暂时不可用。";
+		if (staging) {
+			if (state == SessionPage.State.TIMEOUT) abortSeamlessSwitch(message + "已保留原会话。");
+			else onStagingMainFrameError(view, message + "已保留原会话。");
+			return;
+		}
+		suppressGatewayErrors = false;
+		failedMainFrameUrl = url == null ? "" : url;
+		if (state == SessionPage.State.FAILED) rememberVisibleServerDown();
+		showGatewayFailure(message);
+	}
+
+	private void onStagingMainFrameError(WebView view, String message) {
 		if (stagingCommitting || view != stagingWebView) return;
-		stagingFailedUrl = url == null ? "" : url;
 		if (pendingSwitchProfile != null) rememberTunnelStatus(pendingSwitchProfile.id, "down");
 		else if (pendingSwitchNode != null) rememberTunnelStatus(pendingSwitchNode.id, "down");
 		abortSeamlessSwitch(message);
 	}
 
 	private void commitStaging(WebView stage, String url) {
-		if (stage != stagingWebView || stagingCommitting) return;
-		if (!isSessionUrl(url) || !ServerPicker.sameGateway(url, pendingSwitchUrl)) {
+		if (stage != stagingWebView || stagingCommitting || stagingPage == null
+				|| stagingPage.state() != SessionPage.State.READY) return;
+		if (!isSessionUrl(url) || !ServerPicker.sameGateway(url, pendingGateway.url)) {
 			abortSeamlessSwitch("目标服务器跳到了别的地址，已停留在当前主机。");
 			return;
 		}
 		final int ticket = ++switchPresentationTicket;
 		stagingCommitting = true;
 		switchPresentationDone = false;
-		if (rootLayout != null) rootLayout.removeCallbacks(switchRevealPoll);
+		if (rootLayout != null) rootLayout.removeCallbacks(switchLoadTimeout);
 		try {
 			commitSwitchIdentity(url);
-			switchRollbackArmed = false;
-			switchDisplacedTunnel = false;
+			finishStagingTunnel();
 			clearPendingSwitchRequest();
 			WebView previous = webView;
+			activePage = stagingPage;
+			stagingPage = null;
 			stagingWebView = null;
 			webView = stage;
+			stage.setTag(null);
 			hookConnState = null;
 			hookConnStateAt = 0L;
 			hookConnStateStaleLogged = false;
@@ -5602,7 +5644,6 @@ public class MainActivity extends Activity {
 		try {
 			stage.animate().cancel();
 			stage.setAlpha(1f);
-			stage.setTag(null);
 			stage.bringToFront();
 			stage.setVisibility(View.VISIBLE);
 			stage.requestFocus();
@@ -5616,10 +5657,8 @@ public class MainActivity extends Activity {
 				});
 			}
 			serverSwitchInFlight = false;
-			switchRevealArmed = false;
 			switchVisualLock = false;
 			sessionHistoryRooted = false;
-			if (switchOverlapTunnel) finishOverlap(true);
 			kickSiblingRefresh();
 			enterSessionPage(stage, url);
 			applySystemBars();
@@ -5629,27 +5668,11 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	/** 重叠隧道的收尾。promote 为真时接管备用隧道，否则停掉备用、留下当前这条。 */
-	private void finishOverlap(boolean promote) {
-		if (!switchOverlapTunnel && !(promote && switchOverlapPort > 0)) return;
-		switchOverlapTunnel = false;
-		if (promote && switchOverlapPort > 0) {
-			prefs().edit()
-				.putInt(ProfileStore.KEY_BOUND_PORT, switchOverlapPort)
-				.putString(ProfileStore.KEY_TUNNEL_PROFILE, switchOverlapProfileId)
-				.putString(ProfileStore.KEY_TUNNEL_STRATEGY, switchOverlapStrategy)
-				.apply();
-		}
-		switchOverlapPort = 0;
-		switchOverlapProfileId = "";
-		switchOverlapStrategy = "";
-		Intent svc = new Intent(this, TunnelService.class);
-		svc.setAction(promote ? TunnelService.ACTION_COMMIT_OVERLAP : TunnelService.ACTION_ABORT_OVERLAP);
-		try {
-			startService(svc);
-		} catch (Exception e) {
-			Log.w("dshr-server-picker", "重叠隧道收尾失败：" + e);
-		}
+	/** 成功时已提交新档，失败时活动档从未变过。两条路径都只保留活动档所需的访客。 */
+	private void finishStagingTunnel() {
+		if (stagingTunnelId.isEmpty()) return;
+		stagingTunnelId = "";
+		requestFleet(false);
 	}
 
 	/** 把这次选择写成当前连接。调用时待切换字段还在。 */
@@ -5669,7 +5692,7 @@ public class MainActivity extends Activity {
 			activeProfileId = pendingSwitchProfile.id;
 		}
 		serverPickerCurrent = pendingSwitchCurrent;
-		String target = TextUtils.isEmpty(pendingSwitchUrl) ? documentUrl : pendingSwitchUrl;
+		String target = TextUtils.isEmpty(pendingGateway.url) ? documentUrl : pendingGateway.url;
 		armGatewayDocument(target, activeProfileId);
 	}
 
@@ -5703,42 +5726,16 @@ public class MainActivity extends Activity {
 
 	private void abortSeamlessSwitch(String message) {
 		if (abortingSeamless || stagingCommitting) return;
-		if (!serverSwitchInFlight && stagingWebView == null && pendingSwitchUrl.isEmpty() && !switchOverlapTunnel) {
+		if (!serverSwitchInFlight && stagingWebView == null && pendingGateway.url.isEmpty() && stagingTunnelId.isEmpty()) {
 			if (!TextUtils.isEmpty(message)) Toast.makeText(this, message, Toast.LENGTH_LONG).show();
 			return;
 		}
 		abortingSeamless = true;
 		try {
-			if (rootLayout != null) rootLayout.removeCallbacks(switchRevealPoll);
-			switchRevealArmed = false;
+			if (rootLayout != null) rootLayout.removeCallbacks(switchLoadTimeout);
 			switchVisualLock = false;
 			discardStagingWebView();
-			finishOverlap(false);
-			boolean displaced = switchDisplacedTunnel;
-			switchDisplacedTunnel = false;
-			boolean keepDeadLoopback = displaced && loopbackSession() && uiState == UiState.WEB && webView != null;
-			if (keepDeadLoopback) {
-				commitSwitchIdentity(pendingSwitchUrl);
-				serverSwitchInFlight = false;
-				switchRollbackArmed = false;
-				clearPendingSwitchRequest();
-				showLocalShell(
-					UiState.CONNECTING,
-					"failed",
-					"无法打开 DSH",
-					TextUtils.isEmpty(message) ? "切换失败。" : message,
-					"dsh-remote://app/retry",
-					"重新连接",
-					"dsh-remote://app/home",
-					"返回服务器列表"
-				);
-				kickSiblingRefresh();
-				return;
-			}
-			if (switchRollbackArmed && uiState == UiState.WEB) {
-				ProfileStore.setActiveId(prefs(), switchRollbackActiveId);
-			}
-			switchRollbackArmed = false;
+			finishStagingTunnel();
 			serverSwitchInFlight = false;
 			clearPendingSwitchRequest();
 			if (!TextUtils.isEmpty(message)) Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -5749,27 +5746,17 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	private boolean loopbackSession() {
-		String url = webView != null && isSessionUrl(webView.getUrl()) ? webView.getUrl() : activeUrl;
-		if (TextUtils.isEmpty(url)) return false;
-		String host = Uri.parse(url).getHost();
-		if (host == null) return false;
-		return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host)
-			|| "::1".equals(host) || "[::1]".equals(host);
-	}
-
 	private void clearPendingSwitchRequest() {
-		pendingSwitchUrl = "";
-		pendingSwitchProfileId = "";
+		pendingGateway = new PendingGateway("", "");
 		pendingSwitchCurrent = null;
 		pendingSwitchProfile = null;
 		pendingSwitchNode = null;
 		pendingSwitchGeneration = 0;
-		stagingFailedUrl = "";
 	}
 
 	private void discardStagingWebView() {
 		WebView stage = stagingWebView;
+		stagingPage = null;
 		stagingWebView = null;
 		if (stage == null || stage == webView) return;
 		try {
@@ -6380,12 +6367,12 @@ public class MainActivity extends Activity {
 	}
 
 	/**
-	 * 任意非本地壳的 http(s) 主文档都视为会话页：注入移动适配并标成 WEB。
-	 * 这样网关跳转/Host 改写后也不会落成官方桌面栏。
+	 * 只有通过页面探测的当前文档可进入 WEB 和记录成功；历史记录回调只能更新该文档。
 	 * 用户正在看连接设置时只更新状态、不抢回前台。
 	 */
 	private void enterSessionPage(WebView view, String url) {
-		if (view == null || !isSessionUrl(url)) return;
+		if (view == null || view != webView || !isSessionUrl(url)
+				|| activePage == null || activePage.state() != SessionPage.State.READY) return;
 		Uri pageUri;
 		try {
 			pageUri = Uri.parse(url);
@@ -6459,7 +6446,8 @@ public class MainActivity extends Activity {
 
 	/** 隧道仍在、WebView 还留着会话文档时，直接露出会话并补注入，禁止整页重载成官方栏。 */
 	private boolean resumeLiveSession(String target) {
-		if (webView == null || !isSessionUrl(webView.getUrl())) return false;
+		if (webView == null || activePage == null || activePage.state() != SessionPage.State.READY
+				|| !ServerPicker.sameGateway(webView.getUrl(), target)) return false;
 		hideSettings();
 		clearResumeSession();
 		activeUrl = target;
@@ -6768,7 +6756,7 @@ public class MainActivity extends Activity {
 	private void handleHttpAuthRequest(WebView source, final HttpAuthHandler handler, String host, String realm) {
 		// Basic Auth 仅允许用于当前的 HTTPS 网关；不向嵌入的跨站资源泄露凭据。
 		final boolean staging = isStaging(source);
-		final String gateUrl = staging ? pendingSwitchUrl : activeUrl;
+		final String gateUrl = staging ? pendingGateway.url : activeUrl;
 		if (!isHttpsGatewayHost(gateUrl, host)) {
 			handler.cancel();
 			return;
@@ -6972,8 +6960,8 @@ public class MainActivity extends Activity {
 		}
 		String errorUrl = error.getUrl();
 		final boolean staging = isStaging(source);
-		final String gateUrl = staging ? pendingSwitchUrl : activeUrl;
-		final String gateProfile = staging ? pendingSwitchProfileId : activeProfileId;
+		final String gateUrl = staging ? pendingGateway.url : activeUrl;
+		final String gateProfile = staging ? pendingGateway.profileId : activeProfileId;
 		final WebView reloadView = source != null ? source : webView;
 		final String reloadUrl = gateUrl;
 		if (TextUtils.isEmpty(errorUrl) || !isGatewayOf(Uri.parse(errorUrl), gateUrl)) {
@@ -7655,7 +7643,7 @@ public class MainActivity extends Activity {
 	@Override
 	public boolean dispatchKeyEvent(KeyEvent event) {
 		if (event.getKeyCode() == KeyEvent.KEYCODE_BACK
-			&& (uiState == UiState.WEB || uiState == UiState.CONNECTING)) {
+			&& (uiState == UiState.WEB || uiState == UiState.CONNECTING || uiState == UiState.LOGIN)) {
 			if (event.getAction() == KeyEvent.ACTION_UP) handleAppBack();
 			return true;
 		}
@@ -7687,7 +7675,7 @@ public class MainActivity extends Activity {
 			super.onBackPressed();
 			return;
 		}
-		if (uiState == UiState.CONNECTING) {
+		if (uiState == UiState.CONNECTING || uiState == UiState.LOGIN) {
 			moveTaskToBack(true);
 			return;
 		}

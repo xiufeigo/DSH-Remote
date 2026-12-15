@@ -70,7 +70,7 @@ import { BRAND_SVG, iconPng, injectIntoHtml, makeHtmlInjector, renderServiceWork
 import { proxyHttp, type Upstream } from "./proxy.ts";
 import { UpstreamSession } from "./session.ts";
 import type { Store } from "./store.ts";
-import { resolveUpstreamPort } from "./upstream.ts";
+import { probeDshFingerprint, resolveUpstreamPort } from "./upstream.ts";
 import {
 	deriveDeviceName,
 	isDshRemoteAndroid,
@@ -135,6 +135,9 @@ export class GatewayServer {
 	 * 旧版宿主（≤0.1.1-rc.2）无浏览器认证，令牌永不 arrive，注入自然缺席。
 	 */
 	private readonly session: UpstreamSession;
+	/** 插件拉起网关后，设备可能比第一轮令牌投递更先连上。所有请求共用一个等待窗口。 */
+	private startupWait?: Promise<void>;
+	private finishStartupWait?: () => void;
 	/** edge → 电脑端隧道：用访客密钥换来的对端设备 Cookie。 */
 	private readonly peerDevices = new PeerDeviceSession((line) => this.log(line));
 	private peerVisitorKey = "";
@@ -186,6 +189,26 @@ export class GatewayServer {
 	 */
 	private async resolveUpstream(): Promise<void> {
 		const configured = this.config.upstreamPort;
+		// 插件从宿主 webServer 交接的端口优先。即使宿主路由还在加载，也不能
+		// 漂移到另一实例并把这个宿主的启动令牌交给它。
+		if (this.env["DSHR_UPSTREAM_PORT"] === String(configured)) {
+			const fingerprint = await probeDshFingerprint(configured);
+			// 0.3 的匿名配对页也可能尚未注册，此时只有普通 401。仅在宿主
+			// 精确交接的端口上短暂等待，普通 401 永远不参与自动发现。
+			if (fingerprint !== "gui") {
+				this.startupWait = new Promise<void>((resolve) => {
+					const finish = () => {
+						clearTimeout(timer);
+						this.finishStartupWait = undefined;
+						this.startupWait = undefined;
+						resolve();
+					};
+					const timer = setTimeout(finish, 3_000).unref();
+					this.finishStartupWait = finish;
+				});
+			}
+			return;
+		}
 		const resolution = await resolveUpstreamPort(configured);
 		if (resolution === null) {
 			this.log(`警告：127.0.0.1:${String(configured)} 未探测到 DSH 指纹，仍按配置继续（可运行 doctor 体检）`);
@@ -205,12 +228,7 @@ export class GatewayServer {
 		}
 	}
 
-	/**
-	 * 生效的上游地址（含是否按 HTTPS 访问的推断）。
-	 * 本机 DSH（desktop、非 TLS）额外携带上游浏览器会话 cookie（0.1.2+）：
-	 * cookie 由 session.ts 为该 authority 铸造缓存；TLS 上游（对端是另一台
-	 * PC 网关）不做注入 —— 对端自己负责它本地 DSH 的会话。
-	 */
+	/** 只解析地址，查询管理状态时不触发令牌交换。 */
 	private upstreamAddress(): Upstream {
 		const tls = effectiveUpstreamTls(this.config);
 		let base: Upstream;
@@ -224,15 +242,7 @@ export class GatewayServer {
 		} else {
 			base = { host: this.config.upstreamHost ?? "127.0.0.1", port: this.config.upstreamPort, tls };
 		}
-		if (base.tls === true) return base;
-		const sessionCookie = this.session.cookieHeaderFor(base);
-		if (sessionCookie === undefined) {
-			// 令牌在而 cookie 不在（首铸前 / 401 重铸失败后）：后台补铸
-			// （mint 节流兜底，不会形成风暴）；本次请求先按无会话代理。
-			if (this.session.hasToken) void this.session.ensureCookie(base).catch(() => {});
-			return base;
-		}
-		return { ...base, sessionCookie, onUnauthorized: () => this.session.invalidate(base) };
+		return base;
 	}
 
 	/**
@@ -241,6 +251,18 @@ export class GatewayServer {
 	 */
 	private async upstreamForProxy(): Promise<Upstream> {
 		const upstream = this.upstreamAddress();
+		if (this.config.role !== "edge") {
+			if (this.startupWait) await this.startupWait;
+			if (!this.session.hasToken) return upstream;
+			// HTTP 首屏和 WS upgrade 共用在途交换，避免预热期间先把匿名登录页返回给设备。
+			let sessionCookie = this.session.cookieHeaderFor(upstream);
+			if (sessionCookie === undefined) {
+				await this.session.ensureCookie(upstream);
+				sessionCookie = this.session.cookieHeaderFor(upstream);
+			}
+			if (!sessionCookie) return upstream;
+			return { ...upstream, sessionCookie, onUnauthorized: () => this.session.invalidate(upstream) };
+		}
 		if (!edgeNeedsPeerDeviceCookie(this.config)) return upstream;
 		const cookie = await this.peerDevices.ensure(upstream, this.peerVisitorKey);
 		if (cookie === undefined) return upstream;
@@ -468,6 +490,17 @@ export class GatewayServer {
 			this.log("edge：frp 未启用（frp.edge=off），上游直连");
 			return;
 		}
+		// 监听完成后才知道 OS 分配的端口。先检查全部本地端口，再启动任何 frp 子进程。
+		const gatewayPort = this.actualPort;
+		const upstreamPort = this.upstreamAddress().port;
+		const upstreamLabel = role === "frps" && normalizeEdgeConsume(frp.edgeConsume) === "entry-port"
+			? "frp.remotePort" : "frp.visitorBindPort (DSHR_VISITOR_BIND_PORT)";
+		if (upstreamPort === gatewayPort) {
+			throw new Error(`Edge 端口冲突，${upstreamLabel} 与网关 listenPort 同为 ${String(upstreamPort)}`);
+		}
+		if (role === "frps" && (frp.serverPort === gatewayPort || frp.serverPort === upstreamPort)) {
+			throw new Error(`Edge 端口冲突，frps 控制端口 ${String(frp.serverPort)} 与网关或上游端口重复`);
+		}
 		const secrets = await this.store.ensureSecrets();
 		const authToken = typeof frp.authToken === "string" && frp.authToken.length > 0
 			? frp.authToken
@@ -478,7 +511,7 @@ export class GatewayServer {
 		const consume = normalizeEdgeConsume(frp.edgeConsume);
 
 		if (role === "frps") {
-			const frpsBin = await locateFrBinary("frps", frp, this.store);
+			const frpsBin = await locateFrBinary("frps", frp, this.store, this.env["DSHR_FRP_BIN_DIR"]);
 			if (frpsBin === undefined) {
 				this.log(
 					`找不到 frps 可执行文件。请将官方 frps 放到 ${this.store.path("vendor", "frp", process.platform === "win32" ? "frps.exe" : "frps")}。`,
@@ -511,7 +544,7 @@ export class GatewayServer {
 			this.log("edge：visitor 缺少 frp.serverAddr（外部 frps 地址），无法建立消费隧道");
 			return;
 		}
-		const frpcBin = await locateFrBinary("frpc", frp, this.store);
+		const frpcBin = await locateFrBinary("frpc", frp, this.store, this.env["DSHR_FRP_BIN_DIR"]);
 		if (frpcBin === undefined) {
 			this.log(
 				`找不到 frpc 可执行文件。请将官方 frpc 放到 ${this.store.path("vendor", "frp", process.platform === "win32" ? "frpc.exe" : "frpc")}。`,
@@ -549,6 +582,7 @@ export class GatewayServer {
 	}
 
 	private async cleanup(): Promise<void> {
+		this.finishStartupWait?.();
 		if (this.frp !== undefined) await this.frp.stop();
 		if (this.visitor !== undefined) await this.visitor.stop();
 		if (this.frps !== undefined) await this.frps.stop();
@@ -1042,7 +1076,7 @@ export class GatewayServer {
 				return;
 			}
 			case "POST /__dsh_remote__/admin/launch-token": {
-				// DSH 0.1.2+ 适配：插件宿主半边在 DSH 进程内经 connection 服务
+				// DSH 0.1.2+ 适配：插件在宿主进程内经 Web 入口或旧版 connection 服务
 				// 取得浏览器启动令牌后下发到这里；网关随后向上游交换会话 cookie。
 				// admin 前缀已统一「回环 + 同源 + 管理密钥」三重门（P0-2）。
 				const parsed = await readJsonBody<{ token?: string }>(req);
@@ -1056,11 +1090,18 @@ export class GatewayServer {
 					res.end(JSON.stringify({ ok: false, message: "token 字段缺失或超长" }));
 					return;
 				}
+				const upstream = this.upstreamAddress();
+				if (this.config.role === "edge" || upstream.tls || !["127.0.0.1", "localhost"].includes(upstream.host)) {
+					res.writeHead(400, { "content-type": "application/json" });
+					res.end(JSON.stringify({ ok: false, message: "启动令牌仅用于本机 DSH HTTP 上游" }));
+					return;
+				}
 				this.session.setLaunchToken(token);
+				this.finishStartupWait?.();
 				res.writeHead(200, { "content-type": "application/json" });
 				res.end(JSON.stringify({ ok: true }));
 				// 立即向上游交换会话 cookie（不阻塞响应）
-				void this.session.ensureCookie(this.upstreamAddress()).catch(() => {});
+				void this.session.ensureCookie(upstream).catch(() => {});
 				return;
 			}
 			case "POST /__dsh_remote__/admin/shutdown": {

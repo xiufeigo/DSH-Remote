@@ -16,8 +16,8 @@
  *     accept-encoding 符合预期（导航 identity / 静态透传）
  *   - renderServiceWorker：缓存 v3、白名单与导航/API 隔离、完整 URL key、
  *     真回源、no-cache 不进缓存
- *   - T49 SW 行为（vm 里真跑 SW 源码）：三个 /plugins/ 包各存各的、二次零网络、
- *     /plugins/ 关掉 SWR、/assets/ 仍 SWR、动态面与导航不拦截 —— 防白屏的行为级断言
+ *   - SW 行为（vm 里真跑 SW 源码）：三个 /plugins/ 包各存各的、有效指纹二次零网络、
+ *     稳定 URL 后台重验、离线与旧缓存处理、Request 键淘汰和全局上限
  *
  * 运行：node --test scripts/test-perf-opt.mjs（需 node>=24 类型剥离，与
  * test-session-auth.mjs 一致；本机 node20 跑可用 bun 代替验证）。
@@ -436,24 +436,11 @@ test("renderServiceWorker：v3 缓存、隔离与 SWR 语义齐全", () => {
 	// T49：cacheKey 必须是完整 URL（含 rev 指纹），且不得再用 ignoreSearch /
 	// origin+pathname 归一化——那会把 /plugins/ 的三个包塌成一个 key。
 	assert.ok(sw.includes("var cacheKey = request.url;"));
-	assert.ok(sw.includes("cache.match(cacheKey).then("));
+	assert.ok(sw.includes("cache.match(cacheKey)"));
 	// 注释里可以提到 ignoreSearch（那是要防的坑），但**代码里不得再传它**。
 	assert.ok(!/match\([^)]*ignoreSearch/.test(sw), "cache.match 不得再带 ignoreSearch（T49）");
 	assert.ok(!sw.includes("url.origin + url.pathname"));
-	// T49：/plugins/ 白名单显式放行。
-	// ⚠️ T63：下面两条从「源码字面量」换成了「判据仍然存在」——
-	// T49 当时把 `/plugins/` 认成内容指纹的实现写死成 `pathname === "/plugins/"`；
-	// T63 把它并进 isContentAddressed()（三条判据，URL 级），字面量随之消失。
-	// 断言跟着**意图**走，不跟着实现细节走：白名单那一行必须一字未改，
-	// 「内容指纹资源不参与 SWR」这条语义由下面两条行为级用例守。
-	assert.ok(sw.includes("function isFingerprinted(pathname)"));
-	assert.ok(sw.includes('var FINGERPRINTED_PATH = /^\\/plugins\\/?$/'), "T63：/plugins/ 仍是显式的内容寻址路径判据");
-	assert.ok(sw.includes("if (!CACHEABLE.test(url.pathname) && !fingerprinted) return;"));
-	// 其余语义不变
-	assert.ok(sw.includes('cache: "no-cache"'));
-	assert.ok(sw.includes("no-store|private|no-cache"));
-	assert.ok(sw.includes("event.waitUntil"));
-	assert.ok(sw.includes(".catch(function () { return fetch(request); })"));
+	// /plugins/ 白名单、指纹识别、重验和 CacheStorage 异常由下方行为测试覆盖。
 });
 
 test("R5（T53）：APK 内嵌 dsh_sw.js == 网关渲染产物（SW-02 单一源不漂移）", () => {
@@ -494,45 +481,45 @@ test("R5（T53）：APK 内嵌 dsh_sw.js == 网关渲染产物（SW-02 单一源
 // 字符串断言证明不了防白屏这件事。这里用 Node vm 造一个最小 Service Worker
 // 宿主（self / caches / fetch / URL），把 renderServiceWorker() 的输出真的执行
 // 一遍，断言的是**行为**：三个不同 rev 的 /plugins/ 请求各写各的缓存条目、
-// 二次进入零网络往返，/assets/ 仍然走 SWR。
+// 二次进入零网络往返，稳定 URL 仍然走 SWR。
 
-/** 起一个最小 SW 宿主：跑 sw 源码，返回 { fire, netCalls, cache, reset }。 */
+/** Cache.keys() 返回 Request[]，match/put/delete 同时接受 Request 和 URL 字符串。 */
 function makeSwHost(swSource, cacheControl = "public, max-age=31536000, immutable") {
-	const store = new Map(); // cacheName -> Map(url -> {body, headers})
+	const store = new Map(); // cacheName -> Map(url -> Response)
 	const netCalls = [];
 	const pending = [];
-	// T51（R6）：让测试能把「写缓存」搞失败（模拟 QuotaExceededError），
-	// 并断言失败是**可见**的而不是被 .catch(()=>{}) 静默吞掉。
-	const ctl = { putShouldFail: false, consoleWarns: [], postMessages: [] };
+	const ctl = {
+		cacheControl, body: null, status: 200, offline: false, lastFetchCache: null, now: Date.now(),
+		openShouldFail: false, putShouldFail: false, consoleWarns: [], postMessages: [],
+		keysCalls: 0, lastKeys: [], deletedKeys: [],
+	};
+	const keyUrl = (key) => key instanceof Request ? key.url : new Request(key).url;
 	const host = {
 		caches: {
 			async keys() { return [...store.keys()]; },
 			async open(name) {
+				if (ctl.openShouldFail) throw new Error("CacheStorage unavailable");
 				if (!store.has(name)) store.set(name, new Map());
 				const m = store.get(name);
 				return {
-					async keys() { return [...m.keys()]; },
-					async delete(key) { return m.delete(key); },
-					async match(key) {
-						if (!m.has(key)) return undefined;
-						const hit = m.get(key);
-						// 缓存命中返回的对象必须像真 Response 一样带 headers.get()：
-						// SW 现在要读它的 cache-control 来判断 immutable。
-						return {
-							__cached: true, url: key, body: hit.body,
-							headers: { get: (k) => (k === "cache-control" ? (hit.cc || null) : null) },
-						};
+					async keys() {
+						ctl.keysCalls++;
+						ctl.lastKeys = Array.from(m.keys(), (url) => new Request(url));
+						return ctl.lastKeys;
 					},
+					async delete(key) {
+						ctl.deletedKeys.push(key);
+						return m.delete(keyUrl(key));
+					},
+					async match(key) { return m.get(keyUrl(key))?.clone(); },
 					async put(key, res) {
 						if (ctl.putShouldFail) {
-							const err = new Error("simulated quota exceeded");
-							err.name = "QuotaExceededError";
-							throw err;
+							throw new DOMException("simulated quota exceeded", "QuotaExceededError");
 						}
-						m.set(key, {
-							body: res.__body,
-							cc: res.headers ? res.headers.get("cache-control") : null,
-						});
+						const url = keyUrl(key);
+						const saved = new Response(await res.arrayBuffer(), res);
+						m.delete(url); // 替换会更新插入顺序
+						m.set(url, saved);
 					},
 				};
 			},
@@ -546,10 +533,15 @@ function makeSwHost(swSource, cacheControl = "public, max-age=31536000, immutabl
 		postMessage: (msg) => { ctl.postMessages.push(msg); },
 		addEventListener: (type, fn) => { pending.push({ type, fn }); },
 	};
-	const fetchImpl = async (request) => {
+	const fetchImpl = async (request, options) => {
 		const url = typeof request === "string" ? request : request.url;
 		netCalls.push(url);
-		return makeResponse(url, cacheControl);
+		ctl.lastFetchCache = options?.cache;
+		if (ctl.offline) throw new TypeError("offline");
+		return new Response(ctl.body ?? `BODY<${url}>`, {
+			status: ctl.status,
+			headers: ctl.cacheControl ? { "Cache-Control": ctl.cacheControl } : {},
+		});
 	};
 	const fakeConsole = {
 		...console,
@@ -558,7 +550,8 @@ function makeSwHost(swSource, cacheControl = "public, max-age=31536000, immutabl
 	};
 	const sandbox = {
 		self, caches: host.caches, fetch: fetchImpl,
-		URL, Promise, Error, console: fakeConsole,
+		URL, Response, Promise, Error, console: fakeConsole,
+		Date: class extends Date { static now() { return ctl.now; } },
 	};
 	// SW 里用的是裸标识符 self / caches / fetch，vm 顶层即是全局。
 	createContext(sandbox);
@@ -568,8 +561,11 @@ function makeSwHost(swSource, cacheControl = "public, max-age=31536000, immutabl
 		netCalls,
 		ctl,
 		/** 模拟一次子资源请求，返回该次实际交付的字节体。 */
-		async request(url, mode = "no-cors") {
-			const request = { url: "https://127.0.0.1:18443" + url, method: "GET", mode, clone() { return this; } };
+		async request(url, mode = "no-cors", cache = "default") {
+			// 构造器禁止传 navigate，导航事件才需要手工模拟。
+			const request = mode === "navigate"
+				? { url: self.location.origin + url, method: "GET", mode }
+				: new Request(self.location.origin + url, { mode, cache });
 			let out = { handled: false, body: null, waited: [] };
 			const event = {
 				request,
@@ -578,30 +574,19 @@ function makeSwHost(swSource, cacheControl = "public, max-age=31536000, immutabl
 			};
 			fetchHandler(event);
 			if (out.promise) {
-				// 归一化交付体：网络来的带 __body，缓存命中的走 {body}。
-				const res = await out.promise;
-				out.response = res;
-				out.body = res === undefined ? undefined : (res.__body ?? res.body);
+				out.response = await out.promise;
+				out.body = await out.response.text();
 			}
 			// T51（R6）：把 waitUntil 链也 await 掉，否则淘汰/写失败来不及发生。
 			if (out.waited.length) await Promise.all(out.waited);
 			return out;
 		},
-		/** 缓存里某条目的条数与 URL 列表（防白屏要看的就是这个）。 */
+		/** 模拟旧 SW 遗留的 v3 条目。 */
+		async seed(path, response) {
+			const cache = await host.caches.open("dsh-remote-static-v3");
+			await cache.put(self.location.origin + path, response);
+		},
 		cacheOf(name) { return store.get(name) ?? new Map(); },
-	};
-}
-
-/** 假 Response：body 就是 URL 本身，带网关真实的缓存头。 */
-function makeResponse(url, cacheControl) {
-	return {
-		ok: true,
-		status: 200,
-		url,
-		__body: `BODY<${url}>`,
-		// SW 读的是 response.headers.get("cache-control")，必须给真形状的 headers。
-		headers: { get: (k) => (k === "cache-control" ? cacheControl : null) },
-		clone() { return this; },
 	};
 }
 
@@ -716,9 +701,124 @@ test("T63 SW 行为：升级路径 —— rev 变了必须回源，绝不把旧�
 	assert.equal(h.netCalls.length, 0, "旧 rev 仍应命中缓存（没变的内容继续省流量）");
 });
 
+test("审查 #15：稳定 URL 即使带 immutable 也会重验，同一 URL 的 V2 在下次请求可用", async () => {
+	for (const path of [
+		"/assets/app.js", "/plugins", "/plugins/?@bundle", "/plugins/?@bundle&rev=",
+		"/plugins/?rev=latest", "/plugins/?rev=1234", "/plugins/?next=?rev=12345678",
+		"/plugins/?rev=12345678%2F456", "/plugins/?rev=abcdef12&rev=abcdef13",
+	]) {
+		const host = makeSwHost(renderServiceWorker());
+		host.ctl.body = "V1";
+		assert.equal((await host.request(path)).body, "V1", path);
+		host.ctl.body = "V2";
+		assert.equal((await host.request(path)).body, "V1", `${path} 命中先返回缓存`);
+		assert.equal(host.netCalls.length, 2, `${path} 后台重验一次`);
+		assert.equal(host.ctl.lastFetchCache, "no-cache");
+		host.ctl.offline = true;
+		assert.equal((await host.request(path)).body, "V2", `${path} 离线仍能读到上次更新`);
+	}
+});
+
+test("审查 #15：缓存限制同时约束 rev、文件名哈希与稳定 URL", async () => {
+	for (const path of [PLUGIN_URLS[0], "/assets/app-deadbeef.js", "/assets/app.js"]) {
+		for (const cc of [
+			"public, No-Store, immutable", 'no-cache="Set-Cookie"', "private, max-age=300",
+			"max-age=600, must-revalidate", 'public, max-age = "0"', "s-maxage=0", "max-age=-1",
+		]) {
+			const host = makeSwHost(renderServiceWorker(), cc);
+			host.ctl.body = "V1";
+			assert.equal((await host.request(path)).body, "V1");
+			assert.equal(host.cacheOf("dsh-remote-static-v3").size, 0, `${path} ${cc} 禁止写入 SW 缓存`);
+			host.ctl.body = "V2";
+			assert.equal((await host.request(path)).body, "V2", `${path} ${cc} 必须回源`);
+		}
+	}
+});
+
+test("审查 #15：即使有指纹或 immutable 也遵守有效期，WebView 缺 Date 时从写入计时", async () => {
+	const host = makeSwHost(renderServiceWorker(), "max-age=30, immutable");
+	const path = PLUGIN_URLS[0];
+	host.ctl.body = "V1";
+	await host.request(path);
+	host.ctl.now += 20_000;
+	host.ctl.body = "V2";
+	assert.equal((await host.request(path)).body, "V1");
+	host.ctl.now += 11_000;
+	assert.equal((await host.request(path)).body, "V2");
+	assert.equal(host.netCalls.length, 2);
+});
+
+test("审查 #15：升级后拒用并清除旧错误条目，离线也不能拿它们兜底", async () => {
+	for (const [path, init] of [
+		[PLUGIN_URLS[0], { headers: { "cache-control": "no-store" } }],
+		["/assets/app-deadbeef.js", { headers: { "cache-control": "no-cache" } }],
+		["/favicon.svg", { status: 403 }],
+		[PLUGIN_URLS[0], { headers: { "content-type": "text/html; charset=utf-8" } }],
+		[PLUGIN_URLS[0], { headers: { "cache-control": "max-age=60", date: new Date(0).toUTCString() } }],
+		[PLUGIN_URLS[0], { headers: { "cache-control": "max-age=60", date: new Date().toUTCString(), age: "180" } }],
+	]) {
+		const host = makeSwHost(renderServiceWorker());
+		await host.seed(path, new Response("旧数据", init));
+		host.ctl.offline = true;
+		await assert.rejects(host.request(path), /offline/);
+		assert.equal(host.netCalls.length, 1, "未命中且断网时只尝试一次网络");
+		assert.equal(host.cacheOf("dsh-remote-static-v3").size, 0);
+		host.ctl.offline = false;
+		host.ctl.body = "V2";
+		assert.equal((await host.request(path)).body, "V2");
+	}
+});
+
+test("审查 #15：稳定资源重验改为 no-store 后移除旧版，断网不得继续返回", async () => {
+	const host = makeSwHost(renderServiceWorker(), "public, max-age=600");
+	const path = "/assets/app.js";
+	host.ctl.body = "V1";
+	await host.request(path);
+	host.ctl.cacheControl = "no-store";
+	host.ctl.body = "V2";
+	assert.equal((await host.request(path)).body, "V1");
+	assert.equal(host.cacheOf("dsh-remote-static-v3").size, 0);
+	host.ctl.offline = true;
+	await assert.rejects(host.request(path), /offline/);
+});
+
+test("审查 #15：保留临时故障前的有效副本，资源被撤回后清除副本", async () => {
+	const host = makeSwHost(renderServiceWorker(), "public, max-age=300");
+	const path = "/assets/app.js";
+	host.ctl.body = "V1";
+	await host.request(path);
+	host.ctl.status = 503;
+	host.ctl.body = "暂不可用";
+	await host.request(path);
+	host.ctl.status = 404;
+	assert.equal((await host.request(path)).body, "V1");
+	assert.equal(host.cacheOf("dsh-remote-static-v3").size, 0);
+	assert.equal((await host.request(path)).response.status, 404);
+	assert.equal(host.cacheOf("dsh-remote-static-v3").size, 0);
+});
+
+test("审查 #15：有效指纹离线命中，CacheStorage 不可用时直接回源", async () => {
+	const host = makeSwHost(renderServiceWorker(), "");
+	const path = "/assets/app.js?rev=ab12cd34";
+	const online = await host.request(path);
+	for (const mode of ["no-store", "no-cache", "reload"]) {
+		assert.equal((await host.request(path, "no-cors", mode)).handled, false);
+	}
+	host.ctl.offline = true;
+	assert.equal((await host.request(path)).body, online.body);
+	assert.equal(host.netCalls.length, 1);
+	host.ctl.offline = false;
+	host.ctl.openShouldFail = true;
+	assert.equal((await host.request(path)).body, online.body);
+	assert.equal(host.netCalls.length, 2);
+});
+
 test("T49 SW 行为：动态面与导航请求依然完全不拦截（不回归）", async () => {
 	const host = makeSwHost(renderServiceWorker());
-	for (const [u, mode] of [["/api/session", "cors"], ["/__dsh_remote__/health", "cors"], ["/", "navigate"]]) {
+	for (const [u, mode] of [
+		["/api/session.js", "cors"], ["/__dsh_remote__/mobile.js", "cors"], ["/index.js", "navigate"],
+		["/plugins/events", "cors"], ["/plugins/other", "cors"],
+	]) {
 		const r = await host.request(u, mode);
 		assert.equal(r.handled, false, `${u}（mode=${mode}）不应被 respondWith 拦截`);
 	}
@@ -736,40 +836,22 @@ test("T51/R6 SW 行为：/plugins/ 超过保留 rev 数后淘汰旧 rev 条目�
 	const host = makeSwHost(renderServiceWorker());
 	// 照真页面造：每次加载三个 /plugins/ 包，**三个 rev 互异**（T50 §2.3 实测）。
 	// 造 4 轮 = 12 个 rev，超过 PLUGIN_KEEP_REVS(9) ⇒ 必须开始淘汰。
-	const loads = [
-		["p1a", "p1b", "p1c"],
-		["p2a", "p2b", "p2c"],
-		["p3a", "p3b", "p3c"],
-		["p4a", "p4b", "p4c"],
-	];
-	const allRevs = [];
-	for (const [i, rev] of loads.flat().entries()) {
-		await host.request(`/plugins/?@dsh-plugin-${i}&rev=${rev}`);
-		allRevs.push(rev);
-	}
-	assert.equal(allRevs.length, 12, "4 轮 x3 = 12 个互异 rev");
-
+	// 真机使用 12 位十六进制 rev，每一轮的三个包都有不同的完整 URL。
+	const paths = Array.from({ length: 12 }, (_, i) => {
+		const rev = (i + 1).toString(16).padStart(12, "0");
+		return `/plugins/??@dsh-plugin-${i % 3}&rev=${rev}`;
+	});
+	for (const path of paths) await host.request(path);
 	const cache = host.cacheOf("dsh-remote-static-v3");
-	const keys = [...cache.keys()];
-	const keptRevs = [...new Set(keys.map((k) => /rev=([0-9a-z]+)/.exec(k)[1]))];
-	assert.equal(keptRevs.length, 9, `只应保留最新 9 个 rev，实际 ${keptRevs.length} 个：${keptRevs.join(",")}`);
-	assert.equal(keys.length, 9, `12 条应收敛到 9，实际 ${keys.length}`);
-	for (const mustGo of ["p1a", "p1b", "p1c"]) {
-		assert.ok(!keptRevs.includes(mustGo), `最旧一轮的 ${mustGo} 必须被淘汰`);
-	}
-	for (const mustStay of ["p2a", "p3a", "p4c"]) {
-		assert.ok(keptRevs.includes(mustStay), `${mustStay} 必须留着`);
-	}
-	// 最新一轮的三个包必须**同时**在（否则当前页面会缺包）。
-	for (const rev of ["p4a", "p4b", "p4c"]) {
-		assert.ok(cache.has(`https://127.0.0.1:18443/plugins/?@dsh-plugin-${loads.flat().indexOf(rev)}&rev=${rev}`), `最新一轮的 ${rev} 必须留着`);
-	}
+	const kept = [...cache.keys()].map((key) => new URL(key));
+	assert.deepEqual(kept.map((url) => url.pathname + url.search), paths.slice(-9), "只留最新 9 个 rev 的完整 URL");
+	assert.equal(host.ctl.keysCalls, 12, "每次成功写入只扫描一次键");
 
 	// 被淘汰的那些 rev 本来也命中不了（rev 变了 URL 就变），淘汰不影响正确性：
 	// 重新请求旧 rev 应当回源，且必须按自己的 URL 拿回自己的字节（不得串包）。
 	host.netCalls.length = 0;
-	const old = await host.request("/plugins/?@dsh-plugin-0&rev=p1a");
-	assert.equal(old.body, `BODY<https://127.0.0.1:18443/plugins/?@dsh-plugin-0&rev=p1a>`, "旧 rev 必须按自己的 URL 取自己的字节（不得串包）");
+	const old = await host.request(paths[0]);
+	assert.equal(old.body, `BODY<https://127.0.0.1:18443${paths[0]}>`, "旧 rev 必须按自己的 URL 取自己的字节（不得串包）");
 	assert.equal(host.netCalls.length, 1, "旧 rev 已淘汰 ⇒ 应回源一次");
 
 	// 淘汰必须**吵出来**（可观测），不能悄悄删。
@@ -777,6 +859,26 @@ test("T51/R6 SW 行为：/plugins/ 超过保留 rev 数后淘汰旧 rev 条目�
 		host.ctl.consoleWarns.some((w) => w.includes("缓存淘汰")),
 		`淘汰必须打日志，实际日志：${JSON.stringify(host.ctl.consoleWarns)}`,
 	);
+});
+
+test("审查 #17：同 rev 多个包一起淘汰，全局按插入顺序保留最新 64 条", async () => {
+	const host = makeSwHost(renderServiceWorker());
+	const cacheName = "dsh-remote-static-v3";
+	// 旧 v3 的短 rev 也要受版本数上限约束。
+	await host.request("/plugins/?@a&rev=old");
+	await host.request("/plugins/?@b&rev=old");
+	for (let i = 1; i <= 9; i++) await host.request(`/plugins?@a&rev=p${i}`);
+	const cache = host.cacheOf(cacheName);
+	assert.equal(cache.size, 9);
+	assert.ok([...cache.keys()].every((key) => !key.endsWith("rev=old")));
+	assert.equal(host.ctl.deletedKeys.length, 2);
+	for (const key of host.ctl.deletedKeys) {
+		assert.ok(key instanceof Request && host.ctl.lastKeys.includes(key), "删除时必须传回 keys() 的原 Request");
+	}
+	const assets = Array.from({ length: 65 }, (_, i) => `/assets/style-${i}.css`);
+	for (const path of assets) await host.request(path);
+	assert.deepEqual([...cache.keys()].map((key) => new URL(key).pathname), assets.slice(-64));
+	assert.equal(host.ctl.keysCalls, 11 + assets.length, "每次成功写入只扫描一次键");
 });
 
 test("T51/R6 SW 行为：淘汰绝不能删掉当前这一轮正在用的包（T49 白屏防线）", async () => {
@@ -798,7 +900,7 @@ test("T51/R6 SW 行为：淘汰绝不能删掉当前这一轮正在用的包（T
 test("T51/R6 SW 行为：缓存写入失败（QuotaExceededError）必须可见，不再静默吞掉", async () => {
 	const host = makeSwHost(renderServiceWorker());
 	host.ctl.putShouldFail = true;
-	// 走 /assets/ 的非指纹分支（它以前是 .then(fn, fn) 双双静默）。
+	// 哈希资源和组合包都应报告写入失败。
 	const r = await host.request("/assets/index-BPHePDI_.js");
 	// 写失败**不得**影响本次响应：用户仍要拿到字节。
 	assert.equal(r.body, `BODY<https://127.0.0.1:18443/assets/index-BPHePDI_.js>`, "写缓存失败不得让资源请求失败");

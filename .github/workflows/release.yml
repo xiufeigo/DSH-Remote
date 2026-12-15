@@ -23,17 +23,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 包括其他分支的发布标签，避免从旧基线发布降级 APK
 
-      # 版本规则见 docs/versioning.md：tag 必须等于 v<package.json 的 version>
-      - name: 校验 tag 与 package.json 版本一致
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: 校验 APK 版本、历史发布值和 tag
         run: |
-          PKG_VER="v$(node -p "require('./package.json').version")"
-          if [ "${GITHUB_REF_NAME}" != "$PKG_VER" ]; then
-            echo "::error::tag ${GITHUB_REF_NAME} 与 package.json 版本 ${PKG_VER} 不一致；先 node scripts/version.mjs bump 再打 tag"
-            exit 1
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            node scripts/version.mjs check --tag "$GITHUB_REF_NAME"
+          else
+            node scripts/version.mjs check
           fi
-          echo "版本一致：${PKG_VER}"
 
       - name: JDK 17（build.ps1 走 JAVA_HOME）
         uses: actions/setup-java@v4

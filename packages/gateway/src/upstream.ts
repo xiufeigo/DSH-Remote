@@ -12,7 +12,7 @@
  * ss/netstat/lsof 兜底（P3-8，此前仅 Windows 可用导致 macOS/Linux 端口
  * 漂移跟随静默失效），进程标注缺省（仅影响探测顺序，不影响正确性）。
  *
- * 指纹判据：GET / 返回 200 且 HTML 含 __DSH_BOOT__ 注入点或 DSH 特征词。
+ * 指纹判据：GET / 返回 DSH 页面，或 DSH 专属的 401 文案 / 匿名配对页。
  */
 
 import { execFileSync } from "node:child_process";
@@ -21,26 +21,46 @@ import { DSH_UNAUTHORIZED_MARKER } from "./session.ts";
 const MARKERS = ["__dsh_boot__", "deepseek harness", ">dsh<", "dsh-client"];
 const MAX_PROBES = 96;
 
-export async function hasDshFingerprint(port: number, timeoutMs = 2500): Promise<boolean> {
+/** 端口枚举可能遇到大文件或长流，读取足够判定指纹的前缀后立即停止。 */
+async function responsePrefix(response: Response, limit: number): Promise<string> {
+	const chunks: Uint8Array[] = [];
+	if (!response.body) return "";
+	for await (const chunk of response.body) {
+		chunks.push(chunk.subarray(0, limit));
+		limit -= chunk.byteLength;
+		if (limit <= 0) break;
+	}
+	return Buffer.concat(chunks).toString("utf8").toLowerCase();
+}
+
+export async function probeDshFingerprint(port: number, timeoutMs = 2500): Promise<"login" | "gui" | undefined> {
 	try {
 		const response = await fetch(`http://127.0.0.1:${String(port)}/`, {
 			headers: { host: `127.0.0.1:${String(port)}`, accept: "text/html" },
 			signal: AbortSignal.timeout(timeoutMs),
 			redirect: "manual",
 		});
-		// DSH 0.1.2-alpha.1 起：未认证的 GET / 直接 401（纯文本），index 不再公开。
-		// 该 401 的响应体是 DSH 认证组件的固定文案，足以作为正向指纹 —— 否则
-		// 端口自动探测在 0.1.2+ 宿主上会全部失配。
 		if (response.status === 401) {
-			const text = (await response.text()).slice(0, 4_000).toLowerCase();
-			return text.includes(DSH_UNAUTHORIZED_MARKER);
+			// 0.3 的登录表单位于一大段内联样式之后。用专属组件和容器识别，
+			// 不依赖界面语言，也不把通用的 401 或 token 输入框当成 DSH。
+			const text = await responsePrefix(response, 32_768);
+			if (text.includes(DSH_UNAUTHORIZED_MARKER)) return "login";
+			if (text.includes('<section id="auth-card"') && text.includes("<dsh-device-pairing>")) return "login";
+			return undefined;
 		}
-		if (!response.ok) return false;
-		const text = (await response.text()).slice(0, 400_000).toLowerCase();
-		return MARKERS.some((marker) => text.includes(marker));
+		if (!response.ok) {
+			await response.body?.cancel();
+			return undefined;
+		}
+		const text = await responsePrefix(response, 400_000);
+		return MARKERS.some((marker) => text.includes(marker)) ? "gui" : undefined;
 	} catch {
-		return false;
+		return undefined;
 	}
+}
+
+export async function hasDshFingerprint(port: number, timeoutMs = 2500): Promise<boolean> {
+	return (await probeDshFingerprint(port, timeoutMs)) !== undefined;
 }
 
 interface ListenerEntry {

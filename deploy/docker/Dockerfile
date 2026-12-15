@@ -37,8 +37,9 @@ RUN set -eux; \
 	curl -fSL --connect-timeout 15 -o /tmp/frpdl/frp.tgz "${BASE}/${TARBALL}" \
 		|| curl -fSL --connect-timeout 15 -o /tmp/frpdl/frp.tgz "https://ghproxy.net/${BASE}/${TARBALL}"; \
 	tar -xzf /tmp/frpdl/frp.tgz -C /tmp/frpdl; \
-	install -m 755 "/tmp/frpdl/frp_${FRP_VERSION}_linux_${FRP_ARCH}/frpc" /app/vendor/frp/frpc; \
-	install -m 755 "/tmp/frpdl/frp_${FRP_VERSION}_linux_${FRP_ARCH}/frps" /app/vendor/frp/frps; \
+	cp "/tmp/frpdl/frp_${FRP_VERSION}_linux_${FRP_ARCH}/frpc" /app/vendor/frp/frpc; \
+	cp "/tmp/frpdl/frp_${FRP_VERSION}_linux_${FRP_ARCH}/frps" /app/vendor/frp/frps; \
+	chmod 755 /app/vendor/frp/frpc /app/vendor/frp/frps; \
 	rm -rf /tmp/frpdl
 
 WORKDIR /app/gateway
@@ -49,13 +50,22 @@ COPY packages/gateway/assets ./assets
 RUN npm install --omit=dev --no-audit --no-fund
 
 ENV DSH_REMOTE_HOME=/data \
+	DSHR_ROLE=edge \
+	DSHR_FRP_BIN_DIR=/app/vendor/frp \
+	DSHR_TLS_PUBLIC_DIR=/run/dshr-trust \
 	NODE_ENV=production
+
+RUN mkdir -p /data /run/dshr-trust && chown node:node /data /run/dshr-trust
+USER node
+RUN /app/vendor/frp/frpc --version && /app/vendor/frp/frps --version
 
 VOLUME ["/data"]
 # 对外入口一律经 Caddy/nginx 反代；此端口仅供反代容器访问
 EXPOSE 18443
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-	CMD wget -qO /dev/null --no-check-certificate "https://127.0.0.1:${DSHR_LISTEN_PORT:-18443}/__dsh_remote__/health" || exit 1
+	CMD curl -fsS --noproxy '*' --cacert "$DSHR_TLS_PUBLIC_DIR/gateway.crt" \
+		--resolve "dsh.remote:${DSHR_LISTEN_PORT:-18443}:127.0.0.1" \
+		"https://dsh.remote:${DSHR_LISTEN_PORT:-18443}/__dsh_remote__/health" || exit 1
 
 ENTRYPOINT ["node", "src/cli.ts", "start"]

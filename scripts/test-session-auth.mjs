@@ -6,7 +6,7 @@
  * `GET /` 返回 401（纯文本），/api 与 WS upgrade 一律要求浏览器会话
  * cookie；cookie 只能由 `GET /?token=<启动令牌>` 交换取得。适配链路：
  *
- *   插件宿主（进程内 connection.authenticatedUrl() 取令牌）
+ *   插件宿主（进程内通过 webserver/entry-url 或旧版 connection.authenticatedUrl() 取令牌）
  *     → POST /__dsh_remote__/admin/launch-token（createLaunchTokenDelivery；
  *       P0-2 起请求须携带 secrets adminToken 的 x-dshr-admin-token 头）
  *     → 网关 UpstreamSession 向上游交换 cookie（按 authority 缓存/重铸）
@@ -31,7 +31,7 @@ import { test, after } from "node:test";
 import { buildUpstreamHeaders } from "../packages/gateway/src/proxy.ts";
 import { UpstreamSession, DSH_UNAUTHORIZED_MARKER } from "../packages/gateway/src/session.ts";
 import { hasDshFingerprint } from "../packages/gateway/src/upstream.ts";
-import { createLaunchTokenDelivery } from "../packages/plugin/lib/index.js";
+import { createLaunchTokenDelivery, launchTokenFrom } from "../packages/plugin/lib/index.js";
 import { requestTls, wsConnect, createTestGateway, waitFor, deviceCookieHeader } from "./test-harness.mjs";
 
 // ---------- Part 1：UpstreamSession 单元（fetch 全注入，无真实网络） ----------
@@ -154,15 +154,18 @@ test("session：令牌更换时在途旧纪元交换结果不写入新纪元（P
 	const inflight = session.ensureCookie(upstream);
 	// 交换途中令牌更换：缓存与在途表被清空，旧纪元结果必须被丢弃
 	session.setLaunchToken("tok-new");
+	const second = session.ensureCookie(upstream);
 	pending[0](exchangeResponse(303, "dsh-auth-old=stale"));
 	assert.equal(await inflight, false, "旧纪元交换不得令 ensureCookie 判定就绪");
 	assert.equal(session.cookieHeaderFor(upstream), undefined, "旧纪元 cookie 不得进入新纪元缓存");
-	// 新纪元以新令牌重新交换并就绪
-	const second = session.ensureCookie(upstream);
+	// 旧 Promise 清理后，后续请求还应复用第二次交换。
+	const joined = session.ensureCookie(upstream);
+	assert.equal(pending.length, 2, "旧交换不得清掉新交换的单飞记录");
 	await waitFor("新纪元交换已发出", () => pending.length >= 2);
 	assert.match(fetchImpl.calls[1]?.url ?? "", /token=tok-new/, "第二次交换必须携带新令牌");
 	pending[1](exchangeResponse(303, "dsh-auth-new=fresh"));
 	assert.equal(await second, true);
+	assert.equal(await joined, true);
 	assert.equal(session.cookieHeaderFor(upstream), "dsh-auth-new=fresh");
 	assert.equal(session.state, "ready");
 });
@@ -239,7 +242,47 @@ test("upstream：0.1.2+ 未认证 401（固定文案）算命中指纹；旧版 
 	assert.ok(DSH_UNAUTHORIZED_MARKER.length > 0);
 });
 
+test("upstream：识别 0.3 的匿名登录页，不能仅凭 401、标题或通用令牌表单认定是 DSH", async () => {
+	let pairing = true;
+	const server = await listenOnce((_req, res) => {
+		res.writeHead(401, { "content-type": "text/html; charset=utf-8" });
+		// 真实页面在表单前包含超过 4 KB 的内联样式，脚本和语言包在表单后。
+		res.end(`<title>Connect to this Host</title><style>${" ".repeat(5000)}</style>
+			<section id="auth-card"><form id="token-form"></form>
+			${pairing ? "<dsh-device-pairing></dsh-device-pairing>" : ""}</section>`);
+	});
+	try {
+		assert.equal(await hasDshFingerprint(server.port), true);
+		pairing = false;
+		assert.equal(await hasDshFingerprint(server.port), false);
+	} finally {
+		await server.close();
+	}
+});
+
 // ---------- Part 4：createLaunchTokenDelivery 单元 ----------
+
+test("plugin：兼容旧版 authenticatedUrl，0.3 只选同源根路径的单一令牌", () => {
+	const server = { port: 12345 };
+	const legacy = { get: () => ({ authenticatedUrl: (base) => `${base}?token=old` }) };
+	assert.equal(launchTokenFrom(legacy, server), "old");
+	const candidates = [
+		"invalid", "http://other.invalid/?token=foreign", "http://127.0.0.1:12345/else?token=wrong",
+		"http://127.0.0.1:12345/?token=one&token=two", "http://127.0.0.1:12345/?token=",
+	];
+	const current = {
+		get: () => ({}),
+		emit(source, event, base, entries) {
+			assert.equal(source, server);
+			assert.equal(event, "webserver/entry-url");
+			assert.equal(base, "http://127.0.0.1:12345/");
+			entries.push(...candidates.map((url) => ({ url })));
+		},
+	};
+	assert.equal(launchTokenFrom(current, server), undefined);
+	candidates.push("http://127.0.0.1:12345/?token=current");
+	assert.equal(launchTokenFrom(current, server), "current");
+});
 
 test("delivery：下发成功；网关未就绪时重试并放弃；令牌更换后重新下发", async () => {
 	const sent = [];
@@ -428,6 +471,32 @@ test("集成：未下发令牌时，上游按无会话处理（本测试上游�
 	const index = await requestTls(gwUrl("/"), { headers: authHeaders });
 	assert.equal(index.status, 401, "未注入会话 cookie → 上游 401 原样透传");
 	assert.ok(index.body.includes(DSH_UNAUTHORIZED_MARKER));
+});
+
+test("集成：即使管理密钥正确，edge 也不能接收或交换桌面启动令牌", async () => {
+	let hits = 0;
+	const peer = await listenOnce((_req, res) => {
+		hits++;
+		res.writeHead(401).end();
+	});
+	const edge = await createTestGateway({
+		label: "edge-no-host-token",
+		config: { role: "edge", listenPort: 0, upstreamPort: peer.port, upstreamTls: false, frp: { edge: "off" } },
+	});
+	try {
+		const edgeStore = await Store.open(edge.home);
+		const token = (await edgeStore.ensureSecrets()).adminToken;
+		const result = await requestTls(`https://127.0.0.1:${edge.port}/__dsh_remote__/admin/launch-token`, {
+			method: "POST",
+			headers: { "content-type": "application/json", "x-dshr-admin-token": token },
+			body: JSON.stringify({ token: TOKEN }),
+		});
+		assert.equal(result.status, 400);
+		assert.equal(hits, 0);
+	} finally {
+		await edge.destroy();
+		await peer.close();
+	}
 });
 
 test("集成：admin/status 如实上报会话状态迁移 idle → ready（P2-5 回归）", async () => {

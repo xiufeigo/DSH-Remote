@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { EventEmitter } from "node:events";
 import { DEFAULT_CONFIG } from "../packages/gateway/src/config.ts";
-import { publicEntryEnabled, renderFrpcToml } from "../packages/gateway/src/frp.ts";
+import { FrpSupervisor, publicEntryEnabled, renderFrpcToml } from "../packages/gateway/src/frp.ts";
 import { GatewayServer } from "../packages/gateway/src/server.ts";
 import { Store } from "../packages/gateway/src/store.ts";
 import { makeTempHome, startFakeUpstream } from "./test-harness.mjs";
@@ -64,6 +65,53 @@ test("公网入口开关与隧道形态一致", () => {
 		assert.equal(publicEntryEnabled({ ...config.frp, enabled: false }), false);
 	}
 	assert.equal(publicEntryEnabled(DEFAULT_CONFIG.frp), false);
+});
+
+test("异步启动失败与重复结束事件只重试一次，信号退出与停止期间状态准确", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const attempts = [];
+	const supervisor = new FrpSupervisor("fixture", "fixture.toml", () => {}, () => {
+		const child = Object.assign(new EventEmitter(), { stdout: null, stderr: null, exitCode: null, signalCode: null });
+		attempts.push(child);
+		return child;
+	});
+	supervisor.start();
+	attempts[0].emit("error", new Error("spawn ENOENT"));
+	attempts[0].emit("close", -2, null);
+	assert.equal(supervisor.status().running, false);
+	assert.match(supervisor.status().lastError, /ENOENT/);
+	supervisor.start();
+	t.mock.timers.tick(999);
+	assert.equal(attempts.length, 1);
+	t.mock.timers.tick(1);
+	assert.equal(attempts.length, 2);
+	attempts[1].pid = 100;
+	assert.equal(supervisor.status().running, true);
+	attempts[1].emit("exit", null, "SIGTERM");
+	assert.equal(supervisor.status().running, false);
+	t.mock.timers.tick(2000);
+	assert.equal(attempts.length, 3);
+	attempts[1].emit("close", null, "SIGTERM");
+	attempts[2].emit("error", new Error("spawn EAGAIN"));
+	assert.equal(supervisor.status().restarts, 3);
+	await supervisor.stop();
+	t.mock.timers.tick(60_000);
+	assert.equal(attempts.length, 3);
+});
+
+test("Edge 在启动 frp 前拒绝本地 HTTPS、控制口与隧道消费端口冲突", async () => {
+	const store = await Store.open(await makeTempHome("dshr-port-collision-"));
+	for (const edgeConsume of ["stcp", "entry-port"]) {
+		const gateway = new GatewayServer({
+			store, env: {},
+			config: {
+				...structuredClone(DEFAULT_CONFIG), role: "edge", listenPort: 0,
+				frp: { ...DEFAULT_CONFIG.frp, edge: "frps", edgeConsume, serverPort: 31333, remotePort: 31333, visitorBindPort: 31333 },
+			},
+		});
+		await assert.rejects(gateway.start(), /端口冲突/);
+		assert.equal(gateway.actualPort, undefined);
+	}
 });
 
 test("启动期间停止：等待双监听创建完成后统一回收；停止后禁止重启旧实例", async () => {

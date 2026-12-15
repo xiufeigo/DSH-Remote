@@ -12,9 +12,9 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { spawn } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -24,14 +24,16 @@ import {
 	newLockToken,
 	parseLockFile,
 	probePidAlive,
+	releaseInstanceLock,
+	updateLockRecord,
 } from "../packages/gateway/src/instance-lock.ts";
-import { createTestGateway, startFakeUpstream } from "./test-harness.mjs";
+import { createTestGateway, makeTempHome, startFakeUpstream } from "./test-harness.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const cliPath = join(repoRoot, "packages", "gateway", "src", "cli.ts");
 
 async function tempLockPath() {
-	const dir = await mkdtemp(join(tmpdir(), "dshr-lock-"));
+	const dir = await makeTempHome("dshr-lock-");
 	return join(dir, "gateway.lock");
 }
 
@@ -42,7 +44,7 @@ function makeRecord(ageMs = 0, overrides = {}) {
 		startedAt: new Date(Date.now() - ageMs).toISOString(),
 		exe: process.execPath,
 		host: "127.0.0.1",
-		port: 18443,
+		port: 0,
 		token: newLockToken(),
 		...overrides,
 	};
@@ -154,6 +156,96 @@ test("acquireInstanceLock：锁内容损坏 → 清锁重抢", async () => {
 	assert.ok(logs.some((line) => line.includes("已清除陈旧锁文件") && line.includes("锁内容损坏")), logs.join("\n"));
 });
 
+test("多进程同时探测同一陈旧锁，只有一个赢家，最晚返回的探测不能抢走新锁", { timeout: 15_000 }, async (t) => {
+	const lockPath = await tempLockPath();
+	const stale = makeRecord(60_000);
+	await writeFile(lockPath, JSON.stringify(stale));
+
+	// 所有子进程都读到同一快照后才允许判活返回。前两个同时竞争，第三个故意晚到。
+	const workers = Array.from({ length: 3 }, () => {
+		const record = makeRecord();
+		const child = spawn(process.execPath, ["--input-type=module", "-e", `
+			import { once } from "node:events";
+			import { acquireInstanceLock } from "./packages/gateway/src/instance-lock.ts";
+			const record = JSON.parse(process.argv[2]);
+			record.pid = process.pid;
+			const got = await acquireInstanceLock(process.argv[1], record, {
+				isPidAlive: () => true,
+				probeLockHolder: async ({ token }) => {
+					process.send(token);
+					await once(process, "message");
+					return false;
+				},
+			});
+			process.exitCode = got === undefined ? 2 : 0;
+		`, lockPath, JSON.stringify(record)], { cwd: repoRoot, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+		t.after(() => {
+			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		});
+		return { child, record, ready: once(child, "message"), exited: once(child, "exit") };
+	});
+	const snapshots = await Promise.all(workers.map((worker) => worker.ready));
+	for (const [token] of snapshots) assert.equal(token, stale.token);
+	const [first, second, delayed] = workers;
+	first.child.send("go");
+	second.child.send("go");
+	await Promise.all([first.exited, second.exited]);
+	delayed.child.send("go");
+	await delayed.exited;
+
+	const codes = workers.map(({ child }) => child.exitCode);
+	assert.deepEqual(codes.slice(0, 2).sort(), [0, 2]);
+	assert.equal(codes[2], 2);
+	const winner = workers[codes.indexOf(0)];
+	const saved = JSON.parse(await readFile(lockPath, "utf8"));
+	assert.equal(saved.token, winner.record.token);
+	assert.equal(saved.pid, winner.child.pid);
+});
+
+test("判活期间原持有者回填了端口，不能按旧探测结果回收", async () => {
+	const lockPath = await tempLockPath();
+	const holder = makeRecord(60_000);
+	await acquireInstanceLock(lockPath, holder, makeDeps());
+	const got = await acquireInstanceLock(lockPath, makeRecord(), {
+		isPidAlive: () => true,
+		probeLockHolder: async () => {
+			assert.equal(await updateLockRecord(lockPath, holder, { port: 43210 }), true);
+			return false;
+		},
+	});
+	assert.equal(got, undefined);
+	assert.deepEqual(JSON.parse(await readFile(lockPath, "utf8")), { ...holder, port: 43210 });
+});
+
+test("锁被接管后，即使 PID 一样，前任也不能回填端口或释放新锁", async () => {
+	const lockPath = await tempLockPath();
+	const previous = makeRecord(60_000);
+	const next = makeRecord();
+	assert.equal(await acquireInstanceLock(lockPath, previous, makeDeps()), lockPath);
+	assert.equal(await acquireInstanceLock(lockPath, next, makeDeps()), lockPath);
+	const saved = await readFile(lockPath, "utf8");
+	assert.equal(await updateLockRecord(lockPath, previous, { port: 43210 }), false);
+	assert.equal(await releaseInstanceLock(lockPath, previous), false);
+	assert.equal(await readFile(lockPath, "utf8"), saved);
+	assert.equal(await releaseInstanceLock(lockPath, next), true);
+	assert.equal(await releaseInstanceLock(lockPath, next), false);
+	await assert.rejects(readFile(lockPath), { code: "ENOENT" });
+});
+
+test("进程在发布锁时崩溃，不留下空锁，后继进程仍能立即接管", async () => {
+	const lockPath = await tempLockPath();
+	// 在序列化锁记录时直接退出，跳过 finally，模拟持有互斥锁时进程消失。
+	const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+		import { acquireInstanceLock } from "./packages/gateway/src/instance-lock.ts";
+		const record = JSON.parse(process.argv[2]);
+		record.toJSON = () => process.exit(77);
+		await acquireInstanceLock(process.argv[1], record, {});
+	`, lockPath, JSON.stringify(makeRecord())], { cwd: repoRoot, encoding: "utf8", timeout: 10_000 });
+	assert.equal(result.status, 77, result.stderr);
+	await assert.rejects(readFile(lockPath), { code: "ENOENT" });
+	assert.equal(await acquireInstanceLock(lockPath, makeRecord(), makeDeps()), lockPath);
+});
+
 test("probePidAlive：本进程判活，不存在的 pid 不为 true", () => {
 	assert.equal(probePidAlive(process.pid), true);
 	// Windows 上 0x7fffffff 一般不存在；权限受限环境下允许返回 undefined，但绝不能是 true
@@ -191,10 +283,16 @@ test("E2E：旧格式锁指向活着的非网关进程（PID 复用）不再挡�
 		await gw.destroy();
 		await upstream.close();
 	});
-	const saved = await waitForLockRecord(join(gw.home, "gateway.lock"));
+	const lockPath = join(gw.home, "gateway.lock");
+	const saved = await waitForLockRecord(lockPath);
 	assert.equal(saved.pid, gw.pid);
 	assert.equal(saved.port, gw.port, "listenPort=0 时应回填真实端口供后续判活探测");
 	assert.ok(gw.errorOutput().includes("已清除陈旧锁文件"), `应记录清锁原因：\n${gw.errorOutput()}`);
+	// POSIX 的 stop 发送 SIGTERM，Windows 的 taskkill 无法触发退出钩子。
+	if (process.platform !== "win32") {
+		await gw.stop();
+		await assert.rejects(readFile(lockPath), { code: "ENOENT" });
+	}
 });
 
 test("E2E：网关真在跑时第二个实例被拒且不抢锁", async (t) => {
@@ -207,8 +305,9 @@ test("E2E：网关真在跑时第二个实例被拒且不抢锁", async (t) => {
 		await gw.destroy();
 		await upstream.close();
 	});
-	await waitForLockRecord(join(gw.home, "gateway.lock"));
-	const before = await readFile(join(gw.home, "gateway.lock"), "utf8");
+	const lockPath = join(gw.home, "gateway.lock");
+	await waitForLockRecord(lockPath);
+	const before = await readFile(lockPath, "utf8");
 
 	const childEnv = { ...process.env };
 	for (const key of Object.keys(childEnv)) {
@@ -242,5 +341,13 @@ test("E2E：网关真在跑时第二个实例被拒且不抢锁", async (t) => {
 
 	assert.equal(result.code, 1, `第二个实例应拒绝启动：\n${result.stderr}`);
 	assert.ok(result.stderr.includes("已有网关实例在运行"), result.stderr);
-	assert.equal(await readFile(join(gw.home, "gateway.lock"), "utf8"), before, "拒绝启动时不得改动锁文件");
+	assert.equal(await readFile(lockPath, "utf8"), before, "拒绝启动时不得改动锁文件");
+
+	if (process.platform !== "win32") {
+		// 模拟锁已经被接管，再让旧 CLI 执行真实的 SIGTERM 退出钩子。
+		const successor = makeRecord();
+		assert.equal(await acquireInstanceLock(lockPath, successor, makeDeps()), lockPath);
+		await gw.stop();
+		assert.deepEqual(JSON.parse(await readFile(lockPath, "utf8")), successor);
+	}
 });

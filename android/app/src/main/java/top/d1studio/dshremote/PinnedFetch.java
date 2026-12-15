@@ -189,14 +189,51 @@ final class PinnedFetch {
 		return n + "B";
 	}
 
-	/** 一次成功取回的响应（只保留 SW 用得到的字段）。 */
+	/** getHeaderField 只返回一行。所有缓存指令都要传给 App 和 SW。 */
+	private static String responseCacheControl(HttpsURLConnection conn) {
+		StringBuilder cc = new StringBuilder();
+		for (Map.Entry<String, List<String>> field : conn.getHeaderFields().entrySet()) {
+			if ("Vary".equalsIgnoreCase(field.getKey())) {
+				for (String value : field.getValue()) {
+					for (String name : value.split(",")) {
+						if (!"Accept-Encoding".equalsIgnoreCase(name.trim())) return "no-store";
+					}
+				}
+			}
+			if (!"Cache-Control".equalsIgnoreCase(field.getKey())) continue;
+			for (String value : field.getValue()) {
+				if (cc.length() != 0) cc.append(", ");
+				cc.append(value);
+			}
+		}
+		String pragma = conn.getHeaderField("Pragma");
+		// 无法转发的限制保守处理。
+		if ((pragma != null && pragma.toLowerCase(Locale.US).contains("no-cache"))
+				|| (conn.getHeaderField("Expires") != null && !cc.toString().toLowerCase(Locale.US).contains("max-age"))) {
+			if (cc.length() != 0) cc.append(", ");
+			cc.append("no-cache");
+		}
+		return cc.length() == 0 ? null : cc.toString();
+	}
+
+	/** 不把上游或中间缓存已经消耗的寿命从头算起。 */
+	private static long responseTime(HttpsURLConnection conn) {
+		long now = System.currentTimeMillis();
+		long date = conn.getDate();
+		long age = Math.max(0, conn.getHeaderFieldInt("Age", 0)) * 1000L;
+		return Math.min(date > 0 ? date : now, now - age);
+	}
+
+	/** 一次成功取回的响应。 */
 	static final class Result {
 		final int status;
 		final String contentType;
 		final String cacheControl;
 		final byte[] body;
+		final long responseTime;
 
-		Result(int status, String contentType, String cacheControl, byte[] body) {
+		Result(int status, String contentType, String cacheControl, byte[] body, long responseTime) {
+			this.responseTime = responseTime;
 			this.status = status;
 			this.contentType = contentType;
 			this.cacheControl = cacheControl;
@@ -243,8 +280,7 @@ final class PinnedFetch {
 	/**
 	 * T114：**同源判据**（凭据泄露红线）。
 	 *
-	 * <p>{@code host}/{@code port} 由调用点传入，全部取自 {@code activeGatewayHost} /
-	 * {@code activeGatewayPort}——也就是 WebView 当前页面所在的那个网关。因此
+	 * <p>{@code host}/{@code port} 由调用点从对应 WebView 的目标网关取出（切机时包含后台页）。因此
 	 * 「与传入目标一致」==「与页面同源」。在这里**自己再判一遍**是纵深防御：
 	 * 判据收在凭据唯一出口处，将来任何调用点少判一道，凭据也不会被送去第三方域。
 	 *
@@ -396,6 +432,7 @@ final class PinnedFetch {
 			// 压缩字节会被当正文喂进 SW 缓存造成内容损坏。现在 deflate 真解。
 			conn.setRequestProperty("Accept-Encoding", "gzip, deflate");
 			conn.setRequestProperty("Accept", "*/*");
+			conn.setRequestProperty("Cache-Control", "no-cache");
 			conn.setRequestProperty("User-Agent", "DSHRemoteAndroid/pinned-fetch");
 			// T114：只在同源目标上带凭据（cookie==null 表示「不该带」，不是「没取到」）。
 			if (cookie != null) conn.setRequestProperty("Cookie", cookie);
@@ -415,7 +452,7 @@ final class PinnedFetch {
 				}
 				return null;
 			}
-			if (headersOnly) return new Result(status, conn.getContentType(), conn.getHeaderField("cache-control"), new byte[0]);
+			if (headersOnly) return new Result(status, conn.getContentType(), responseCacheControl(conn), new byte[0], responseTime(conn));
 			String encoding = conn.getContentEncoding();
 			bodyStream = conn.getInputStream();
 			String enc = encoding == null ? "" : encoding.trim().toLowerCase(Locale.US);
@@ -448,7 +485,7 @@ final class PinnedFetch {
 				+ " peak=" + inFlightPeak.get() + " queued=" + queuedWaits.get()
 				+ " shed=" + shed.get() + " total=" + bytesTotal.get()
 				+ " " + credSummary() + " url=" + url);
-			return new Result(status, conn.getContentType(), conn.getHeaderField("cache-control"), body);
+			return new Result(status, conn.getContentType(), responseCacheControl(conn), body, responseTime(conn));
 		} catch (Exception e) {
 			// 证书未受信 / 网络失败一律不放行。证书那条的具体理由由
 			// pinningTrustManager 在抛出前自己打点（见下），这里不吞。

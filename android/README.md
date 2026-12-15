@@ -38,12 +38,15 @@
 依赖（本机已具备）：
 
 - JDK 17+（Android Studio 自带 JBR 即可）
+- Node.js 24+（校验版本号并同步 Service Worker）
 - Android SDK：build-tools **35.0.0** + platforms;**android-36**
 
 ```powershell
 pwsh -File android\build.ps1
 # 输出 android\dist\dsh-remote.apk（已签名，直接侧载）
 ```
+
+构建脚本会在 `android/build/run-<随机标识>` 下生成本次中间文件，默认把 APK 放到 `android/dist`。可通过 `DSHR_ANDROID_DIST_DIR` 指定单独的输出目录。版本校验会检查本地可见的发布标签，规则见[版本管理](../docs/versioning.md)。
 
 脚本行为：
 

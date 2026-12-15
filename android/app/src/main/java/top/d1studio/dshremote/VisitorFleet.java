@@ -117,6 +117,24 @@ public final class VisitorFleet {
 		return build(members, "", stickyRelay);
 	}
 
+	/**
+	 * 切机时临时追加目标，保留当前进程的键和 toml。提交或取消只需再同步一次单一目标。
+	 * 关闭同中转预连时，两个独立进程即使使用同一台 frps 也要有各自的配置文件。
+	 */
+	static List<Group> forSession(List<ProfileStore.Profile> profiles, String activeId, String stagingId,
+			boolean sameFrps, boolean stickyRelay) {
+		List<Group> groups = new ArrayList<>();
+		for (String id : new String[]{activeId, stagingId}) {
+			if (id == null || id.isEmpty()) continue;
+			List<Group> selected = sameFrps ? buildSameFrps(profiles, id, stickyRelay) : build(profiles, id, stickyRelay);
+			if (selected.isEmpty()) continue;
+			Group group = selected.get(0);
+			if (!sameFrps) group = new Group(group.key + "\n" + id, group.toml, group.strategy);
+			if (groups.isEmpty() || !groups.get(0).key.equals(group.key)) groups.add(group);
+		}
+		return groups;
+	}
+
 	private static Group render(String key, List<ProfileStore.Profile> members, boolean stickyRelay) {
 		Map<String, Integer> nameCount = new LinkedHashMap<>();
 		List<VisitorConfig> configs = new ArrayList<>();

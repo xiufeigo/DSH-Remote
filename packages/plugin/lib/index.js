@@ -169,12 +169,35 @@ function killProcessTree(proc) {
 	if (proc.exitCode === null) proc.kill("SIGTERM");
 }
 
-function readConfigFile(home) {
+// 只允许首次安装缺文件。不要将解析器异常原文写入日志，它可能带出密钥片段。
+class SettingsReadError extends Error {}
+
+function readSettingsFile(path, name) {
+	let value;
 	try {
-		return JSON.parse(readFileSync(configPath(home), "utf8"));
-	} catch {
-		return {};
+		value = JSON.parse(readFileSync(path, "utf8"));
+	} catch (error) {
+		if (error.code === "ENOENT") return {};
+		const reason = error instanceof SyntaxError ? "JSON 格式错误" : `无法读取文件 (${error.code ?? "IO"})`;
+		throw new SettingsReadError(`${name} ${reason}，请修复后重试`);
 	}
+	const isObject = (item) => item !== null && typeof item === "object" && !Array.isArray(item);
+	const valid = isObject(value) && (name === "config.json"
+		? ["frp", "auth", "tls", "mobile", "ws"].every((key) => value[key] === undefined || isObject(value[key]))
+			&& (value.autoStart === undefined || typeof value.autoStart === "boolean")
+			&& (value.listenPort === undefined || (Number.isInteger(value.listenPort) && value.listenPort >= 0 && value.listenPort <= 65535))
+		: ["frpAuthToken", "frpVisitorKey", "adminToken", "instanceId", "accessTokenHash"]
+			.every((key) => value[key] === undefined || typeof value[key] === "string"));
+	if (!valid) throw new SettingsReadError(`${name} 数据结构异常，请修复后重试`);
+	return value;
+}
+
+function readConfigFile(home) {
+	return readSettingsFile(configPath(home), "config.json");
+}
+
+function readSecretsFile(home) {
+	return readSettingsFile(join(home, "state", "secrets.json"), "state/secrets.json");
 }
 
 /**
@@ -197,10 +220,6 @@ export async function writeJsonAtomic(target, obj) {
 		// 成功时 tmp 已被 rename 走（unlink ENOENT 静默）；失败时清残留
 		await unlink(tmp).catch(() => {});
 	}
-}
-
-function readAutoStartFlag(home) {
-	return readConfigFile(home).autoStart !== false;
 }
 
 async function isPortBound(host, port) {
@@ -290,20 +309,20 @@ export function createRouteHandlers(deps) {
 				sendJson(res, { ok: false, errors: verdict.errors }, 400);
 				return;
 			}
+			// 保存前同时检查两份文件。即使仅改常规选项，重启也依赖可读的密钥。
 			const next = mergeConfigFile(deps.readConfig(), verdict.patch);
+			const currentSecrets = readSecrets();
 			await deps.writeConfig(next);
 			const secretsPatch = {};
 			if (typeof verdict.secrets?.authToken === "string") secretsPatch.frpAuthToken = verdict.secrets.authToken;
 			if (typeof verdict.secrets?.visitorKey === "string") secretsPatch.frpVisitorKey = verdict.secrets.visitorKey;
 			if (Object.keys(secretsPatch).length > 0) {
-				const currentSecrets = readSecrets() ?? {};
 				// 仅覆盖本插件托管的两个 frp 键，其余字段（网关侧的 adminToken /
 				// accessTokenHash，以及未来新增键）原样保留 —— 整体重写会把
 				// P0-2 管理密钥抹掉，保存后插件自己的 admin 请求全 403。
 				await writeSecrets({
 					...currentSecrets,
-					frpAuthToken: secretsPatch.frpAuthToken ?? currentSecrets.frpAuthToken ?? "",
-					frpVisitorKey: secretsPatch.frpVisitorKey ?? currentSecrets.frpVisitorKey ?? "",
+					...secretsPatch,
 				});
 			}
 			deps.log("配置已更新，正在重启网关…");
@@ -437,6 +456,9 @@ export function createLaunchTokenDelivery(deps) {
 				warn("网关持续未就绪，本轮启动令牌下发放弃；下次网关拉起后自动重试");
 				return false;
 			}
+		} catch (error) {
+			warn(error instanceof SettingsReadError ? error.message : "网关管理请求失败，启动令牌未送达");
+			return false;
 		} finally {
 			delivering = false;
 		}
@@ -466,6 +488,29 @@ function upstreamPortHintFrom(server) {
 		: undefined;
 }
 
+/** 只接受宿主为本机根路径签发的单一令牌。入口 URL 不记录、不转发、不作为请求目标。 */
+export function launchTokenFrom(ctx, webServer) {
+	const port = upstreamPortHintFrom(webServer);
+	const base = new URL(port === undefined ? "http://127.0.0.1/" : `http://127.0.0.1:${port}/`);
+	const connection = ctx.get("connection");
+	const entries = [];
+	if (typeof connection?.authenticatedUrl === "function") {
+		// 0.1.2–0.2.x 的 Connection 自己持有启动令牌。
+		entries.push({ url: connection.authenticatedUrl(base.href) });
+	} else if (webServer && typeof ctx.emit === "function") {
+		// 0.3 的 Token Provider 和 WebApp 使用同一个同步入口事件。
+		ctx.emit(webServer, "webserver/entry-url", base.href, entries);
+	}
+	for (const entry of entries) {
+		if (typeof entry?.url !== "string" || !URL.canParse(entry.url)) continue;
+		const url = new URL(entry.url);
+		if (url.origin !== base.origin || url.pathname !== base.pathname || url.username || url.password) continue;
+		const tokens = url.searchParams.getAll("token");
+		if (tokens.length === 1 && tokens[0].trim() && tokens[0].length <= 512) return tokens[0];
+	}
+	return undefined;
+}
+
 // ============================================================================
 // 插件对象
 // ============================================================================
@@ -485,6 +530,10 @@ var plugin_default = {
 		// 子进程 stderr 尾部 + 退出码；网关管理端点能应答后自动清空。
 		let lastGatewayError = null;
 		let lastGatewayExit = null;
+		const startupFailed = (error) => {
+			lastGatewayError = error instanceof SettingsReadError ? error.message : "检查网关启动条件失败";
+			console.warn(`${TAG} ${lastGatewayError}`);
+		};
 
 		// ── 上游端口精确交接（官方桌面端加固） ─────────────────────
 		// 官方桌面宿主（dsh-desktop-host）每次启动可能为内嵌 Web 宿主随机分配
@@ -508,8 +557,12 @@ var plugin_default = {
 			}
 			let cliPath;
 			try {
+				// 覆盖崩溃后自动拉起路径，防止损坏文件导致无限重启。
+				readConfigFile(home);
+				readSecretsFile(home);
 				cliPath = locateGatewayCli();
 			} catch (error) {
+				if (error instanceof SettingsReadError) return startupFailed(error);
 				lastGatewayError = `未找到网关入口：${String(error.message ?? error)}`;
 				console.warn(`${TAG} 未找到网关入口，跳过自动拉起。${String(error.message ?? error)}`);
 				return;
@@ -594,13 +647,7 @@ var plugin_default = {
 			killProcessTree(proc);
 		};
 
-		// ── DSH 0.1.2+ 浏览器会话适配：进程启动令牌下发 ─────────────
-		// 0.1.2-alpha.1 起宿主 Web 界面要求浏览器会话（GET /?token=启动令牌
-		// 换 cookie；index、/api、WS 全部校验）。connection 服务暴露
-		// authenticatedUrl()（web-app 打印 URL 用的同一入口），本插件在宿主
-		// 进程内取到令牌后下发给网关，由网关向上游交换会话 cookie 并注入
-		// 反代请求。旧版宿主（≤0.1.1-rc.2）没有 connection 服务：ctx.inject
-		// 回调不执行，网关收不到令牌、不做任何注入 —— 行为与旧版完全一致。
+		// 旧宿主没有 connection 服务时不做会话注入。
 		const launchTokenDelivery = createLaunchTokenDelivery({
 			port: () => {
 				const cfg = readConfigFile(home);
@@ -615,22 +662,36 @@ var plugin_default = {
 		});
 		if (typeof ctx.inject === "function") {
 			ctx.inject(["connection"], (connectionCtx) => {
-				try {
-					const connection = typeof connectionCtx?.get === "function" ? connectionCtx.get("connection") : undefined;
-					const url = typeof connection?.authenticatedUrl === "function"
-						? connection.authenticatedUrl("http://127.0.0.1/")
-						: undefined;
-					const token = url === undefined ? undefined : new URL(url).searchParams.get("token");
-					if (typeof token !== "string" || token.length === 0) return;
-					// 首次获取或令牌更换（DSH 进程重启）都会走到这里；网关侧幂等
-					launchTokenDelivery.setToken(token);
-				} catch (error) {
-					console.warn(`${TAG} 读取 DSH 启动令牌失败（宿主可能低于 0.1.2-alpha.1）：${String(error.message ?? error)}`);
-				}
+				// Token Provider 异步加载，可能晚于 connection。用有限退避等它注册，
+				// 不阻塞 Cordis 启动，服务卸载时撤销尚未执行的重试。
+				let timer;
+				let attempt = 0;
+				const discover = () => {
+					if (disposed) return;
+					try {
+						const token = launchTokenFrom(connectionCtx, ctx.get("webServer"));
+						if (token !== undefined) {
+							launchTokenDelivery.setToken(token);
+							return;
+						}
+					} catch { /* 入口提供方的异常可能包含完整登录链接，不写入日志。 */ }
+					if (attempt >= 7) {
+						console.warn(`${TAG} 未取得 DSH 浏览器启动令牌，请检查宿主 Token 认证插件是否已启用`);
+						return;
+					}
+					timer = setTimeout(discover, 100 * 2 ** attempt++);
+					timer.unref();
+				};
+				connectionCtx.effect(() => {
+					discover();
+					return () => clearTimeout(timer);
+				}, "dsh-remote: browser entry");
 			});
 		}
 
 		const restartGateway = () => {
+			readConfigFile(home);
+			readSecretsFile(home);
 			killChild();
 			restartTimer = setTimeout(() => {
 				void (async () => {
@@ -647,24 +708,25 @@ var plugin_default = {
 					}
 					if (disposed) return;
 					spawnGateway();
-				})();
+				})().catch(startupFailed);
 			}, 400);
 		};
 
 		ctx.effect(() => {
 			void (async () => {
-				if (!readAutoStartFlag(home)) {
+				const firstConfig = readConfigFile(home);
+				if (firstConfig.autoStart === false) {
 					console.log(`${TAG} config.autoStart=false，跳过自动拉起`);
 					return;
 				}
-				const firstConfig = readConfigFile(home);
+				readSecretsFile(home);
 				const listenPort = Number.isInteger(firstConfig.listenPort) ? firstConfig.listenPort : 18443;
 				if (await isPortBound("127.0.0.1", listenPort)) {
 					console.log(`${TAG} 端口 ${String(listenPort)} 已有网关在监听，不重复拉起`);
 					return;
 				}
 				spawnGateway();
-			})();
+			})().catch(startupFailed);
 			return () => {
 				disposed = true;
 				if (restartTimer !== null) clearTimeout(restartTimer);
@@ -683,13 +745,7 @@ var plugin_default = {
 				log: (line) => console.log(`${TAG} ${line}`),
 				readConfig: () => readConfigFile(home),
 				writeConfig: (next) => writeJsonAtomic(configPath(home), next),
-				readSecrets: () => {
-					try {
-						return JSON.parse(readFileSync(join(home, "state", "secrets.json"), "utf8"));
-					} catch {
-						return {};
-					}
-				},
+				readSecrets: () => readSecretsFile(home),
 				writeSecrets: (next) => writeJsonAtomic(join(home, "state", "secrets.json"), next),
 				restartGateway,
 				// 网关启动诊断：离线时把最近一次失败原因（stderr 尾部/退出码）带给设置卡

@@ -6,7 +6,7 @@
 #
 # ── GW-03 反代信任约定（改本文件前必读，勿破坏）──────────────────────────────
 # 网关的按客户端限流/锁定依赖 X-Forwarded-For，但采信条件是双重的：仅当
-# DSHR_TRUST_PROXY_XFF=true **且** 直连来源是回环（127.0.0.1/::1，即同机可信反代）
+# DSHR_TRUST_PROXY_XFF=true **且** 直连来源是回环或命中 DSHR_TRUST_PROXY_CIDRS
 # 时，才取该头最左一跳作真实客户端 IP（实现见 gateway auth.ts 的 clientIp）。
 # 因此：
 #  1. Caddy 发给上游（网关）的 X-Forwarded-For 必须是由 Caddy 用真实客户端 IP
@@ -37,8 +37,15 @@
 }
 
 {$DSHR_DOMAIN} {
-	# 全部流量交给网关容器（Token 登录页、设备认证、反代都在网关内完成）
-	reverse_proxy gateway:18443
+	# 用网关自签证书已有的 DNS SAN 做校验，gateway 只用于容器内寻址。
+	reverse_proxy https://gateway:18443 {
+		# 保留浏览器的 Host（含非标准端口），供网关做 Origin 和 WS 同源检查。
+		header_up Host {hostport}
+		transport http {
+			tls_server_name dsh.remote
+			tls_trust_pool file /etc/caddy/gateway-trust/gateway.crt
+		}
+	}
 
 	# （可选）隐藏 Caddy 版本指纹：
 	# header {

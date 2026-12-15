@@ -22,13 +22,19 @@ let react_jsx_runtime = require("react/jsx-runtime");
 * 颜色全部走 --dsw-alias-* 主题变量，深浅色自适应。
 */
 async function fetchJson(path, init) {
-	return await (await fetch(path, {
+	const response = await fetch(path, {
 		...init,
 		headers: {
 			"content-type": "application/json",
 			...init?.headers ?? {}
 		}
-	})).json();
+	});
+	const payload = await response.json();
+	if (!response.ok) {
+		const reason = Array.isArray(payload?.errors) ? payload.errors.join("；") : payload?.error;
+		throw new Error(reason || `HTTP ${response.status}`);
+	}
+	return payload;
 }
 /** fetch 被 AbortController 中止时的拒绝原因；这类失败不应向用户报错。 */
 function isAbortError(error) {
@@ -277,7 +283,7 @@ function DshRemoteSettingsCard({ as = "li" } = {}) {
 		}).catch((error) => {
 			if (!isAbortError(error)) setMessage({
 				kind: "err",
-				text: "读取配置失败（插件路由不可达）"
+				text: `读取配置失败，${error instanceof Error ? error.message : String(error)}`
 			});
 		});
 		refreshStatus();
@@ -404,268 +410,279 @@ function DshRemoteSettingsCard({ as = "li" } = {}) {
 	const tunnelMismatch = tunnel !== null && (formAddr !== String(tunnel.serverAddr ?? "") || formPort !== Number(tunnel.serverPort ?? 0) || typeof liveName === "string" && liveName.length > 0 && liveName !== formName || !proxies.some((proxy) => proxy.name === formName && proxy.type === (form.frp.mode === "entry" ? "tcp" : form.frp.mode)) || form.frp.mode === "xtcp" && !proxies.some((proxy) => proxy.name === `${formName}-stcp` && proxy.type === "stcp") || expectsEntry !== (entryProxy !== void 0) || expectsEntry && form.frp.remotePort !== entryProxy?.remotePort);
 	return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(as, {
 		className: `dshr-card${open ? " open" : ""}`,
-		children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-			type: "button",
-			className: "dshr-head",
-			"aria-expanded": open,
-			onClick: () => {
-				setOpen((v) => !v);
-			},
-			children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
-				className: "dshr-copy",
-				children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-					className: "dshr-name",
-					children: "DSH Remote"
-				}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
-					className: "dshr-desc",
-					children: ["手机远程访问本机 DSH：支持 xtcp + stcp 访客通道，并可同时启用指定公网端口供浏览器访问。", status !== void 0 && status !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
-						className: "dshr-desc-inline",
-						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: `dshr-dot${gatewayRunning ? " ok" : ""}` }), gatewayRunning ? `运行中 · ${String(status.deviceCount ?? "?")} 台设备` : "网关未运行"]
-					}) : null]
+		children: [
+			/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+				type: "button",
+				className: "dshr-head",
+				"aria-expanded": open,
+				onClick: () => {
+					setOpen((v) => !v);
+				},
+				children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+					className: "dshr-copy",
+					children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+						className: "dshr-name",
+						children: "DSH Remote"
+					}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+						className: "dshr-desc",
+						children: ["手机远程访问本机 DSH：支持 xtcp + stcp 访客通道，并可同时启用指定公网端口供浏览器访问。", status !== void 0 && status !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+							className: "dshr-desc-inline",
+							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: `dshr-dot${gatewayRunning ? " ok" : ""}` }), gatewayRunning ? `运行中 · ${String(status.deviceCount ?? "?")} 台设备` : "网关未运行"]
+						}) : null]
+					})]
+				}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+					className: "dshr-chevron",
+					"aria-hidden": "true"
 				})]
-			}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-				className: "dshr-chevron",
-				"aria-hidden": "true"
-			})]
-		}), open && form !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-			className: "dshr-body",
-			children: [
-				!gatewayRunning && typeof status?.gatewayLastError === "string" && status.gatewayLastError.length > 0 ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+			}),
+			open && form === null && message !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+				className: "dshr-body",
+				children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+					role: "alert",
 					className: "dshr-note",
-					children: ["上次启动网关失败：", status.gatewayLastError]
-				}) : null,
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-					className: "dshr-section",
-					children: "常规"
-				}),
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Row, {
-					label: "DSH 启动时自动拉起网关",
-					children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Toggle, {
-						checked: form.autoStart,
-						ariaLabel: "DSH 启动时自动拉起网关",
-						onChange: (v) => {
-							patchForm({ autoStart: v });
-						}
-					})
-				}),
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-					className: "dshr-section",
-					children: "远程隧道"
-				}),
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Row, {
-					label: "启用 frp 隧道",
-					hint: "需要 VPS 上已部署 frps；手机凭访客密钥连入，无需扫码",
-					children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Toggle, {
-						checked: form.frp.enabled,
-						ariaLabel: "启用 frp 隧道",
-						onChange: (v) => {
-							patchForm({ frp: {
-								...form.frp,
-								enabled: v
-							} });
-						}
-					})
-				}),
-				form.frp.enabled ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
-						label: "VPS 地址",
-						placeholder: "例如 1.2.3.4",
-						value: form.frp.serverAddr,
-						onChange: (v) => {
-							patchForm({ frp: {
-								...form.frp,
-								serverAddr: v
-							} });
-						}
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
-						label: "控制端口",
-						placeholder: "7000",
-						value: String(form.frp.serverPort ?? ""),
-						onChange: (v) => {
-							const n = Number(v);
-							patchForm({ frp: {
-								...form.frp,
-								serverPort: Number.isFinite(n) ? n : 0
-							} });
-						},
-						hint: "必须与 VPS frps.toml 的 bindPort 完全一致，不是默认 7000"
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
-						label: "隧道名",
-						placeholder: "dsh-remote",
-						value: form.frp.name ?? "",
-						onChange: (v) => {
-							patchForm({ frp: {
-								...form.frp,
-								name: v
-							} });
-						},
-						hint: "写进 frps 的 proxy 名。多人共用一台 VPS 时必须互不相同；手机填同一名字（扫码会自动带上）。仅字母开头，字母数字和 - _，最多 32 位。留空则用 dsh-remote。"
+					children: message.text
+				})
+			}) : null,
+			open && form !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+				className: "dshr-body",
+				children: [
+					!gatewayRunning && typeof status?.gatewayLastError === "string" && status.gatewayLastError.length > 0 ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: "dshr-note",
+						children: ["上次启动网关失败：", status.gatewayLastError]
+					}) : null,
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+						className: "dshr-section",
+						children: "常规"
 					}),
 					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Row, {
-						label: "隧道模式",
-						children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("select", {
-							className: "dshr-input",
-							"aria-label": "隧道模式",
-							value: form.frp.mode,
-							onChange: (event) => {
-								patchForm({ frp: {
-									...form.frp,
-									mode: event.target.value
-								} });
-							},
-							children: [
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
-									value: "xtcp",
-									children: "打洞优先，失败中转"
-								}),
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
-									value: "stcp",
-									children: "访客中转"
-								}),
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
-									value: "entry",
-									children: "仅公网入口"
-								})
-							]
+						label: "DSH 启动时自动拉起网关",
+						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Toggle, {
+							checked: form.autoStart,
+							ariaLabel: "DSH 启动时自动拉起网关",
+							onChange: (v) => {
+								patchForm({ autoStart: v });
+							}
 						})
 					}),
-					form.frp.mode !== "entry" ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Row, {
-						label: "同时启用公网端口映射",
-						hint: "保留访客通道；浏览器访问公网入口时输入同一访客密钥",
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+						className: "dshr-section",
+						children: "远程隧道"
+					}),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Row, {
+						label: "启用 frp 隧道",
+						hint: "需要 VPS 上已部署 frps；手机凭访客密钥连入，无需扫码",
 						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Toggle, {
-							checked: form.frp.entryEnabled,
-							ariaLabel: "同时启用公网端口映射",
+							checked: form.frp.enabled,
+							ariaLabel: "启用 frp 隧道",
 							onChange: (v) => {
 								patchForm({ frp: {
 									...form.frp,
-									entryEnabled: v
+									enabled: v
 								} });
 							}
 						})
-					}) : null,
-					expectsEntry ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
-						label: "公网入口端口",
-						placeholder: "8443",
-						value: String(form.frp.remotePort ?? ""),
-						onChange: (v) => {
-							patchForm({ frp: {
-								...form.frp,
-								remotePort: Number(v)
-							} });
-						},
-						hint: "frps 必须允许该端口，防火墙和云安全组也需放行；默认自签证书会提示浏览器告警"
-					}) : null,
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
-						label: "登录密钥",
-						password: true,
-						value: authToken,
-						onChange: setAuthToken,
-						hint: "与 VPS frps.toml 的 auth.token 一致"
 					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
-						label: "访客密钥",
-						password: true,
-						value: visitorKey,
-						onChange: setVisitorKey,
-						hint: "至少 8 位可见 ASCII。Android 和公网网页使用同一密钥；修改并保存后，浏览器需重新验证，Android 也需更新密钥。"
+					form.frp.enabled ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
+							label: "VPS 地址",
+							placeholder: "例如 1.2.3.4",
+							value: form.frp.serverAddr,
+							onChange: (v) => {
+								patchForm({ frp: {
+									...form.frp,
+									serverAddr: v
+								} });
+							}
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
+							label: "控制端口",
+							placeholder: "7000",
+							value: String(form.frp.serverPort ?? ""),
+							onChange: (v) => {
+								const n = Number(v);
+								patchForm({ frp: {
+									...form.frp,
+									serverPort: Number.isFinite(n) ? n : 0
+								} });
+							},
+							hint: "必须与 VPS frps.toml 的 bindPort 完全一致，不是默认 7000"
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
+							label: "隧道名",
+							placeholder: "dsh-remote",
+							value: form.frp.name ?? "",
+							onChange: (v) => {
+								patchForm({ frp: {
+									...form.frp,
+									name: v
+								} });
+							},
+							hint: "写进 frps 的 proxy 名。多人共用一台 VPS 时必须互不相同；手机填同一名字（扫码会自动带上）。仅字母开头，字母数字和 - _，最多 32 位。留空则用 dsh-remote。"
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Row, {
+							label: "隧道模式",
+							children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("select", {
+								className: "dshr-input",
+								"aria-label": "隧道模式",
+								value: form.frp.mode,
+								onChange: (event) => {
+									patchForm({ frp: {
+										...form.frp,
+										mode: event.target.value
+									} });
+								},
+								children: [
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
+										value: "xtcp",
+										children: "打洞优先，失败中转"
+									}),
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
+										value: "stcp",
+										children: "访客中转"
+									}),
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
+										value: "entry",
+										children: "仅公网入口"
+									})
+								]
+							})
+						}),
+						form.frp.mode !== "entry" ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Row, {
+							label: "同时启用公网端口映射",
+							hint: "保留访客通道；浏览器访问公网入口时输入同一访客密钥",
+							children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Toggle, {
+								checked: form.frp.entryEnabled,
+								ariaLabel: "同时启用公网端口映射",
+								onChange: (v) => {
+									patchForm({ frp: {
+										...form.frp,
+										entryEnabled: v
+									} });
+								}
+							})
+						}) : null,
+						expectsEntry ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
+							label: "公网入口端口",
+							placeholder: "8443",
+							value: String(form.frp.remotePort ?? ""),
+							onChange: (v) => {
+								patchForm({ frp: {
+									...form.frp,
+									remotePort: Number(v)
+								} });
+							},
+							hint: "frps 必须允许该端口，防火墙和云安全组也需放行；默认自签证书会提示浏览器告警"
+						}) : null,
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
+							label: "登录密钥",
+							password: true,
+							value: authToken,
+							onChange: setAuthToken,
+							hint: "与 VPS frps.toml 的 auth.token 一致"
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
+							label: "访客密钥",
+							password: true,
+							value: visitorKey,
+							onChange: setVisitorKey,
+							hint: "至少 8 位可见 ASCII。Android 和公网网页使用同一密钥；修改并保存后，浏览器需重新验证，Android 也需更新密钥。"
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
+							label: "frps CA 文件（可选）",
+							value: String(form.frp.tlsTrustedCaFile ?? ""),
+							onChange: (v) => {
+								patchForm({ frp: {
+									...form.frp,
+									tlsTrustedCaFile: v
+								} });
+							},
+							hint: "填写后 frpc 才校验 frps 证书。留空则只加密不校验。路径是电脑上的 CA 文件。"
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
+							label: "frps 证书名称（可选）",
+							value: String(form.frp.tlsServerName ?? ""),
+							onChange: (v) => {
+								patchForm({ frp: {
+									...form.frp,
+									tlsServerName: v
+								} });
+							},
+							hint: "与 frps 证书的使用者名称一致，和 CA 文件一起填。"
+						}),
+						tunnel !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+							className: "dshr-tunnel",
+							children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: "dshr-label",
+									children: "网关生成的隧道配置"
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+									className: "dshr-hint",
+									children: "保存并重启后生效。手机的 VPS、控制端口和访客隧道名应与这里一致。"
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+									className: "dshr-proxy",
+									children: [
+										`${String(tunnel.serverAddr)}:${String(tunnel.serverPort)}`,
+										"\n",
+										Array.isArray(tunnel.proxies) && tunnel.proxies.length > 0 ? proxies.map((proxy) => `${proxy.name} · ${proxy.type}${proxy.remotePort ? ` · 公网端口 ${proxy.remotePort}` : ""}`).join("\n") : "尚未解析到 [[proxies]]",
+										"\n",
+										tunnel.dualProxy === true ? "已配置 xtcp 打洞 + stcp 降级" : ""
+									]
+								}),
+								tunnelMismatch ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+									className: "dshr-note",
+									children: "输入框和网关生成的配置不一致。请点保存并重启网关；只点「重启网关」不会保存输入框里的改动。"
+								}) : null
+							]
+						}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+							className: "dshr-hint",
+							children: "尚未生成 frpc.toml。保存并重启网关后会出现 xtcp + stcp 两条代理。"
+						})
+					] }) : null,
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: "dshr-actions",
+						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: "dshr-btn primary",
+							disabled: busy !== null,
+							onClick: () => {
+								save();
+							},
+							children: busy === "save" ? "保存中…" : "保存并重启网关"
+						}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: "dshr-btn",
+							disabled: busy !== null,
+							onClick: () => {
+								restartGateway();
+							},
+							children: busy === "restart" ? "重启中…" : "重启网关"
+						})]
 					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
-						label: "frps CA 文件（可选）",
-						value: String(form.frp.tlsTrustedCaFile ?? ""),
-						onChange: (v) => {
-							patchForm({ frp: {
-								...form.frp,
-								tlsTrustedCaFile: v
-							} });
-						},
-						hint: "填写后 frpc 才校验 frps 证书。留空则只加密不校验。路径是电脑上的 CA 文件。"
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(TextField, {
-						label: "frps 证书名称（可选）",
-						value: String(form.frp.tlsServerName ?? ""),
-						onChange: (v) => {
-							patchForm({ frp: {
-								...form.frp,
-								tlsServerName: v
-							} });
-						},
-						hint: "与 frps 证书的使用者名称一致，和 CA 文件一起填。"
-					}),
-					tunnel !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-						className: "dshr-tunnel",
+					publicUrl !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: "dshr-code",
 						children: [
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-								className: "dshr-label",
-								children: "网关生成的隧道配置"
+							"公网访问：",
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("a", {
+								href: publicUrl,
+								target: "_blank",
+								rel: "noreferrer",
+								children: publicUrl
 							}),
 							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
 								className: "dshr-hint",
-								children: "保存并重启后生效。手机的 VPS、控制端口和访客隧道名应与这里一致。"
-							}),
-							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-								className: "dshr-proxy",
-								children: [
-									`${String(tunnel.serverAddr)}:${String(tunnel.serverPort)}`,
-									"\n",
-									Array.isArray(tunnel.proxies) && tunnel.proxies.length > 0 ? proxies.map((proxy) => `${proxy.name} · ${proxy.type}${proxy.remotePort ? ` · 公网端口 ${proxy.remotePort}` : ""}`).join("\n") : "尚未解析到 [[proxies]]",
-									"\n",
-									tunnel.dualProxy === true ? "已配置 xtcp 打洞 + stcp 降级" : ""
-								]
-							}),
-							tunnelMismatch ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-								className: "dshr-note",
-								children: "输入框和网关生成的配置不一致。请点保存并重启网关；只点「重启网关」不会保存输入框里的改动。"
-							}) : null
+								children: "在网页中输入上方设置的访客密钥即可进入。"
+							})
 						]
-					}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
-						className: "dshr-hint",
-						children: "尚未生成 frpc.toml。保存并重启网关后会出现 xtcp + stcp 两条代理。"
-					})
-				] }) : null,
-				/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-					className: "dshr-actions",
-					children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-						type: "button",
-						className: "dshr-btn primary",
-						disabled: busy !== null,
-						onClick: () => {
-							save();
-						},
-						children: busy === "save" ? "保存中…" : "保存并重启网关"
-					}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-						type: "button",
-						className: "dshr-btn",
-						disabled: busy !== null,
-						onClick: () => {
-							restartGateway();
-						},
-						children: busy === "restart" ? "重启中…" : "重启网关"
-					})]
-				}),
-				publicUrl !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-					className: "dshr-code",
-					children: [
-						"公网访问：",
-						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("a", {
-							href: publicUrl,
-							target: "_blank",
-							rel: "noreferrer",
-							children: publicUrl
-						}),
-						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
-							className: "dshr-hint",
-							children: "在网页中输入上方设置的访客密钥即可进入。"
-						})
-					]
-				}) : null,
-				message !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-					className: `dshr-note${message.kind === "ok" ? " ok" : ""}`,
-					children: message.text
-				}) : null
-			]
-		}) : null]
+					}) : null,
+					message !== null ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+						className: `dshr-note${message.kind === "ok" ? " ok" : ""}`,
+						children: message.text
+					}) : null
+				]
+			}) : null
+		]
 	});
 }
 /** 0.2.x 设置页 tab 容器：渲染在 div.panel 里，避免 <li> 裸根。 */

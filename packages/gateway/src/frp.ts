@@ -7,8 +7,8 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { access, constants } from "node:fs/promises";
-import { join } from "node:path";
+import { access, constants, stat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DEFAULT_VISITOR_BIND_PORT, type FrpConfig, type FrpMode } from "./config.ts";
 import type { Store } from "./store.ts";
@@ -40,19 +40,22 @@ export async function locateFrpcBinary(config: FrpConfig, store: Store): Promise
 	return locateFrBinary("frpc", config, store);
 }
 
-/** 在约定位置寻找 frpc/frps 可执行文件：config.binaryPath（仅 frpc）→ <home>/vendor/frp/。 */
+/** 显式 frpc 路径优先，其次为镜像内的只读目录，最后兼容数据卷内安装。 */
 export async function locateFrBinary(
 	kind: "frpc" | "frps",
 	config: FrpConfig,
 	store: Store,
+	binDir = process.env["DSHR_FRP_BIN_DIR"],
 ): Promise<string | undefined> {
 	const exe = process.platform === "win32" ? `${kind}.exe` : kind;
 	const candidates = [
 		kind === "frpc" ? config.binaryPath : undefined,
+		binDir && isAbsolute(binDir) ? join(binDir, exe) : undefined,
 		join(store.home, "vendor", "frp", exe),
 	].filter((candidate): candidate is string => typeof candidate === "string" && candidate.length > 0);
 	for (const candidate of candidates) {
 		try {
+			if (!(await stat(candidate)).isFile()) continue;
 			await access(candidate, constants.X_OK);
 			return candidate;
 		} catch {
@@ -377,18 +380,33 @@ export class FrpSupervisor {
 	private lastError?: string;
 	private stopping = false;
 	private backoffMs = 1_000;
-	/** FRP-02：最近一次 spawn 成功的时间戳，用于 exit 时判断是否稳定运行过 60s。 */
-	private lastSpawnAt = 0;
+	private restartTimer?: NodeJS.Timeout;
+	private readonly spawnProcess: typeof spawn;
 
-	constructor(binary: string, configPath: string, onLog: (line: string) => void = () => {}) {
+	constructor(binary: string, configPath: string, onLog: (line: string) => void = () => {}, spawnProcess = spawn) {
 		this.binary = binary;
 		this.configPath = configPath;
 		this.onLog = onLog;
+		this.spawnProcess = spawnProcess;
 	}
 
 	start(): void {
+		if (this.child || this.restartTimer) return;
 		this.stopping = false;
 		this.spawnChild();
+	}
+
+	private scheduleRestart(message: string): void {
+		if (this.stopping || this.restartTimer) return;
+		this.lastError = message;
+		this.restarts += 1;
+		const delay = this.backoffMs;
+		this.backoffMs = Math.min(delay * 2, 30_000);
+		this.restartTimer = setTimeout(() => {
+			this.restartTimer = undefined;
+			this.spawnChild();
+		}, delay);
+		this.onLog(`${message}，${delay}ms 后重试`);
 	}
 
 	private spawnChild(): void {
@@ -396,22 +414,16 @@ export class FrpSupervisor {
 		this.onLog(`${this.binary.split(/[\\/]/).pop()} 启动：${this.binary} -c ${this.configPath}`);
 		let child: ChildProcess;
 		try {
-			child = spawn(this.binary, ["-c", this.configPath], {
+			child = this.spawnProcess(this.binary, ["-c", this.configPath], {
 				stdio: ["ignore", "pipe", "pipe"],
 				windowsHide: true,
 			});
 		} catch (error) {
-			// spawn 同步抛错（如二进制被安全软件拦截）：与退出同路径，退避重启
-			this.lastError = error instanceof Error ? error.message : String(error);
-			this.onLog(`spawn 失败（${this.lastError}），${this.backoffMs}ms 后重试`);
-			this.restarts += 1;
-			const delay = this.backoffMs;
-			this.backoffMs = Math.min(this.backoffMs * 2, 30_000);
-			setTimeout(() => this.spawnChild(), delay);
+			this.scheduleRestart(`spawn 失败（${error instanceof Error ? error.message : String(error)}）`);
 			return;
 		}
-		// FRP-02：记录 spawn 成功时刻；下次 exit 时若已稳定运行 ≥60s，退避与计数归零
-		this.lastSpawnAt = Date.now();
+		this.child = child;
+		const startedAt = Date.now();
 		// FRP-04：用 readline 按完整行切割输出——按 chunk 直接 toString 会在日志行
 		// 跨 chunk 时打印半行、单 chunk 含多行时把多行并进一条日志
 		if (child.stdout !== null) {
@@ -420,42 +432,46 @@ export class FrpSupervisor {
 		if (child.stderr !== null) {
 			createInterface({ input: child.stderr }).on("line", (line) => this.onLog(line.trimEnd()));
 		}
-		child.on("exit", (code, signal) => {
+		// spawn 失败时 Node 可能只发 error + close。每个进程仅首个终止事件能安排重启。
+		const finish = (message: string) => {
+			if (this.child !== child) return;
+			this.child = undefined;
 			if (this.stopping) return;
-			// FRP-02：长期稳定运行后的偶发崩溃视为孤立事件——先归零退避与重启计数，
-			// 避免稳定跑了几天后一次偶发崩溃仍吃 30s 退避延迟
-			if (Date.now() - this.lastSpawnAt >= STABLE_RUN_MS) {
+			if (Date.now() - startedAt >= STABLE_RUN_MS) {
 				this.backoffMs = 1_000;
 				this.restarts = 0;
 			}
-			this.lastError = `frpc 退出（code=${String(code)} signal=${String(signal)}）`;
-			this.onLog(`${this.lastError}，${this.backoffMs}ms 后重启`);
-			this.restarts += 1;
-			setTimeout(() => {
-				this.backoffMs = Math.min(this.backoffMs * 2, 30_000);
-				this.spawnChild();
-			}, this.backoffMs);
-		});
+			this.scheduleRestart(message);
+		};
+		const exited = (code: number | null, signal: NodeJS.Signals | null) =>
+			finish(`frp 退出（code=${String(code)} signal=${String(signal)}）`);
+		child.once("exit", exited);
+		child.once("close", exited);
 		child.on("error", (error) => {
-			this.lastError = error.message;
+			// 已启动进程的 kill 等操作也可能报错，不能因此拉起第二个进程。
+			if (child.pid === undefined) finish(`spawn 失败（${error.message}）`);
+			else if (this.child === child) this.lastError = error.message;
 		});
-		this.child = child;
 	}
 
 	async stop(): Promise<void> {
 		this.stopping = true;
+		clearTimeout(this.restartTimer);
+		this.restartTimer = undefined;
 		const child = this.child;
-		if (child === undefined || child.exitCode !== null) return;
+		if (child === undefined || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
 		await new Promise<void>((resolve) => {
 			// FRP-01：兜底定时器在 exit 触发时必须清理——否则优雅退出后事件循环上还挂 3s
 			const killTimer = setTimeout(() => {
 				child.kill("SIGKILL");
 				resolve();
 			}, 3_000);
-			child.once("exit", () => {
+			const done = () => {
 				clearTimeout(killTimer);
 				resolve();
-			});
+			};
+			child.once("exit", done);
+			child.once("close", done);
 			this.killChild(child);
 		});
 	}
@@ -477,7 +493,7 @@ export class FrpSupervisor {
 
 	status(): FrpSupervisorStatus {
 		return {
-			running: this.child !== undefined && this.child.exitCode === null,
+			running: this.child?.pid !== undefined && this.child.exitCode === null && this.child.signalCode === null,
 			restarts: this.restarts,
 			lastError: this.lastError,
 			binary: this.binary,

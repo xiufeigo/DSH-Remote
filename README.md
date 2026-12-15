@@ -168,17 +168,21 @@ node packages/gateway/src/cli.ts visitor --mode xtcp
 
 ### 模式 B：Edge 边缘部署（iOS / Safari 浏览器直达）
 
-适合 iPhone / iPad 用户通过移动端浏览器安全访问，网关直接托管在公网 VPS 上：
+适合 iPhone / iPad 用户通过移动端浏览器访问。首次部署到公网 VPS 时，在仓库根目录执行以下命令。
 ```bash
 cd deploy/docker
-cp .env.example .env     # 配置域名与前端访问 Token
+cp .env.example .env
+chmod 600 .env
+# 编辑 .env，填写 DSHR_DOMAIN 和 DSHR_ACCESS_TOKEN
+cp Caddyfile.example Caddyfile
+sudo install -d -m 700 -o 1000 -g 1000 data
 docker compose up -d --build
 ```
-或者通过一键裸机脚本部署：
+如果使用裸机部署，在仓库根目录执行以下命令。脚本默认只监听本机，需再按[部署文档](docs/edge-deployment.md)配置 HTTPS 反向代理。
 ```bash
-sudo bash scripts/install-edge.sh --token <访问Token>
+sudo bash scripts/install-edge.sh --from-dir "$PWD" --token '替换为你的访问Token'
 ```
-部署完成后，直接使用手机浏览器访问 `https://<你的域名>` 登录即可。详见 [docs/edge-deployment.md](docs/edge-deployment.md)。
+按[部署文档](docs/edge-deployment.md)接通 PC 端后，使用手机浏览器访问 `https://<你的域名>` 登录。已有部署升级时请检查内部 visitor 端口、Caddyfile 和数据目录权限。
 
 ---
 
@@ -215,9 +219,14 @@ node packages/gateway/src/cli.ts revoke <设备ID>
 将网关注册为 DSH 插件，实现跟随 DSH 启动以及在桌面端图形化配置：
 ```powershell
 cd packages/plugin
+node scripts/install.mjs --dry-run
 node scripts/install.mjs
 ```
 安装完成后重启 DSH Desktop，在 **设置 → 插件** 页面中将出现 **「DSH Remote」** 设置卡片，支持图形化切换隧道模式、修改 VPS 地址与一键生成配对码。
+
+已有安装会优先复用对应的 profile。首次安装优先选择 `desktop`，其次为 `web`。多份安装并存时，给安装、修复或卸载命令加上 `--profile desktop` 或相应名称。可用 `node scripts/uninstall.mjs --dry-run` 预览卸载范围。普通目录、归属不明的链接以及无法确定插件边界的 YAML 都会中止操作。
+
+DSH 0.3 使用新的登录入口。通过本仓库链接安装的用户更新代码后，完全退出并重启桌面端即可沿用已配对设备。详见[直连问题与项目修复记录](docs/review-2026-12-15.md)。
 
 ---
 
@@ -235,10 +244,19 @@ pnpm smoke           # 桌面端角色基础冒烟测试
 pnpm smoke:edge      # Edge 角色功能冒烟测试
 pnpm test:fixes      # 历史缺陷回归防护钉桩
 pnpm test:desktop    # DSH 宿主兼容性测试
+pnpm test:install    # 隔离验证安装、修复和卸载
+pnpm test:version    # APK 版本递增和发版边界
+pnpm test:ws         # WebSocket 握手、保活与长连接
+pnpm test:proxy      # HTTP 中途断流
+pnpm test:mobile-ws  # 假时钟验证断线重检与设备切档
+pnpm test:dir-picker # 目录选择器与 Chrome 交互
+pnpm test:edge-deployment # 证书与部署模板，可配置真实 Caddy 和 frp
 pnpm test:mobile     # 移动布局与 Hook 自测（需 Chrome）
 pnpm test:terminal   # 手机档终端输入面（焦点守卫 / IME 抬起矩形）行为钉桩（需 Chrome）
 pnpm test:device     # 设备档位自适应全真测试（基于真实 DSH 页面 CDP）
 ```
+
+`pnpm test:official-host <隔离目录>` 使用 `scripts/fixtures/official-host.json` 指定的官方 DSH 模块。目录准备命令见 [.github/workflows/ci.yml](.github/workflows/ci.yml) 的 `official-host` 任务。设置 `DSHR_FRP_BIN_DIR` 为包含 frpc 和 frps 的绝对目录，设置 `DSHR_TEST_CADDY_BIN` 为 Caddy 可执行文件路径，即可启用真实链路回归。
 
 **Android 壳构建与测试**：
 ```powershell
@@ -246,6 +264,7 @@ pnpm test:device     # 设备档位自适应全真测试（基于真实 DSH 页�
 pwsh -File android\test-direct-nodes.ps1
 pwsh -File android\test-immersive.ps1
 pwsh -File android\test-backkey.ps1
+pwsh -File android\test-cache-session.ps1
 
 # 构建 Release APK（输出至 android\dist\dsh-remote.apk）
 pwsh -File android\build.ps1

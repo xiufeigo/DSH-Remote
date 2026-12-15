@@ -1,0 +1,7 @@
+# docker compose -f docker-compose.yml -f docker-compose.visitor.yml up -d --build
+services:
+  gateway:
+    environment:
+      DSHR_FRP_ROLE: visitor
+      DSHR_FRP_SERVER_ADDR: ${DSHR_FRP_SERVER_ADDR:?请在 .env 中填写外部 frps 地址}
+    ports: !reset []

@@ -35,7 +35,12 @@ async function fetchJson(path: string, init?: RequestInit): Promise<any> {
     ...init,
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
   })
-  return await response.json()
+  const payload = await response.json()
+  if (!response.ok) {
+    const reason = Array.isArray(payload?.errors) ? payload.errors.join('；') : payload?.error
+    throw new Error(reason || `HTTP ${response.status}`)
+  }
+  return payload
 }
 
 /** fetch 被 AbortController 中止时的拒绝原因；这类失败不应向用户报错。 */
@@ -292,7 +297,7 @@ export function DshRemoteSettingsCard({ as = 'li' }: { as?: 'li' | 'div' } = {})
         setVisitorKey(typeof payload.secrets?.visitorKey === 'string' ? payload.secrets.visitorKey : '')
       })
       .catch((error: unknown) => {
-        if (!isAbortError(error)) setMessage({ kind: 'err', text: '读取配置失败（插件路由不可达）' })
+        if (!isAbortError(error)) setMessage({ kind: 'err', text: `读取配置失败，${error instanceof Error ? error.message : String(error)}` })
       })
     refreshStatus()
   }, [refreshStatus])
@@ -418,6 +423,9 @@ export function DshRemoteSettingsCard({ as = 'li' }: { as?: 'li' | 'div' } = {})
         <span className="dshr-chevron" aria-hidden="true" />
       </button>
 
+      {open && form === null && message !== null
+        ? <div className="dshr-body"><div role="alert" className="dshr-note">{message.text}</div></div>
+        : null}
       {open && form !== null
         ? (
           <div className="dshr-body">

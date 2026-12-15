@@ -11,14 +11,13 @@
  *   dsh-remote doctor             体检：证书/端口/上游指纹/frp 配置
  */
 
-import { unlink } from "node:fs/promises";
 import https from "node:https";
 import { connect } from "node:net";
 import { join } from "node:path";
 import process from "node:process";
 import { GatewayServer } from "./server.ts";
 import { Store } from "./store.ts";
-import { acquireInstanceLock, newLockToken, probePidAlive, probeTimeoutMs, updateLockRecord, type InstanceLockRecord, type LockHolderProbe } from "./instance-lock.ts";
+import { acquireInstanceLock, newLockToken, probePidAlive, probeTimeoutMs, releaseInstanceLock, updateLockRecord, type InstanceLockRecord, type LockHolderProbe } from "./instance-lock.ts";
 import { applyEnvOverrides, type GatewayConfig, normalizeEdgeFrpRole } from "./config.ts";
 import { locateFrBinary, locateFrpcBinary, normalizeFrpMode, normalizeTunnelName, publicEntryEnabled, renderVisitorToml, visitorBindPortOf, visitorConnectionString } from "./frp.ts";
 import { ADMIN_TOKEN_HEADER, ensureAccessTokenHash, generatePairingCode } from "./auth.ts";
@@ -182,6 +181,7 @@ function probeAdminStatus(host: string, port: number, adminToken: string | undef
  * 旧格式锁（纯 pid）没有 token：端口上有管理端点响应即视为在用网关。
  */
 async function probeGatewayLockHolder(holder: LockHolderProbe, store: Store): Promise<boolean | undefined> {
+	if (holder.port === 0) return undefined; // 尚未回填实际端口，不能让 https.request 回退到 443
 	const secrets = await store.ensureSecrets().catch(() => undefined);
 	const response = await probeAdminStatus(holder.host, holder.port, secrets?.adminToken);
 	if (response === undefined) return undefined;
@@ -220,6 +220,9 @@ async function cmdStart(store: Store, flags: Map<string, string | boolean>): Pro
 		log: (line) => console.error(line),
 	});
 	if (lockPath === undefined) return 1;
+	const release = () => releaseInstanceLock(lockPath, lockRecord).catch((error: unknown) => {
+		console.error(`[dsh-remote] 释放单实例锁失败：${error instanceof Error ? error.message : String(error)}`);
+	});
 	try {
 		const server = new GatewayServer({
 			store,
@@ -234,27 +237,26 @@ async function cmdStart(store: Store, flags: Map<string, string | boolean>): Pro
 			// close() 抛 ERR_SERVER_NOT_RUNNING 成为未捕获 rejection
 			if (isStopping) return;
 			isStopping = true;
-			void (async () => {
-				await server.stop();
-			})()
+			void server.stop()
 				.catch((error: unknown) => {
 					console.error(`[dsh-remote] 关闭时出错：${error instanceof Error ? error.message : String(error)}`);
 				})
-				.finally(() => {
-					// CLI-01：正常退出删除锁文件
-					void unlink(lockPath).catch(() => {}).finally(() => process.exit(0));
-				});
+				.then(release)
+				.finally(() => process.exit(0));
 		};
 		process.on("SIGINT", quit);
 		process.on("SIGTERM", quit);
 		await server.start();
 
-		// listenPort=0 时锁里记的是 0，回填 OS 分配的真实端口供后续判活探测。
+		// 启动较慢时锁可能已被接管。确认仍持锁后再宣告就绪，端口为 0 时一并回填。
 		const actualListenPort = server.actualPort ?? config.listenPort;
-		if (actualListenPort !== lockRecord.port) {
-			await updateLockRecord(lockPath, { port: actualListenPort }).catch((error: unknown) => {
-				console.error(`[dsh-remote] 锁端口回填失败（不影响本次运行）：${error instanceof Error ? error.message : String(error)}`);
-			});
+		try {
+			if (!await updateLockRecord(lockPath, lockRecord, { port: actualListenPort })) {
+				throw new Error("启动期间已失去单实例锁，停止本次启动。");
+			}
+		} catch (error) {
+			await server.stop();
+			throw error;
 		}
 
 		if (config.role === "edge") {
@@ -269,7 +271,7 @@ async function cmdStart(store: Store, flags: Map<string, string | boolean>): Pro
 		return 0;
 	} catch (error) {
 		// CLI-01：启动失败路径同样清理锁文件，否则需手工删除才能重启
-		await unlink(lockPath).catch(() => {});
+		await release();
 		throw error;
 	}
 }

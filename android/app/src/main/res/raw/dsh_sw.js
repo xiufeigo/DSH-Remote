@@ -5,25 +5,51 @@ var CACHEABLE = /\.(?:js|mjs|css|png|jpe?g|gif|webp|svg|woff2?|ttf|otf|eot|ico)$
 
 // T49：/plugins/ 组合包。包体由 query 选、版本由 query 里的 rev=<内容指纹> 选
 // ⇒ pathname 永远只剩 /plugins/，扩展名正则看不见它（所以白名单要单开一条）。
-var FINGERPRINTED_PATH = /^\/plugins\/?$/;
+var PLUGIN_PATH = /^\/plugins\/?$/;
 
-// ── T63：内容寻址判据（只看 URL，不看响应头）──
-// 三条任意一条成立即「内容变则 URL 变」：命中缓存直接返回，**不**发后台重验。
-// HASHED_NAME 与 proxy.ts 的 HASHED_ASSET **逐字同形**：网关标 immutable 的
-// 那些文件名，SW 一定也认成内容寻址 ⇒ 两边判定不会漂移。
-var REV_QUERY = /[?&]rev=[0-9A-Za-z_.-]+/;
+// 文件名哈希判据与 proxy.ts 的 HASHED_ASSET 逐字相同。
 var HASHED_NAME = /\/[^/]*[.-](?:[0-9a-f]{8,}|(?=[0-9A-Za-z_-]{8,}\.)(?:(?=[0-9A-Za-z_-]*[0-9])|(?=[0-9A-Za-z_-]*[A-Z])(?=[0-9A-Za-z_-]*[a-z_]))[0-9A-Za-z_-]{8,})\.(?:js|mjs|css|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|svg|ico)$/;
 
-/** 内容寻址 ⇒ 后台重验 100% 拿回同一份字节，纯浪费流量 ⇒ 绝不重验。 */
-function isContentAddressed(url) {
-	if (FINGERPRINTED_PATH.test(url.pathname)) return true;
-	if (REV_QUERY.test(url.search)) return true;
-	return HASHED_NAME.test(url.pathname);
+// v3 也有短版本号，仍按 rev 分组淘汰。只有真实指纹可以免重验。
+function revOf(url) {
+	var values = url.searchParams.getAll("rev");
+	return values.length === 1 && /^[0-9A-Za-z_.-]+$/.test(values[0]) ? values[0] : "";
 }
 
-/** T49 遗留别名：白名单用的就是「路径形如 /plugins/」这一条。 */
-function isFingerprinted(pathname) {
-	return FINGERPRINTED_PATH.test(pathname);
+function isContentAddressed(url) {
+	return HASHED_NAME.test(url.pathname) || /^[0-9a-f]{8,}$/i.test(revOf(url));
+}
+
+// CacheStorage 不执行 HTTP 缓存指令。需要先校验或无法确定期限的响应交给浏览器。
+function maxAgeMs(cc) {
+	var ttl = Infinity;
+	for (var field of (cc || "").toLowerCase().split(",")) {
+		var name = field.split("=", 1)[0].trim();
+		if (["no-store", "private", "no-cache", "must-revalidate", "proxy-revalidate"].includes(name)) return 0;
+		if (name === "max-age" || name === "s-maxage") {
+			var age = /^(?:max-age|s-maxage)\s*=\s*(?:"([0-9]{1,12})"|([0-9]{1,12}))$/.exec(field.trim());
+			if (!age) return 0;
+			ttl = Math.min(ttl, Number(age[1] || age[2]) * 1000);
+		}
+	}
+	return ttl;
+}
+
+function canCache(response, stored) {
+	if (response.status !== 200 || response.redirected) return false;
+	var headers = response.headers;
+	// 登录页或错误页即使返回 200 也不能冒充脚本。
+	if (/^(?:text\/html|application\/xhtml\+xml)\s*(?:;|$)/i.test(headers.get("content-type") || "")) return false;
+	if (/(?:^|,)\s*\*\s*(?:,|$)/.test(headers.get("vary") || "")) return false;
+	var ttl = maxAgeMs(headers.get("cache-control"));
+	if (ttl === Infinity) {
+		var expires = headers.get("expires");
+		return !expires || Date.parse(expires) > Date.now();
+	}
+	var date = Date.parse(headers.get("date"));
+	if (!Number.isFinite(date) && stored) return false;
+	var elapsed = Number.isFinite(date) ? Date.now() - date : 0;
+	return Math.max(0, elapsed, Number(headers.get("age")) * 1000) < ttl;
 }
 
 // ── T51（R6）：缓存上限 + 淘汰 + 写入失败可见 ──
@@ -63,15 +89,6 @@ function isFingerprinted(pathname) {
 var PLUGIN_KEEP_REVS = 9;
 var CACHE_MAX_ENTRIES = 64;
 
-function revOf(key) {
-	var m = /[?&]rev=([0-9A-Za-z_.-]+)/.exec(String(key));
-	return m ? m[1] : "";
-}
-
-function pathnameOf(key) {
-	try { return new URL(key).pathname; } catch (err) { return String(key).split("?")[0]; }
-}
-
 /** 缓存写入失败要吵：console.warn + postMessage，绝不静默。 */
 function reportCacheWriteFailure(url, err) {
 	var name = (err && err.name) ? err.name : "Error";
@@ -87,57 +104,53 @@ function reportCacheWriteFailure(url, err) {
 }
 
 /**
- * 淘汰：/plugins/ 按代留最新 N 个 rev；再对全缓存做**条目数**上限。
+ * 淘汰：/plugins/ 留最新 N 个不同 rev，同时限制全缓存条目数。
  * 依赖 cache.keys() 的插入顺序（Cache API 规范保证按插入序返回）。
  *
  * ⚠️ 这里**没有**字节数上限（T53 删掉了 T51 那句假承诺与 CACHE_MAX_BYTES 常量，
  * 理由见常量定义处的注释：Cache API 查不到条目大小，真计量代价与风险都不小）。
  * 实际生效的上限只有：/plugins/ 的 PLUGIN_KEEP_REVS 个 rev + 全缓存 CACHE_MAX_ENTRIES 条。
  */
-function pruneCache(cache, justStoredKey) {
+function pruneCache(cache) {
 	return cache.keys().then(function (keys) {
-		var doomed = [];
-		// 1) /plugins/：按 rev 个数只留最新 PLUGIN_KEEP_REVS 个（见上面单位说明）。
-		var revOrder = [];
-		var byRev = Object.create(null);
-		keys.forEach(function (k) {
-			if (!isFingerprinted(pathnameOf(k))) return;
-			var r = revOf(k);
-			if (!r) return;
-			if (!(r in byRev)) { byRev[r] = []; revOrder.push(r); }
-			byRev[r].push(k);
-		});
-		if (revOrder.length > PLUGIN_KEEP_REVS) {
-			revOrder.slice(0, revOrder.length - PLUGIN_KEEP_REVS).forEach(function (r) {
-				doomed = doomed.concat(byRev[r]);
-			});
+		// Cache.keys() 返回按插入顺序排列的 Request[]。倒序扫描一次，
+		// 已淘汰的 rev 不占全局名额；删除用原 Request，保留完整 query。
+		var revs = new Set();
+		var kept = 0;
+		var pending = [];
+		for (var i = keys.length - 1; i >= 0; i--) {
+			var key = keys[i];
+			var url = new URL(key.url);
+			var rev = PLUGIN_PATH.test(url.pathname) && revOf(url);
+			if (kept >= CACHE_MAX_ENTRIES || (rev && !revs.has(rev) && revs.size >= PLUGIN_KEEP_REVS)) {
+				pending.push(cache.delete(key));
+				continue;
+			}
+			if (rev) revs.add(rev);
+			kept++;
 		}
-		// 2) 硬上限：剔掉上面淘汰的之后还超，就从最旧的开始删。
-		var kept = keys.filter(function (k) { return doomed.indexOf(k) === -1; });
-		if (kept.length > CACHE_MAX_ENTRIES) {
-			doomed = doomed.concat(kept.slice(0, kept.length - CACHE_MAX_ENTRIES));
-			kept = kept.slice(kept.length - CACHE_MAX_ENTRIES);
-		}
-		return cache.keys().then(function (freshKeys) {
-			var pending = [];
-			doomed.forEach(function (k) { pending.push(cache.delete(k)); });
-			if (!doomed.length) return 0;
-			return Promise.all(pending).then(function () {
-				console.warn("[dsh-remote sw] 缓存淘汰 " + doomed.length + " 条（/plugins/ 保留最新 "
-					+ PLUGIN_KEEP_REVS + " 个 rev）");
-				return doomed.length;
-			});
+		if (!pending.length) return;
+		return Promise.all(pending).then(function (deleted) {
+			console.warn("[dsh-remote sw] 缓存淘汰 " + deleted.filter(Boolean).length + " 条（/plugins/ 保留最新 "
+				+ PLUGIN_KEEP_REVS + " 个 rev）");
 		});
-	}).catch(function () { return 0; });
+	});
 }
 
 /** 统一的写入口：写成功后顺带淘汰，写失败则**可见**。 */
 function putCached(cache, key, res) {
+	// Android 本地供给的响应可能没有 Date。只给需要计时的缓存副本补时间，
+	// 使用原响应流，避免把整个组合包读入内存。
+	if (!res.headers.has("date") && maxAgeMs(res.headers.get("cache-control")) !== Infinity) {
+		res = new Response(res.body, res);
+		res.headers.set("date", new Date(Date.now() - Number(res.headers.get("age")) * 1000).toUTCString());
+	}
 	return cache.put(key, res).then(function () {
-		return pruneCache(cache, key).catch(function () { return 0; });
+		return pruneCache(cache).catch(function (err) {
+			console.warn("[dsh-remote sw] 缓存淘汰失败", err);
+		});
 	}).catch(function (err) {
 		reportCacheWriteFailure(key, err);
-		return 0;
 	});
 }
 
@@ -157,6 +170,47 @@ self.addEventListener("activate", function (event) {
 	);
 });
 
+// 个别引擎在异步回调里调用 waitUntil 会抛 InvalidStateError，不能影响当前响应。
+function keepAlive(event, work) {
+	try { event.waitUntil(work); } catch (waitErr) {}
+}
+
+async function serveStatic(event, url) {
+	var request = event.request;
+	// T49：完整 URL（含 query）区分组合包，不使用 ignoreSearch。
+	var cacheKey = request.url;
+	var cache, cached;
+	try {
+		cache = await caches.open(CACHE_NAME);
+		cached = await cache.match(cacheKey);
+		// 旧 v3 可能保存过禁止复用的指纹响应，离线也不能返回它。
+		if (cached && !canCache(cached, true)) {
+			await cache.delete(cacheKey);
+			cached = undefined;
+		}
+	} catch (err) {
+		// 只有 CacheStorage 出错才降级。网络本身失败时不能重复发起同一请求。
+		return fetch(request);
+	}
+
+	var addressed = isContentAddressed(url);
+	if (cached && addressed) return cached;
+	var network = addressed ? fetch(request) : fetch(request, { cache: "no-cache" });
+	if (cached) {
+		// 稳定 URL：先返回缓存，网络中断或上游暂时不可用时保留最后一次成功的版本。
+		keepAlive(event, network.then(function (fresh) {
+			if (canCache(fresh)) return putCached(cache, cacheKey, fresh);
+			// 上游改为 no-store/no-cache 等，或不再提供该资源，不能留下旧副本。
+			if (fresh.ok || [401, 403, 404, 410].includes(fresh.status)) return cache.delete(cacheKey);
+		}).catch(function () {}));
+		return cached;
+	}
+
+	var fresh = await network;
+	if (canCache(fresh)) keepAlive(event, putCached(cache, cacheKey, fresh.clone()));
+	return fresh;
+}
+
 self.addEventListener("fetch", function (event) {
 	var request = event.request;
 	if (request.method !== "GET") return;
@@ -167,88 +221,9 @@ self.addEventListener("fetch", function (event) {
 	if (request.mode === "navigate") return;
 	// 动态接口：认证/配对/管理/上游 API，永不缓存、永不拦截。
 	if (url.pathname.indexOf("/api/") === 0 || url.pathname.indexOf("/__dsh_remote__/") === 0) return;
-	// T49：内容指纹路径（/plugins/ 的组合包）单独记一路，白名单要单开一条。
-	var fingerprinted = isFingerprinted(url.pathname);
-	// 白名单：静态资源扩展名，或上面那条显式前缀（T49：/plugins/ 没有扩展名，
-	// pathname 恒为 /plugins/，扩展名正则会把它整条判掉 ⇒ 5.14MB 每轮满额重下）。
-	// ⚠️ T63：**白名单与下面的 cacheKey 仍是 T49 那一对，没有动**。
-	// 本轮只把「要不要后台重验」换成 URL 判据（isContentAddressed），没有碰
-	// 「拦不拦截」「用什么 key 存」这两件事 —— T49 的白屏正是这两半不同批改出来的。
-	if (!CACHEABLE.test(url.pathname) && !fingerprinted) return;
-	// T63：白名单里的请求分两路 ——
-	//   · **内容寻址**（rev 指纹 / /plugins/ 组合包 / 哈希文件名）：命中即返回，
-	//     **不发后台重验**。这类资源占 99.9% 的体积（/plugins/ 三包 11.5MB +
-	//     /assets/* 约 2.9MB），重验一次就是一次全量白付。
-	//   · **稳定 URL**（/favicon*.svg 这类）：SWR 保留，后台重验是它唯一的更新途径。
-	// 其余机制与历史一致：命中缓存先秒回；未命中等网络（成功后写缓存）；
-	// 网络失败才回退缓存。revalidate 用 cache:"no-cache" 真回源；put 并入
-	// waitUntil 链（SW 提前终止不丢更新）；整链兜底回退网络（CacheStorage 抛错时
-	// 不让静态请求直接失败，退化为旧网络优先行为）。
-	event.respondWith(
-		caches.open(CACHE_NAME).then(function (cache) {
-			// T49：key 改成**完整 request.url**（含 rev 指纹），并去掉 ignoreSearch。
-			// 少了任一半，三个 /plugins/ 包都会塌成同一个 key ⇒ 先落缓存的大包被
-			// 喂给只想要小包的模块加载器 ⇒ 白屏。白名单与本行必须同批改。
-			var cacheKey = request.url;
-			return cache.match(cacheKey).then(function (cached) {
-				// T63：内容寻址资源（rev 指纹 / /plugins/ 组合包 / 哈希文件名）
-				// 命中即返回，**不**起后台重验——内容变则 URL 变，重验必然拿回
-				// 同一份字节。主文档永远不走缓存（上面 mode==="navigate" 已 return），
-				// 版本信号永远新鲜，所以这里不重验不牺牲任何正确性（详见文件头 T63 段）。
-				if (isContentAddressed(url)) {
-					if (cached) return cached;
-					return fetch(request).then(function (fresh) {
-						if (fresh && fresh.ok) {
-							try {
-								// T51（R6）：走统一写入口（写后淘汰 + 失败可见），不再 .catch(function(){}) 静默吞。
-								event.waitUntil(putCached(cache, cacheKey, fresh.clone()));
-							} catch (waitErr) {}
-						}
-						return fresh;
-					});
-				}
-				var networkUpdate = null;
-				// 到了这里 = **非**内容寻址（稳定 URL，如 /favicon*.svg）。
-				// 这类资源 URL 不随内容变，后台重验是它唯一的更新途径 ⇒ SWR **有意保留**。
-				// 再叠一条：上游显式声明 immutable 的，长寿命期内字节不会变，也不重验。
-				var cachedCc = "";
-				try { cachedCc = (cached && cached.headers && cached.headers.get("cache-control")) || ""; } catch (hdrErr) {}
-				if (!/immutable/i.test(cachedCc)) {
-					networkUpdate = fetch(request, { cache: "no-cache" }).then(function (fresh) {
-					if (fresh.ok) {
-						var cacheControl = fresh.headers.get("cache-control") || "";
-						// REVIEW-02：no-cache 语义是"每次使用前必须校验"，SWR 的
-						// "先给旧版"严格来说违反它——这类响应不进 SW 缓存（走 WebView
-						// 自带 HTTP 缓存做条件请求，正确性优先）。
-						// T63 更正旧注释：这一支**已经**收窄到「非内容寻址且非
-						// immutable」的稳定 URL 资源。哈希文件名资源从 T63 起走
-						// isContentAddressed() 分支，根本到不了这里——旧注释里
-						// 「哈希文件名资源一般带长 max-age，仍吃得到 SWR 秒开」
-						// 描述的是一条已经不存在的路径，删掉而不是留着误导后来人。
-						if (!/no-store|private|no-cache/i.test(cacheControl)) {
-							var copy = fresh.clone();
-							// T51（R6）：失败不再静默——可见地喊出来（见 reportCacheWriteFailure）。
-							return putCached(cache, cacheKey, copy).then(function () { return fresh; });
-						}
-					}
-					return fresh;
-				}).catch(function () { return cached; });
-				}
-				if (cached) {
-					// 后台 revalidate 的拒绝已在内部消化；这里只为延长 SW 存活。
-					// 异步回调调 waitUntil 在个别引擎会抛 InvalidStateError，加固。
-					try {
-						if (networkUpdate && typeof networkUpdate.catch === "function") {
-							event.waitUntil(networkUpdate.catch(function () {}));
-						}
-					} catch (waitErr) {}
-					return cached;
-				}
-				return networkUpdate.then(function (fresh) {
-					if (fresh) return fresh;
-					throw new Error("dsh-remote sw: offline and not cached " + request.url);
-				});
-			});
-		}).catch(function () { return fetch(request); })
-	);
+	// T49：无扩展名的组合包也在白名单内，路径本身不保证内容寻址。
+	if (!CACHEABLE.test(url.pathname) && !PLUGIN_PATH.test(url.pathname)) return;
+	if (["no-store", "no-cache", "reload", "only-if-cached"].includes(request.cache)) return;
+	if (maxAgeMs(request.headers.get("cache-control")) === 0 || maxAgeMs(request.headers.get("pragma")) === 0) return;
+	event.respondWith(serveStatic(event, url));
 });

@@ -180,6 +180,7 @@
 	var WS_CLOSE_GRACE_MS = 1500;
 	var WS_HANDSHAKE_TIMEOUT_MS = 7000;
 	var wsWatchState = null;
+	var wsWatchOnChange = null; // 页面级回调，切换设备档位会替换观测状态。
 	var wsGuardState = null;
 	// 包装标记：挂在**包装器自己**上，供 pending 重启后的第二次进来"认领"同一个状态对象。
 	// 用 `Symbol.for` 而不是字符串属性：`Object.getOwnPropertyNames(WebSocket)` 是**可枚举的
@@ -7327,8 +7328,9 @@
 	// 注意：`WS_WATCH_KEY` / `WS_CONNECT_GRACE_MS` / `wsWatchState` 三个 var 与下面这一组
 	// 函数**分开**：它们必须在本函数体**第一行**（`installWsStateWatch()` 那次最早的调用）
 	// 之前就完成赋值，故声明在文件顶部那段 "T90 自检状态" 里（见 dshRemoteMobileBoot 开头）。
-	/** 注入档位是不是平板（严格 OFF）。注入早于本脚本，故最早那一步就能判。 */
+	/** 首次安装早于 deviceMode 赋值，之后以 __dshrSetDevice 的运行时档位为准。 */
 	function wsWatchInjectedTablet() {
+		if (deviceMode) return deviceMode === 'tablet';
 		try {
 			var cfg = window.__DSHR_MOBILE__;
 			var dev = cfg && typeof cfg.device === 'string' ? cfg.device.trim().toLowerCase() : '';
@@ -7348,22 +7350,17 @@
 		} catch (ignoredWsOrigin) { return true; }
 	}
 
-	/** T90：连接态是否"断"。**只读、无副作用**，不依赖任何 UI 文案。 */
-	function wsWatchDown() {
+	// 判定和定时器共用同一截止点。新链正在握手时，旧链的 close 宽限失效。
+	function wsWatchDeadline() {
 		var s = wsWatchState;
-		if (!s || !s.installed) return false;
-		if (s.openNow > 0) return false;
-		var now = Date.now();
-		// T116（P0·用着用着显示重连）：交接窗抑制 —— 新 socket 正在 8s 宽限内建链时，
-		// 不许用“老 socket 已关 1.5s”报断。改前 close 分支优先，老 socket 关后 1.5s
-		// 即报断（即使新 socket 还在正常握手），随后 nudge 掐断这次握手 = 自造一次真重连。
-		// 中转链路上一次 TCP+WSS 握手超 1.5s 并不稀奇，8s 才是双方承认的建链宽限。
-		if (s.pendingSince > 0 && now - s.pendingSince < WS_CONNECT_GRACE_MS) return false;
-		// ② 曾经 OPEN 过的同类 socket 关了、且没有别的活口：给一个宽限期（S3）。
-		if (s.closeAt > 0 && now - s.closeAt >= WS_CLOSE_GRACE_MS) return true;
-		// ③ 有同类 socket 构造出来了却迟迟没 open：超过 CONNECTING 宽限即断（S4）。
-		if (s.pendingSince > 0 && now - s.pendingSince >= WS_CONNECT_GRACE_MS) return true;
-		return false;
+		if (!s || !s.installed || s.openNow > 0) return 0;
+		if (s.pendingSince > 0) return s.pendingSince + WS_CONNECT_GRACE_MS;
+		return s.closeAt > 0 ? s.closeAt + WS_CLOSE_GRACE_MS : 0;
+	}
+
+	function wsWatchDown() {
+		var due = wsWatchDeadline();
+		return due > 0 && Date.now() >= due;
 	}
 
 	/**
@@ -7494,7 +7491,7 @@
 	/** 包一条 socket：只挂监听。 */
 	function wsWatchSocket(socket) {
 		var s = wsWatchState;
-		if (!s || !socket) return;
+		if (!s || !s.installed || !socket) return;
 		var url = '';
 		try { url = String(socket.url || ''); } catch (ignoredWsWatchUrl) {}
 		s.lastUrl = url.slice(0, 200);
@@ -7513,16 +7510,25 @@
 		// 改后同类新链一律记 pending（open 分支会清零，健康稳态零影响）。
 		if (s.pendingSince === 0) s.pendingSince = Date.now();
 		wsWatchRecheck();
+		function observe(opened, ev) {
+			// 切档前的 socket 可能比旧观测器活得久，其迟到的 close 不能扣掉新连接。
+			if (!s.installed || s !== wsWatchState) return;
+			wsClearHandshakeTimeout(rec, s.connecting);
+			wsWatchEvent(rec, opened, ev);
+			wsWatchRecheck();
+			wsWatchNotifyEdge();
+		}
+		function onClose(ev) { observe(false, ev); }
 		try {
-			socket.addEventListener('open', function () { wsClearHandshakeTimeout(rec, s.connecting); wsWatchEvent(rec, true); wsWatchRecheck(); wsWatchNotifyEdge(); });
+			socket.addEventListener('open', function () { observe(true); });
 			// T112b：把 CloseEvent 本体透传给记账（用的就是这条既有监听器，不新增监听器数量）。
-			socket.addEventListener('close', function (ev) { wsClearHandshakeTimeout(rec, s.connecting); wsWatchEvent(rec, false, ev); wsWatchRecheck(); wsWatchNotifyEdge(); });
+			socket.addEventListener('close', onClose);
 			// error 不单独判"断"：Chromium 里失败路径必然紧跟 close，重复计数会让
 			// openNow/closeSeen 失衡（T90 实测：只认 open/close，真机 45s 断线窗口内
 			// 事件序列恒为 close→(重连)→open）。
 			socket.addEventListener('error', function () { s.errors += 1; });
 		} catch (ignoredWsWatchListen) {
-			try { socket.onclose = function (ev) { wsClearHandshakeTimeout(rec, s.connecting); wsWatchEvent(rec, false, ev); wsWatchRecheck(); wsWatchNotifyEdge(); }; } catch (ignoredWsWatchOnClose) {}
+			try { socket.onclose = onClose; } catch (ignoredWsWatchOnClose) {}
 		}
 	}
 
@@ -7677,18 +7683,18 @@
 	 */
 	function syncWsStateWatch(enabled) {
 		if (enabled) {
-			try { installWsStateWatch(); } catch (ignoredWsSyncInstall) { /* 失败即不安装，判据恒 false */ }
+			try {
+				if (installWsStateWatch() && wsWatchOnChange) wsWatchState.notify = wsWatchOnChange;
+			} catch (ignoredWsSyncInstall) { /* 失败即不安装，判据恒 false */ }
 			return;
 		}
 		uninstallWsStateWatch();
 	}
 
-	/**
-	 * T90：登记"连接态翻转"的唯一回调（接进既有上报/自愈入口，见文件末尾的注册点）。
-	 * 只登记一次就够了：状态对象的生存期跨越 pending 重启（第二次进来是**认领**同一个对象）。
-	 */
+	// 平板冷启动时尚无观测器。回调保留在页面闭包中，启用时再挂到当前状态上。
 	function wsWatchSetNotify(fn) {
-		if (!wsWatchState) return false;
+		wsWatchOnChange = fn;
+		if (!wsWatchState || !wsWatchState.installed) return false;
 		wsWatchState.notify = fn;
 		return true;
 	}
@@ -7716,28 +7722,23 @@
 	/** 按当前状态算出"下一次判据可能翻转"的截止点并武装/更新一次性定时器。 */
 	function wsWatchRecheck() {
 		var s = wsWatchState;
-		if (!s || !s.installed || s.openNow > 0 || (!s.closeAt && !s.pendingSince)) {
+		var due = wsWatchDeadline();
+		var delay = due - Date.now();
+		if (!due || delay <= 0) {
 			wsWatchCancelRecheck();
+			// 到期只通知一次。此后要等 socket 事件改变判据，不能重复排过期的截止点。
+			if (due) wsWatchNotifyEdge();
 			return;
 		}
-		var due = 0;
-		if (s.closeAt > 0) due = s.closeAt + WS_CLOSE_GRACE_MS;
-		if (s.pendingSince > 0) {
-			var cd = s.pendingSince + WS_CONNECT_GRACE_MS;
-			if (!due || cd < due) due = cd;
-		}
-		if (!due) { wsWatchCancelRecheck(); return; }
 		if (s.recheckTimer && s.recheckDue === due) return;   // 同一个截止点，不重排
 		wsWatchCancelRecheck();
 		s.recheckDue = due;
 		s.recheckTimer = window.setTimeout(function () {
-			var st = wsWatchState;
-			if (!st) return;
-			st.recheckTimer = 0;
-			st.recheckDue = 0;
-			wsWatchNotifyEdge();
-			wsWatchRecheck();      // 仍未到判"断"条件（宽限内又来了新 socket）⇒ 顺延
-		}, Math.max(20, due - Date.now() + 20));
+			if (!s.installed || s !== wsWatchState || s.recheckDue !== due) return;
+			s.recheckTimer = 0;
+			s.recheckDue = 0;
+			wsWatchRecheck();
+		}, delay + 20);
 	}
 
 	/** 握手超时兜底：防止上游无超时的 CONNECTING socket 永久挂死，触发正常重连而不必整页重载。 */

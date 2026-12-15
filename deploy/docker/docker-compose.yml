@@ -8,8 +8,7 @@
 # 使用：
 #   1. cp .env.example .env 并按注释填写（域名、访问 Token 必填）
 #   2. cp Caddyfile.example Caddyfile
-#   3. mkdir data && sudo chown -R 1000:1000 data   # 容器内以 node 用户运行时
-#      （保持 root 运行可跳过 chown，见 Dockerfile 注释）
+#   3. sudo install -d -m 700 -o 1000 -g 1000 data  # 新安装，网关以 node 用户运行
 #   4. docker compose up -d --build
 #   5. 云厂商安全组放行：80/tcp、443/tcp；FRP_ROLE=frps 时再放行 7000/tcp
 #
@@ -28,10 +27,13 @@ services:
       DSHR_DOMAIN: ${DSHR_DOMAIN:?在 .env 中设置你的域名}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - gateway_trust:/etc/caddy/gateway-trust:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      - gateway
+      gateway:
+        # 空卷首次启动时等网关发布证书并通过校验，再让 Caddy 加载信任池。
+        condition: service_healthy
 
   gateway:
     build:
@@ -53,7 +55,7 @@ services:
       DSHR_MOBILE_BREAKPOINT: ${DSHR_MOBILE_BREAKPOINT:-980}
       # ── 上游（隧道对端 = PC 网关，自签 HTTPS）──
       DSHR_UPSTREAM_TLS: ${DSHR_UPSTREAM_TLS:-true}
-      DSHR_VISITOR_BIND_PORT: ${DSHR_VISITOR_BIND_PORT:-18443}
+      DSHR_VISITOR_BIND_PORT: ${DSHR_VISITOR_BIND_PORT:-18444}
       DSHR_TRUST_PROXY_XFF: ${DSHR_TRUST_PROXY_XFF:-false}
       # 受信代理 CIDR（逗号分隔，仅 XFF=true 时参与判定）。compose 桥接下 caddy→gateway
       # 源地址是容器网段 IP，需覆盖该网段才能按真实客户端 IP 限流；见 .env.example。
@@ -64,14 +66,16 @@ services:
       DSHR_FRP_SERVER_PORT: ${DSHR_FRP_SERVER_PORT:-7000}
       DSHR_FRP_NAME: ${DSHR_FRP_NAME:-dsh-remote}
       DSHR_EDGE_CONSUME: ${DSHR_EDGE_CONSUME:-stcp}
+      DSHR_FRP_REMOTE_PORT: ${DSHR_FRP_REMOTE_PORT:-}
       DSHR_FRPS_ALLOW_PORTS: ${DSHR_FRPS_ALLOW_PORTS:-18400-18500}
     volumes:
       - ./data:/data
-    # FRP_ROLE=visitor（连外部 frps）时不需要对外端口，删除下面两行即可；
-    # FRP_ROLE=frps 时必须放行控制口给家里的 PC。
+      - gateway_trust:/run/dshr-trust
+    # 外部 visitor 模式用 docker-compose.visitor.yml 取消控制口映射。
     ports:
-      - "${DSHR_FRPS_CONTROL_EXPOSE:-7000}:7000"
+      - "${DSHR_FRPS_CONTROL_EXPOSE:-7000}:${DSHR_FRP_SERVER_PORT:-7000}"
 
 volumes:
+  gateway_trust:
   caddy_data:
   caddy_config:

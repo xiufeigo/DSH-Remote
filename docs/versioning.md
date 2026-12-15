@@ -9,15 +9,15 @@ DSH-Remote 的版本号由两部分拼成：
 
 ## 规则
 
-1. **基线段**与 [deepseek-harness（DSH Desktop）](https://github.com/deepseek-ai) 当前版本
-   完全一致。例如 harness 为 `0.1.1-rc.2`，我们的版本就以 `0.1.1-rc.2.` 开头。
-2. **发版号**是我们自己的递增计数：harness 某个基线下第一次发布为 `.1`，
-   之后**每次发新版都 +1**——哪怕代码只改了一行、甚至没有代码改动（重新打包也要新号，
-   否则 tag 和 APK 无法区分）。
-   例：`0.1.1-rc2` → 我们 `0.1.1-rc2.1`、`0.1.1-rc2.2`、……
-3. **切换基线**：harness 出新版本时用 `bump --base <新版本>` 切换，发版号**重置回 1**。
-4. 约束：各数字段保持两位数以内（<100），这是 versionCode 折叠推导的前提；
-   tag 固定格式 `v<完整版本号>`，如 `v0.1.1-rc.2.6`。
+1. **基线**跟随 [deepseek-harness（DSH Desktop）](https://github.com/deepseek-ai)。
+   支持 `M.m.p`、`M.m.p-alpha.N`、`M.m.p-beta.N`、`M.m.p-rc.N`。同一 `M.m.p`
+   下按 `alpha` < `beta` < `rc` < 正式版排序，同阶段按 `N` 数值排序。
+2. **发版号**从 `.1` 开始，每次发新版都加 1。上游切换到更高基线时，
+   用 `pnpm ver:bump --base <新基线>` 把发版号重置为 `.1`。
+3. 每个数字段都必须小于 100，不能有前导零。`M`、`m`、`p`、`N` 可以为 0，
+   发版号为 `1..99`。到 `.99` 后需要更新的上游基线，脚本会拒绝进位到 `.100`。
+   未列出的预发布格式（如 `rc2` 或 `preview.1`）没有编码，脚本会拒绝。
+4. Git tag 固定为 `v<完整版本号>`，例如 `v0.2.2-rc.1.4`。
 
 ## 单一来源
 
@@ -29,44 +29,70 @@ DSH-Remote 的版本号由两部分拼成：
 | 根 `package.json` → `dshVersion` | harness 基线版本 | 同上 |
 | `packages/gateway/package.json`、`packages/plugin/package.json` → `version` | 与根同步的副本 | 由脚本自动写，不要手改 |
 | `android/app/src/main/AndroidManifest.xml` | **不再写死**版本 | APK 打包时注入 |
-| APK `versionName` / `versionCode` | 构建时从根 package.json 推导 | `android/build.ps1` 自动处理 |
+| APK `versionName` / `versionCode` | 来自根 package.json | `android/build.ps1` 调用 `version.mjs check` |
 | 根 `package.json` → `config.frpVersion` | frp 版本单一来源（OPS-05） | 安装脚本/Dockerfile 从该字段读取 |
 | 本文档「当前状态」表 | 版本快照 | `version.mjs bump` 自动同步（OPS-07） |
 
 ### versionCode 推导
 
-Android 要求 versionCode 为单调递增整数。`android/build.ps1` 把版本号的数字段
-逐个按百进制折叠：
+[`scripts/version.mjs`](../scripts/version.mjs) 统一推导 APK 版本。`next` 和 `bump` 在写文件前检查三个
+`package.json` 是否一致，并要求候选版本的**版本顺序和 versionCode 都严格高于当前版本及历史标签**。
+这样，即使把新编码套在旧基线上算出更大的整数，也不能回退到旧基线。
 
-```
-0.1.1-rc.2.6  →  ((0·100+1)·100+1)·100+2)·100+6 = 1010206
-0.1.1-rc.2.5  →                                 = 1010205   （< 1010206 ✓）
+每个 `M.m.p` 有 301 个阶段。正式版排在 `rc.99` 之后，下一补丁的 `alpha.0` 又高于正式版。
+
+```text
+core  = (M × 100 + m) × 100 + p
+stage = N (alpha) / 100 + N (beta) / 200 + N (rc) / 300 (正式版)
+顺序值 = (core × 301 + stage) × 100 + 发版号
 ```
 
-任意一段变大 ⇒ 整数变大，升级安装覆盖无忧。（历史硬编码值 `31` 已被自然超越。）
+默认用顺序值作为 `versionCode`，且必须小于 `2,100,000,000`。因此各段合规时也可能达到总上限。
+为兼容已发布 APK，`0.2.2` 及更早的 RC 沿用 `(core × 100 + N) × 100 + 发版号`，
+最早的 `0.1.1-rc.2.5` 沿用清单中的 `31`。新旧编码切换时允许跳号。
+
+| 版本名 | versionCode |
+|---|---:|
+| `0.2.2-rc.1.4` | 2020104 |
+| `0.2.2-rc.1.5` | 2020105 |
+| `0.2.2-rc.99.99` | 2029999 |
+| `0.2.2.1` | 6110201 |
+| `0.2.3-alpha.0.1` | 6110301 |
+
+历史检查覆盖本地所有分支可见的 `v[0-9]*` 标签。脚本把这些标签视为发布记录，
+遇到无法解析的版本会报错。发版前请用 `git fetch --tags` 补齐标签。源码包或浅克隆
+缺少标签时，仍以迁移时已发布的 `0.2.2-rc.1.4` 为下限，但无法发现本机缺少的后续标签。
+`check` 允许重建最高版本，`bump` 和 `next` 均拒绝复用已有的发版号。
 
 ## 日常操作
 
 ```powershell
-pnpm ver            # 显示当前版本、基线、发版号
-pnpm ver:next       # 预览下一个版本号（不改文件）
-pnpm ver:bump       # 发版号 +1 并同步三个 package.json，打印发布命令
-pnpm ver:bump --base 0.1.2-rc.1   # harness 升级到 0.1.2-rc.1，发版号重置为 1
+pnpm ver                           # 显示当前版本、基线、发版号、versionCode
+pnpm ver:next                      # 只预览，执行与 bump 相同的校验
+pnpm ver:next --base 0.2.2         # 预览从 RC 切换到正式版
+pnpm ver:bump                      # 递增并同步三个 package.json 和文末快照
+pnpm ver:bump --base 0.2.2         # 上游发布 0.2.2 正式版后，切换基线
+node scripts/version.mjs check     # 构建前校验并输出 {version, versionCode} JSON
+node --test scripts/test-version.mjs  # 在独立临时目录运行版本回归测试
 ```
 
 ## 发布流程（runbook）
 
 ```powershell
-pnpm ver:bump                          # 1. 递增版本号（提交信息照脚本输出抄即可）
-git add -A && git commit -m "release: v0.1.1-rc.2.6"
-git tag v0.1.1-rc.2.6                  # 2. 打 tag
-git push && git push origin v0.1.1-rc.2.6   # 3. 推送
+git fetch --tags
+pnpm ver:bump
+$tagName = "v$(node -p "require('./package.json').version")"
+node scripts/version.mjs check --tag $tagName
+git add package.json packages/gateway/package.json packages/plugin/package.json docs/versioning.md
+git commit -m "release: $tagName"
+git tag $tagName
+git push && git push origin $tagName
 ```
 
-推送 tag 触发 [.github/workflows/release.yml](../.github/workflows/release.yml)：
-CI 先校验 **tag == `v` + package.json 版本**（不一致直接失败），再构建签名 APK、按 tag
-重命名为 `dsh-remote-0.1.1-rc.2.6.apk`（**不带 `v` 前缀**，与 release.yml 实际行为一致，
-即 `dsh-remote-<版本号>.apk`）并发布 GitHub Release。
+推送 tag 触发 [release.yml](../.github/workflows/release.yml)。工作流拉取完整标签，
+在准备签名之前运行 `check --tag`，额外校验 tag 必须等于 `v` 加根 `package.json` 版本。
+[`android/build.ps1`](../android/build.ps1) 也在准备构建目录之前运行 `check`，将同一份
+`version` 和 `versionCode` 注入 APK。发布产物名为 `dsh-remote-<版本号>.apk`，不含 `v` 前缀。
 
 > **发布签名（CI-01）**：为保证跨版本 APK 签名一致（可覆盖升级，无需卸载重装），
 > CI 从仓库 Secrets 解码固定 keystore 到 `~/.android/dsh-remote.jks`，并以
@@ -87,10 +113,6 @@ CI 先校验 **tag == `v` + package.json 版本**（不一致直接失败），�
 | 另一条线已发布版本 | `0.1.5-rc.1.5`（tag `v0.1.5-rc.1.5`）—— 由并行的性能/省电线发布，基线 `0.1.5-rc.1`，其性能与省电改动已于本轮并入本基线 |
 | 下一次发布 | `0.2.2-rc.1.5` |
 
-> 本表为快照，以根 package.json 为准。上面两行由 `version.mjs bump` 自动重写（OPS-07），
-> **下一次 bump 会覆盖这两行**（连同「已发布」措辞）——**属于预期行为**：脚本只管版本号，
-> 「是否真的发布了」它无从得知；发布完成后请按实际结果重写单元格。
->
-> 行标签「当前已发布版本」是 `version.mjs` 的匹配锚点（`scripts/version.mjs:75-86`），**不要改**：
-> 一旦改名，bump 会打印「未找到该行，请手动更新当前状态表」并退化成纯手工义务。
-> **是否已发布，一律以单元格正文为准。**
+> 本表以根 `package.json` 为准。`version.mjs bump` 自动更新「deepseek-harness 基线」、
+> 「当前已发布版本」和「下一次发布」三行（OPS-07）。请保留这三个行标签，以便自动同步。
+> 「当前已发布版本」会在 bump 时预填，实际发布情况以 GitHub Release 为准。

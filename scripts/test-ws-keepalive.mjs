@@ -18,10 +18,12 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import net from "node:net";
+import { Duplex } from "node:stream";
 import tls from "node:tls";
 import { test, after } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createTestGateway, requestTls, deviceCookieHeader } from "./test-harness.mjs";
+import { proxyUpgrade, wsKeepaliveStatsOf } from "../packages/gateway/src/proxy.ts";
 
 const {
 	encodePingFrame,
@@ -158,6 +160,113 @@ test("T31-2/帧：findHttpHeadEnd 能把 101 响应头与后续帧切开", () =>
 	assert.equal(findHttpHeadEnd(withFrame), head.length - 4);
 	assert.equal(findHttpHeadEnd(Buffer.from("HTTP/1.1 400 Bad Request\r\n")), -1);
 });
+
+// ---------- 握手与保活：用内存双工流固定 TCP 分片边界 ----------
+
+function keepalivePair(t) {
+	const downstream = [];
+	const upstream = [];
+	const socket = (writes) => new Duplex({
+		read() {},
+		write(chunk, _encoding, done) {
+			writes.push(Buffer.from(chunk));
+			done();
+		},
+	});
+	const browser = socket(downstream);
+	const peer = socket(upstream);
+	let connect;
+	t.mock.method(net, "connect", (_options, ready) => {
+		connect = ready;
+		return peer;
+	});
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	t.after(() => {
+		browser.destroy();
+		peer.destroy();
+	});
+	proxyUpgrade({
+		method: "GET", url: "/api/remote.mux",
+		headers: { upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" },
+	}, browser, Buffer.alloc(0), { host: "mock.invalid", port: 1 }, { wsPingIntervalMs: 1000 });
+	connect();
+	upstream.length = 0; // 去掉发往上游的 HTTP 升级请求
+	return { browser, peer, downstream, upstream, stats: wsKeepaliveStatsOf(browser) };
+}
+
+const switching = Buffer.from("HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\r\n");
+const largeFrame = Buffer.concat([Buffer.from([0x82, 126, 0x50, 0]), Buffer.alloc(20 * 1024, 0x61)]);
+
+for (const tail of [0, 1, 2, 3]) {
+	test(`WS 保活：101 与大首帧合包，头尾跨块 ${tail} 字节`, (t) => {
+		const { peer, downstream, upstream, stats } = keepalivePair(t);
+		const wire = Buffer.concat([switching, largeFrame]);
+		const split = switching.length - tail;
+		if (tail) peer.emit("data", wire.subarray(0, split));
+		// 同一块里含握手结束符和超过 16 KiB 的帧前缀。帧中间不可插 PING。
+		peer.emit("data", wire.subarray(tail ? split : 0, -1));
+		t.mock.timers.tick(1000);
+		assert.equal(stats.skipped, 1);
+		assert.equal(stats.sent, 0);
+		peer.emit("data", wire.subarray(-1));
+		t.mock.timers.tick(1000);
+		assert.equal(stats.aborted, 0);
+		assert.equal(stats.upstreamFrames, 1);
+		assert.deepEqual(Buffer.concat(downstream), Buffer.concat([wire, encodePingFrame()]));
+		assert.equal(decodeFrames(Buffer.concat(upstream)).frames.filter((f) => f.masked && f.opcode === OPCODE_PING).length, 2);
+	});
+}
+
+test("WS 保活：分片头恰好 16 KiB，仍按帧边界发送 PING", (t) => {
+	const { peer, downstream, stats } = keepalivePair(t);
+	const head = Buffer.concat([
+		switching.subarray(0, -2), Buffer.from("X: "),
+		Buffer.alloc(16 * 1024 - switching.length - 5, 65), Buffer.from("\r\n\r\n"),
+	]);
+	assert.equal(head.length, 16 * 1024);
+	for (let offset = 0; offset < head.length - 1; offset += 257) {
+		peer.emit("data", head.subarray(offset, Math.min(offset + 257, head.length - 1)));
+	}
+	peer.emit("data", Buffer.concat([head.subarray(-1), largeFrame]));
+	t.mock.timers.tick(1000);
+	assert.equal(stats.upstreamFrames, 1);
+	assert.deepEqual(Buffer.concat(downstream), Buffer.concat([head, largeFrame, encodePingFrame()]));
+});
+
+test("WS 保活：浏览器发出非法帧时只停上行观察和上行 PING", (t) => {
+	const { browser, peer, downstream, upstream, stats } = keepalivePair(t);
+	peer.emit("data", switching);
+	const invalid = Buffer.from([0xc1, 0]);
+	browser.emit("data", invalid);
+	t.mock.timers.tick(1000);
+	assert.equal(stats.upstreamHalted, true);
+	assert.equal(browser.listenerCount("data"), 1);
+	assert.deepEqual(Buffer.concat(upstream), invalid);
+	assert.deepEqual(Buffer.concat(downstream), Buffer.concat([switching, encodePingFrame()]));
+});
+
+for (const [name, chunks] of [
+	["超长未结束头", [Buffer.alloc(8192, 65), Buffer.alloc(8193, 66)]],
+	["结束符超出上限", [Buffer.concat([switching.subarray(0, -2), Buffer.alloc(16 * 1024, 65), Buffer.from("\r\n\r\n")])]],
+	["非 101 响应", [Buffer.from("HTTP/1.1 403 Forbidden\r\n\r\n")]],
+	["握手后收到非法帧", [switching, Buffer.from([0xc1, 0])]],
+]) {
+	test(`WS 保活：${name}后永久解除观察，双向字节仍直通`, (t) => {
+		const { browser, peer, downstream, upstream, stats } = keepalivePair(t);
+		for (const chunk of chunks) peer.emit("data", chunk);
+		assert.equal(peer.listenerCount("data"), 1, "上游只保留 pipe");
+		assert.equal(browser.listenerCount("data"), 1, "浏览器只保留 pipe");
+		// 退出后即使遇到另一个 101 形状的片段也不能重新激活。
+		const rest = [switching, largeFrame, largeFrame];
+		for (const chunk of rest) peer.emit("data", chunk);
+		const upload = encodeClientFrame(OPCODE_TEXT, Buffer.from("ok"));
+		browser.emit("data", upload);
+		t.mock.timers.tick(2000);
+		assert.equal(stats.aborted, 1);
+		assert.deepEqual(Buffer.concat(downstream), Buffer.concat([...chunks, ...rest]));
+		assert.deepEqual(Buffer.concat(upstream), upload);
+	});
+}
 
 // ---------- 配置 ----------
 
@@ -314,21 +423,26 @@ function decodeBrowserStream(bytes) {
 	return { statusLine, frames: decoded.frames };
 }
 
-const upstream = await startWsUpstream({ dataIntervalMs: 120 });
-// 注意：config 层会把间隔夹到 [1s, 10min]，所以这里用 1000 而不是更小的值
-const pingGw = await createTestGateway({
-	label: "t31-ping",
-	config: { upstreamPort: upstream.port, listenPort: 0, ws: { pingIntervalMs: 1000 } },
-});
-const offGw = await createTestGateway({
-	label: "t31-noping",
-	config: { upstreamPort: upstream.port, listenPort: 0, ws: { pingIntervalMs: 0 } },
-});
+// 只在集成用例中启动临时网关，按名称运行帧层或保活单测无需启动子进程。
+let sharedUpstream, sharedPing, sharedOff;
+async function sharedGateways() {
+	sharedUpstream ??= await startWsUpstream({ dataIntervalMs: 120 });
+	// config 层会把间隔夹到 [1s, 10min]。
+	sharedPing ??= await createTestGateway({
+		label: "t31-ping",
+		config: { upstreamPort: sharedUpstream.port, listenPort: 0, ws: { pingIntervalMs: 1000 } },
+	});
+	sharedOff ??= await createTestGateway({
+		label: "t31-noping",
+		config: { upstreamPort: sharedUpstream.port, listenPort: 0, ws: { pingIntervalMs: 0 } },
+	});
+	return { pingGw: sharedPing, offGw: sharedOff, upstream: sharedUpstream };
+}
 
 after(async () => {
-	await pingGw.destroy();
-	await offGw.destroy();
-	await upstream.close();
+	await sharedPing?.destroy();
+	await sharedOff?.destroy();
+	await sharedUpstream?.close();
 });
 
 /** 配对拿到设备 Cookie（与 test-fix-regressions 同路径）。 */
@@ -346,6 +460,7 @@ async function pairCookie(gw) {
 }
 
 test("T31-2/集成：开启 PING 时浏览器侧周期性收到 0x89，且 mux 数据帧逐条完整", async () => {
+	const { pingGw } = await sharedGateways();
 	const cookie = await pairCookie(pingGw);
 	const { statusLine, frames } = decodeBrowserStream(await collectThroughGateway(pingGw.port, cookie, 3_500));
 	assert.match(statusLine, /^HTTP\/1\.1 101/i, `升级应 101，实际：${statusLine}`);
@@ -365,6 +480,7 @@ test("T31-2/集成：开启 PING 时浏览器侧周期性收到 0x89，且 mux �
 });
 
 test("T31-2/集成（负控制）：关掉 PING 后一条控制帧都没有，数据流同样完好", async () => {
+	const { offGw } = await sharedGateways();
 	const cookie = await pairCookie(offGw);
 	const { statusLine, frames } = decodeBrowserStream(await collectThroughGateway(offGw.port, cookie, 1_800));
 	assert.match(statusLine, /^HTTP\/1\.1 101/i, `升级应 101，实际：${statusLine}`);
@@ -378,6 +494,7 @@ test("T31-2/集成（负控制）：关掉 PING 后一条控制帧都没有，�
 });
 
 test("T121/集成：开 PING 时上游只收到掩码空 PING（除此之外无任何注入字节）", async () => {
+	const { pingGw, upstream } = await sharedGateways();
 	const cookie = await pairCookie(pingGw);
 	const before = upstream.received.reduce((n, c) => n + c.length, 0);
 	await collectThroughGateway(pingGw.port, cookie, 2_500);

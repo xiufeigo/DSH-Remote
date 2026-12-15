@@ -10,7 +10,7 @@ import { GatewayServer } from "../packages/gateway/src/server.ts";
 import { Store } from "../packages/gateway/src/store.ts";
 import { makeTempHome, requestTls, startFakeUpstream, waitFor, wsConnect } from "./test-harness.mjs";
 
-const vendor = join(process.env.USERPROFILE ?? process.env.HOME, ".dsh-remote", "vendor", "frp");
+const vendor = process.env.DSHR_FRP_BIN_DIR || join(process.env.USERPROFILE ?? process.env.HOME, ".dsh-remote", "vendor", "frp");
 const binary = name => join(vendor, process.platform === "win32" ? `${name}.exe` : name);
 await Promise.all([access(binary("frpc")), access(binary("frps"))]);
 

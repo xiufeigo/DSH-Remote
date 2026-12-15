@@ -122,6 +122,7 @@ export function applyImmutableCache(
 
 /** 可被网关侧即时压缩的内容类型（文本系；字体/图片二进制已压缩的不碰）。 */
 const COMPRESSIBLE_CONTENT = /^(?:text\/|application\/(?:javascript|json|manifest\+json|xml|x-www-form-urlencoded)|image\/svg\+xml)/i;
+const EVENT_STREAM_CONTENT = /^text\/event-stream(?:\s*;|$)/i;
 
 /**
  * 解析 accept-encoding 为"被接受（q>0）的编码集合"（REVIEW-01：`br;q=0` 不得选中 br）。
@@ -178,7 +179,7 @@ export function shouldGatewayCompress(
 	if (contentEncoding !== "" && contentEncoding !== "identity") return false;
 	const contentType = String(outHeaders["content-type"] ?? "");
 	if (!COMPRESSIBLE_CONTENT.test(contentType)) return false;
-	if (String(outHeaders["content-type"] ?? "").includes("text/event-stream")) return false;
+	if (EVENT_STREAM_CONTENT.test(contentType)) return false;
 	if (selectGatewayEncoding(req.headers["accept-encoding"]) === undefined) return false;
 	return true;
 }
@@ -280,6 +281,18 @@ export function proxyHttp(
 	const transport = upstream.tls === true ? https : http;
 	/** 上游响应头是否已到达；GW-04 的空闲超时只在此之前生效。 */
 	let upstreamResponded = false;
+	// 旧一跳的 302 在后台排空，后续断流不能抢写已交给授权重试的响应。
+	let handedOff = false;
+	const fail = (message: string, status = 502) => {
+		if (handedOff || res.destroyed || res.writableEnded) return;
+		if (res.headersSent) {
+			// 已提交状态码，不能用 end() 给截断的 chunked 响应补上成功结束标记。
+			res.destroy();
+			return;
+		}
+		res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
+		res.end(message);
+	};
 	/** DIAG-30s：整跳耗时（网关收请求→响应写完），只报慢的不刷屏。 */
 	const proxyStartMs = Date.now();
 	if (log !== undefined) {
@@ -310,8 +323,16 @@ export function proxyHttp(
 			// GW-04：响应已到达，解除空闲超时——DSH 的 SSE/长流式响应允许长时间
 			// 静默，这里不清掉会误杀活跃流（与下方 'timeout' 守卫互为双保险）。
 			upstreamReq.setTimeout(0);
+			// 头已到达后，提前断开可能只通知 IncomingMessage，而没有 ClientRequest error。
+			// 监听生命周期而非正文空闲时间，允许 SSE 长时间静默。
+			const interrupted = () => fail("dsh-remote: 上游响应中断");
+			upstreamRes.once("aborted", interrupted);
+			upstreamRes.once("error", interrupted);
+			upstreamRes.once("close", () => {
+				if (!upstreamRes.complete) interrupted();
+			});
 			if (upstreamRes.statusCode === undefined) {
-				res.writeHead(502).end("dsh-remote: 上游无响应状态");
+				fail("dsh-remote: 上游无响应状态");
 				return;
 			}
 			const status = upstreamRes.statusCode;
@@ -332,6 +353,7 @@ export function proxyHttp(
 				try {
 					const renewed = upstream.onUnauthorized?.();
 					if (renewed instanceof Promise && peerLogin && (req.method === "GET" || req.method === "HEAD")) {
+						handedOff = true;
 						upstreamRes.resume();
 						void renewed.then((cookie) => {
 							if (res.headersSent || res.destroyed) return;
@@ -347,7 +369,7 @@ export function proxyHttp(
 								onUnauthorized: undefined,
 							}, transformHtml, log);
 						}).catch(() => {
-							if (!res.headersSent) {
+							if (!res.destroyed && !res.headersSent) {
 								res.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
 								res.end("dsh-remote: 对端网关登录失败");
 							}
@@ -382,10 +404,10 @@ export function proxyHttp(
 			// REVIEW-02：未知编码（zstd 等）不进注入缓冲——删头不解码会乱码白屏，
 			// 直接原样直通；HEAD 无 body，直接直通（旧实现会为空 body 算出注入长度）；
 			// /api 与 wantsHtmlIdentity 保持一致：接口面永不注入（注释与行为统一）。
-			const upstreamEncodingEarly = String(outHeaders["content-encoding"] ?? "").toLowerCase();
-			const decodable = upstreamEncodingEarly === "" || upstreamEncodingEarly === "identity"
-				|| upstreamEncodingEarly === "gzip" || upstreamEncodingEarly === "deflate"
-				|| upstreamEncodingEarly === "br";
+			const upstreamEncoding = String(outHeaders["content-encoding"] ?? "").toLowerCase();
+			const decodable = upstreamEncoding === "" || upstreamEncoding === "identity"
+				|| upstreamEncoding === "gzip" || upstreamEncoding === "deflate"
+				|| upstreamEncoding === "br";
 			const canInject =
 				transformHtml !== undefined
 				&& status === 200
@@ -425,7 +447,9 @@ export function proxyHttp(
 					}
 				}
 				res.writeHead(status, outHeaders);
-				upstreamRes.pipe(res);
+				// SSE 可能长时间没有第一条事件，客户端需要先收到建流响应头。
+				if (EVENT_STREAM_CONTENT.test(contentType)) res.flushHeaders();
+				pipeline(upstreamRes, res, () => {});
 				return;
 			}
 
@@ -436,57 +460,35 @@ export function proxyHttp(
 			const declaredLength = typeof declaredLengthRaw === "string" ? Number(declaredLengthRaw) : Number.NaN;
 			if (Number.isFinite(declaredLength) && declaredLength > INJECT_MAX_BYTES) {
 				res.writeHead(status, outHeaders);
-				upstreamRes.pipe(res);
+				pipeline(upstreamRes, res, () => {});
 				return;
 			}
 
-			// GW-12：注入场景剥离上游 Content-Security-Policy。
-			// 我们注入的内联脚本（移动断点变量 window.__DSHR_MOBILE__ 等）在上游
-			// 启用严格 CSP 的版本上会被 script-src 拦截，导致注入能力静默失效；
-			// 代理无法可靠改写 CSP 指令（nonce/哈希不可预知），注入场景直接移除。
-			// 不注入的直通路径保留原 CSP，上游内容仍受其自身策略保护。
-			// （极端边角：缓冲途中超限回退为直通时 CSP 已被剥离——彼时上游声明的
-			// content-length 已失真，两害相权取其轻。）
-			delete outHeaders["content-security-policy"];
-			delete outHeaders["content-security-policy-report-only"];
-
-			// 小型 HTML 整包缓冲注入；超限退化为原样转发。
-			// 缓冲路径必须去掉分帧头：content-length 由我们按注入后的实际长度重算。
-			// REVIEW-01：改字节同样剥 etag；未知编码到不了这里（见 canInject decodable）。
-			// PERF-01 兜底：若上游仍回了压缩 HTML（分类误判/未来代理），先解压再注入，
-			// 下发给手机时按 identity（HTML 本体小，不值得为它再压一次）。
-			const upstreamEncoding = String(outHeaders["content-encoding"] ?? "").toLowerCase();
-			delete outHeaders["content-encoding"];
-			delete outHeaders["etag"];
-			delete outHeaders["transfer-encoding"];
+			// 只在真正注入时修改内容相关头部，缓冲超限、解压失败都保留原编码与 CSP。
 			const chunks: Buffer[] = [];
 			let total = 0;
 			let overflow = false;
-			upstreamRes.on("data", (chunk: Buffer) => {
+			const onChunk = (chunk: Buffer) => {
 				total += chunk.length;
-				if (total > INJECT_MAX_BYTES && !overflow) {
-					overflow = true;
-					// P1-3（GW-16 补全）：未声明长度（chunked）路径超限时，必须先把
-					// 「已缓冲前缀 + 触发超限的当前块」写出再切直通 —— 旧实现清空
-					// chunks 直接 pipe，上游 3MB 手机端只收到 1MB（静默截断无标记）。
-					// PERF-01：若上游是压缩 HTML，直通必须恢复 content-encoding，
-					// 否则手机会把压缩字节当 identity 解码白屏。
-					delete outHeaders["content-length"];
-					if (upstreamEncoding === "gzip" || upstreamEncoding === "deflate" || upstreamEncoding === "br") {
-						outHeaders["content-encoding"] = upstreamEncoding;
-					}
-					outHeaders["transfer-encoding"] = "chunked";
-					res.writeHead(status, outHeaders);
-					for (const buffered of chunks) res.write(buffered);
+				chunks.push(chunk);
+				if (total <= INJECT_MAX_BYTES) return;
+				overflow = true;
+				upstreamRes.pause();
+				upstreamRes.off("data", onChunk);
+				delete outHeaders["content-length"];
+				res.writeHead(status, outHeaders);
+				// P1-3：先转发已缓冲前缀（含触发超限的当前块），再读余下的流。
+				// 让 pipeline 对两部分统一执行背压和错误清理，慢端不会积压整批 write。
+				pipeline(upstreamRes, async function* prepend(source) {
+					yield* chunks;
 					chunks.length = 0;
-					res.write(chunk);
-					upstreamRes.pipe(res);
-					return;
-				}
-				if (!overflow) chunks.push(chunk);
-			});
-			upstreamRes.on("end", () => {
-				if (overflow) return;
+					yield* source;
+				}, res, () => {});
+			};
+			upstreamRes.on("data", onChunk);
+			upstreamRes.once("end", () => {
+				if (overflow || res.writableEnded || res.destroyed) return;
+				if (!upstreamRes.complete) return interrupted();
 				try {
 					let html = Buffer.concat(chunks);
 					if (upstreamEncoding === "gzip" || upstreamEncoding === "deflate" || upstreamEncoding === "br") {
@@ -505,8 +507,7 @@ export function proxyHttp(
 									})()
 									: zlib.brotliDecompressSync(html, cap);
 						} catch {
-							// 解压失败：按原压缩字节直通（恢复编码头，不注入）。
-							outHeaders["content-encoding"] = upstreamEncoding;
+							// 解压失败时原样透传压缩字节。
 							outHeaders["content-length"] = String(html.length);
 							res.writeHead(status, outHeaders);
 							res.end(html);
@@ -515,7 +516,6 @@ export function proxyHttp(
 						if (html.length > INJECT_MAX_BYTES) {
 							// 解后超限：同样回退直通，避免网关内存爆炸。
 							const raw = Buffer.concat(chunks);
-							outHeaders["content-encoding"] = upstreamEncoding;
 							outHeaders["content-length"] = String(raw.length);
 							res.writeHead(status, outHeaders);
 							res.end(raw);
@@ -523,6 +523,11 @@ export function proxyHttp(
 						}
 					}
 					const injected = transformHtml(html);
+					// GW-12：上游 CSP 可能拦截注入脚本，变换字节后也不能复用上游 ETag。
+					delete outHeaders["content-security-policy"];
+					delete outHeaders["content-security-policy-report-only"];
+					delete outHeaders["content-encoding"];
+					delete outHeaders["etag"];
 					// T113：注入完成后再压一次（**顺序只可能是"先改字节再压"**，反了会注入失败）。
 					// 为什么以前没压：`/` 必须让上游以 identity 回原文才能注入（wantsHtmlIdentity），
 					// 于是它成了唯一不压缩的文本响应 —— 实测裸传 35,443 B（T111 §3.2）。
@@ -561,10 +566,9 @@ export function proxyHttp(
 					res.writeHead(status, outHeaders);
 					res.end(injected);
 				} catch {
-					res.end();
+					fail("dsh-remote: 上游响应处理失败");
 				}
 			});
-			upstreamRes.on("error", () => res.end());
 		},
 	);
 
@@ -581,17 +585,10 @@ export function proxyHttp(
 	});
 
 	upstreamReq.on("error", (error) => {
-		if (res.destroyed) return; // 客户端已断开：无需再写响应
-		if (!res.headersSent) {
-			const timedOut = (error as NodeJS.ErrnoException).code === UPSTREAM_TIMEOUT_CODE;
-			res.writeHead(timedOut ? 504 : 502, { "content-type": "text/plain; charset=utf-8" });
-			res.end(
-				timedOut
-					? `dsh-remote: 上游响应超时（${String(UPSTREAM_IDLE_TIMEOUT_MS / 1000)}s 无响应）`
-					: `dsh-remote: 上游不可达（${error.message}）`,
-			);
+		if ((error as NodeJS.ErrnoException).code === UPSTREAM_TIMEOUT_CODE) {
+			fail(`dsh-remote: 上游响应超时（${String(UPSTREAM_IDLE_TIMEOUT_MS / 1000)}s 无响应）`, 504);
 		} else {
-			res.end();
+			fail(`dsh-remote: 上游不可达（${error.message}）`);
 		}
 	});
 	req.on("error", () => upstreamReq.destroy());
@@ -671,7 +668,8 @@ function attachWsKeepalive(
 	const tracker = new WsFrameBoundaryTracker();
 	// T121：浏览器→上游方向的边界跟踪器（网关自己是"客户端"，写上游必须看这条）。
 	const upTracker = new WsFrameBoundaryTracker();
-	let pendingHead: Buffer | null = null; // 101 响应头缓冲（握手前）
+	let pendingHead: Buffer | undefined;
+	let headBytes = 0;
 	let handshaked = false;
 	let timer: NodeJS.Timeout | undefined;
 	const stats: WsKeepaliveStats = {
@@ -681,91 +679,99 @@ function attachWsKeepalive(
 	Object.defineProperty(browser, WS_KEEPALIVE_STATS, { value: stats, enumerable: false, configurable: true });
 
 	const stop = () => {
-		if (timer !== undefined) {
-			clearInterval(timer);
-			timer = undefined;
+		if (timer !== undefined) clearInterval(timer);
+		timer = undefined;
+		pendingHead = undefined;
+		// 只卸载自己的观察器，双向 pipe 与隧道的异常清理仍须保留。
+		browser.off("data", onBrowserData);
+		upstreamSocket.off("data", onUpstreamData);
+		for (const socket of [browser, upstreamSocket]) {
+			socket.off("close", stop);
+			socket.off("error", stop);
 		}
 	};
-	browser.on("close", stop);
-	upstreamSocket.on("close", stop);
-	browser.on("error", stop);
-	upstreamSocket.on("error", stop);
-	// T121：浏览器→上游方向只做被动观察（不消费、不改写，与 pipe 共存）。
-	// 握手完成前浏览器不会发 WS 帧，但门还是按 handshaked 守一道，与上游侧对称。
-	browser.on("data", (chunk: Buffer) => {
+
+	function abortKeepalive(): void {
+		stats.aborted += 1;
+		stop();
+	}
+
+	function haltUpstream(): void {
+		stats.upstreamHalted = true;
+		browser.off("data", onBrowserData);
+	}
+
+	function onBrowserData(chunk: Buffer): void {
 		if (!handshaked) return;
 		upTracker.push(chunk);
-	});
+		if (upTracker.invalid) haltUpstream();
+	}
 
-	upstreamSocket.on("data", (chunk: Buffer) => {
-		if (handshaked) {
-			tracker.push(chunk);
-			stats.upstreamFrames = tracker.frames;
-			if (tracker.invalid) stats.aborted += 1;
-			return;
-		}
-		pendingHead = pendingHead === null ? Buffer.from(chunk) : Buffer.concat([pendingHead, chunk]);
-		if (pendingHead.length > MAX_WS_HANDSHAKE_HEAD_BYTES) {
-			stats.aborted += 1;
-			stop(); // 不像 WS 握手：永久纯管道
-			return;
-		}
-		const headEnd = findHttpHeadEnd(pendingHead);
-		if (headEnd < 0) return;
-		const headText = pendingHead.subarray(0, headEnd).toString("latin1");
-		const rest = pendingHead.subarray(headEnd + 4);
-		pendingHead = null;
-		// 非 101（如上游回了 4xx、或根本不是 WebSocket）：绝不注入控制帧
-		if (!/^HTTP\/1\.1 101/i.test(headText)) {
-			stats.aborted += 1;
-			stop();
-			return;
-		}
-		handshaked = true;
-		if (rest.length > 0) tracker.push(rest);
-		stats.upstreamFrames = tracker.frames;
-		timer = setInterval(() => {
-			if (browser.destroyed || upstreamSocket.destroyed) {
-				stop();
+	function onUpstreamData(chunk: Buffer): void {
+		if (!handshaked) {
+			// 16 KiB 限制只约束 HTTP 头（含结束符）。首帧可与 101 合包，甚至比上限大。
+			// 常见的完整头直接在 chunk 上查找；只有分片才分配暂存区，每次回看至多 3 字节。
+			const part = chunk.subarray(0, MAX_WS_HANDSHAKE_HEAD_BYTES - headBytes);
+			if (pendingHead !== undefined) part.copy(pendingHead, headBytes);
+			const prefix = pendingHead?.subarray(0, headBytes + part.length) ?? part;
+			const start = Math.max(0, headBytes - 3);
+			const marker = findHttpHeadEnd(prefix.subarray(start));
+			if (marker < 0) {
+				if (prefix.length === MAX_WS_HANDSHAKE_HEAD_BYTES) return abortKeepalive();
+				if (pendingHead === undefined) {
+					pendingHead = Buffer.allocUnsafe(MAX_WS_HANDSHAKE_HEAD_BYTES);
+					part.copy(pendingHead);
+				}
+				headBytes = prefix.length;
 				return;
 			}
-			// —— 浏览器方向（T31-2 原样）——
-			// 上游正处在一帧中间 → 放弃这一拍，下一拍再试（mux 帧都是小 JSON，实践中几乎不会命中）
-			if (!tracker.atBoundary) {
-				stats.skipped += 1;
-			} else {
-				try {
-					browser.write(encodePingFrame());
-					stats.sent += 1;
-				} catch {
-					stats.aborted += 1;
-					stop();
-					return;
-				}
+			const headEnd = start + marker;
+			if (!/^HTTP\/1\.1 101(?:[ \t\r]|$)/i.test(prefix.toString("latin1", 0, headEnd))) {
+				return abortKeepalive();
 			}
-			// —— 上游方向（T121 新增）——
-			// 网关自己是"客户端"：帧必须掩码（encodeClientFrame），载荷同样为空。
-			// 门控看的是**浏览器→上游**这条（别把 PING 插进浏览器正在发的帧中间）；
-			// 上游→浏览器方向的字节与这次写入不在同一个 socket 上，无需互锁。
-			// 上游方向一旦判非法就永久停发上行（浏览器方向不受影响，各停各的）。
-			if (!stats.upstreamHalted) {
-				if (upTracker.invalid) {
-					stats.upstreamHalted = true;
-				} else if (!upTracker.atBoundary) {
-					stats.skippedUpstream += 1;
-				} else {
-					try {
-						upstreamSocket.write(encodeClientFrame(OPCODE_PING, Buffer.alloc(0)));
-						stats.sentUpstream += 1;
-					} catch {
-						stats.upstreamHalted = true;
-					}
-				}
+			chunk = chunk.subarray(headEnd + 4 - headBytes);
+			pendingHead = undefined;
+			handshaked = true;
+			timer = setInterval(ping, intervalMs);
+			timer.unref();
+		}
+		tracker.push(chunk);
+		stats.upstreamFrames = tracker.frames;
+		if (tracker.invalid) abortKeepalive();
+	}
+
+	function ping(): void {
+		if (browser.destroyed || upstreamSocket.destroyed) return stop();
+		// 两个方向各自只在完整帧之间插入控制帧，写端积压时跳过本拍。
+		if (!tracker.atBoundary || browser.writableNeedDrain) {
+			stats.skipped += 1;
+		} else {
+			try {
+				browser.write(encodePingFrame());
+				stats.sent += 1;
+			} catch {
+				return abortKeepalive();
 			}
-		}, intervalMs);
-		// socket 本身就持有事件循环；定时器不需要额外挂着进程
-		timer.unref?.();
-	});
+		}
+		if (stats.upstreamHalted) return;
+		if (!upTracker.atBoundary || upstreamSocket.writableNeedDrain) {
+			stats.skippedUpstream += 1;
+		} else {
+			try {
+				upstreamSocket.write(encodeClientFrame(OPCODE_PING, Buffer.alloc(0)));
+				stats.sentUpstream += 1;
+			} catch {
+				haltUpstream();
+			}
+		}
+	}
+
+	for (const socket of [browser, upstreamSocket]) {
+		socket.on("close", stop);
+		socket.on("error", stop);
+	}
+	browser.on("data", onBrowserData);
+	upstreamSocket.on("data", onUpstreamData);
 }
 
 /** 请求是否真的是 WebSocket 升级（非 WS 的 upgrade 一律不碰）。 */

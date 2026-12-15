@@ -1,0 +1,19 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-host-authentication-token": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-remote-connection": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-host-frontend-static": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-api-gateway": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-typert-registry": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-api-remote-access": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-web-frontend": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-device-hub": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-scope": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-launch-environment": "0.3.0-rc.2"
+  }
+}

@@ -13,6 +13,8 @@ on:
       # 渲染（build.ps1），SW 策略变更同样必须触发 Android 构建。
       - "packages/gateway/src/pwa.ts"
       - "android/sync-sw-asset.mjs"
+      - "scripts/version.mjs"
+      - "package.json"
       - ".github/workflows/android.yml"
   workflow_dispatch:
 
@@ -21,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: JDK 17（build.ps1 走 JAVA_HOME）
         uses: actions/setup-java@v4
@@ -48,6 +52,9 @@ jobs:
         run: |
           sdkmanager --install "platforms;android-36" "build-tools;35.0.0" >/dev/null
           yes | sdkmanager --licenses >/dev/null || true
+
+      - name: 验证静态缓存、登录页识别与切换服务器
+        run: pwsh -NoProfile -File android/test-cache-session.ps1
 
       - name: 构建签名 APK（自动下载 frpc android_arm64 打包）
         working-directory: android

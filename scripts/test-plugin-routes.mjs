@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createRouteHandlers, readTunnelSnapshot, resolveRemoteHome } from "../packages/plugin/lib/index.js";
+import plugin, { createRouteHandlers, readTunnelSnapshot, resolveRemoteHome } from "../packages/plugin/lib/index.js";
 import { validateConfigPatch, mergeConfigFile, DISPLAY_DEFAULTS } from "../packages/plugin/lib/config-schema.js";
 // PLG-03：假 req/res 与临时目录收敛到 scripts/test-harness.mjs。
 import { fakeHttpRequest, fakeHttpResponse, makeTempHome } from "./test-harness.mjs";
@@ -122,6 +122,62 @@ test("mergeConfigFile：顶层浅覆盖 + frp 深合并", () => {
 	assert.equal(next.frp.enabled, true);
 	assert.equal(next.frp.serverAddr, "v.example");
 	assert.equal(next.frp.serverPort, 7000, "frp 未提交的键保持不变");
+});
+
+test("配置或密钥读取出错时不写盘、不重启，错误响应不携带密钥片段", async (t) => {
+	const home = await makeTempHome("dshr-unreadable-");
+	const previous = process.env.DSH_REMOTE_HOME;
+	process.env.DSH_REMOTE_HOME = home;
+	const disposers = [];
+	t.after(() => {
+		for (const dispose of disposers) dispose?.();
+		if (previous === undefined) delete process.env.DSH_REMOTE_HOME;
+		else process.env.DSH_REMOTE_HOME = previous;
+	});
+	const routes = new Map();
+	const server = { register(route) { routes.set(route.path, route.handler); } };
+	const config = join(home, "config.json");
+	const secrets = join(home, "state", "secrets.json");
+	const goodConfig = '{"autoStart":false,"listenPort":0}';
+	const malformed = '{"private":"must-not-leak",';
+	await mkdir(join(home, "state"), { recursive: true });
+	await writeFile(config, malformed);
+	plugin.apply({
+		get: (name) => name === "webServer" ? server : undefined,
+		effect(setup) { disposers.push(setup()); },
+	});
+	for (const [configText, secretsText, field] of [
+		[malformed, "{}", "config.json"], ['{"frp":[]}', "{}", "config.json"],
+		[goodConfig, malformed, "secrets.json"], [goodConfig, "null", "secrets.json"],
+	]) {
+		await writeFile(config, configText);
+		await writeFile(secrets, secretsText);
+		for (const [path, method] of [["config", "GET"], ["config", "POST"], ["restart", "POST"]]) {
+			const req = fakeHttpRequest('{"upstreamPort":12345}', { method });
+			const response = await new Promise((resolve) => {
+				const res = fakeHttpResponse();
+				routes.get(`/dsh-remote/${path}`)(req, { writeHead: res.writeHead, end(body) { res.end(body); resolve(res); } });
+			});
+			assert.equal(response.status, 500);
+			assert.ok(JSON.parse(response.body).error.includes(field));
+			assert.ok(!response.body.includes("must-not-leak"));
+		}
+		assert.equal(await readFile(config, "utf8"), configText);
+		assert.equal(await readFile(secrets, "utf8"), secretsText);
+	}
+});
+
+test("无法读取密钥时保存路径不写任一文件，不触发重启", async () => {
+	const effects = [];
+	const handlers = createRouteHandlers({
+		readConfig: () => ({}),
+		readSecrets() { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); },
+		writeConfig: () => effects.push("config"),
+		writeSecrets: () => effects.push("secrets"),
+		restartGateway: () => effects.push("restart"),
+	});
+	await assert.rejects(handlers.handleConfigPost(fakeReq('{"upstreamPort":12345}'), fakeRes()), /EACCES/);
+	assert.deepEqual(effects, []);
 });
 
 test("handleConfigPost：合法补丁 → 写盘 + 重启联动", async () => {

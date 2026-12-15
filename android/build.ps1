@@ -93,6 +93,17 @@ Set-StrictMode -Version Latest
 $isWin = ($env:OS -like "*NT*")
 $exe = if ($isWin) { ".exe" } else { "" }
 
+# 在探测 SDK 和生成资源之前，复用 bump / release 的版本校验。
+$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if (-not $nodeCmd) { throw "版本校验与渲染 SW 单一源需要 node>=24；未在 PATH 找到 node" }
+$VersionScript = Join-Path (Split-Path $PSScriptRoot -Parent) "scripts/version.mjs"
+$VersionJson = & $nodeCmd.Source $VersionScript check
+if ($LASTEXITCODE -ne 0) { throw "APK 版本校验失败" }
+$VersionInfo = $VersionJson | ConvertFrom-Json
+$AppVersion = [string]$VersionInfo.version
+$VersionCode = [int]$VersionInfo.versionCode
+Write-Host "== 版本：$AppVersion (versionCode $VersionCode) =="
+
 # ---- 工具链定位 ----
 $Sdk = $env:ANDROID_SDK_ROOT
 if (-not $Sdk) {
@@ -117,17 +128,15 @@ foreach ($tool in @((Join-Path $Bt "aapt2$exe"), (Join-Path $Bt "zipalign$exe"),
 }
 
 $AppDir = Join-Path $PSScriptRoot "app"
-$OutDir = Join-Path $PSScriptRoot "build"
-$DistDir = Join-Path $PSScriptRoot "dist"
-Remove-Item -Recurse -Force $OutDir -ErrorAction SilentlyContinue
+# 每次编译使用独立目录，避免清理已有构建、并行编译或上次失败的现场。
+$OutDir = Join-Path $PSScriptRoot ("build/run-" + [guid]::NewGuid().ToString("N"))
+$DistDir = if ($env:DSHR_ANDROID_DIST_DIR) {
+	[System.IO.Path]::GetFullPath($env:DSHR_ANDROID_DIST_DIR)
+} else { Join-Path $PSScriptRoot "dist" }
 New-Item -ItemType Directory -Force "$OutDir/classes", "$OutDir/gen", "$OutDir/dex", "$DistDir" | Out-Null
 
-# ---- 版本号（单一来源：仓库根 package.json；规则见 docs/versioning.md）----
-# 版本号 = <deepseek-harness 基线版本>.<发版号>，如 0.1.1-rc.2.6
 $PkgJson = Join-Path (Split-Path $PSScriptRoot -Parent) "package.json"
 $Pkg = Get-Content -Raw -LiteralPath $PkgJson | ConvertFrom-Json
-$AppVersion = $Pkg.version
-if (-not $AppVersion) { throw "无法从 $PkgJson 读取 version" }
 
 # ---- frp 版本（单一来源：根 package.json 的 config.frpVersion，OPS-05）----
 # 读取失败（字段尚未添加等）回落硬编码版本并告警，不阻断构建。
@@ -137,12 +146,6 @@ if (-not $FrpVersion) {
 	$FrpVersion = "0.61.1"
 	Write-Host "警告：未从根 package.json 读到 config.frpVersion，回落硬编码版本 $FrpVersion"
 }
-# versionCode：把版本号的数字段逐个按百进制折叠成整数（0.1.1-rc.2.6 -> 1010206）。
-# 每段占两位十进制且各数字段 <100，因此任意一段递增 ⇒ 整体递增，满足 Android 升级安装要求。
-$VersionCode = 0
-foreach ($seg in [regex]::Matches($AppVersion, "\d+")) { $VersionCode = $VersionCode * 100 + [int]$seg.Value }
-if ($VersionCode -ge 2100000000) { throw "versionCode 溢出 int32：$VersionCode（版本号数字段过多或过大）" }
-Write-Host "== 版本：$AppVersion (versionCode $VersionCode) =="
 
 # WEB-02：移动适配脚本单一源 = packages/gateway/assets/mobile-web.js（edge 网关注入
 # 与安卓壳注入共用同一份代码，平台差异运行时探测）。这里字节级同步到 res/raw/mobile.js，
@@ -162,8 +165,6 @@ Write-Host "== 已同步 mobile.js 单一源（$((Get-Item $MobileSrc).Length) �
 $SwSyncScript = Join-Path $PSScriptRoot "sync-sw-asset.mjs"
 $SwDst = Join-Path $AppDir "src/main/res/raw/dsh_sw.js"
 if (-not (Test-Path $SwSyncScript)) { throw "SW 单一源渲染脚本缺失：$SwSyncScript" }
-$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
-if (-not $nodeCmd) { throw "渲染 SW 单一源需要 node>=24（直接 import .ts）；未在 PATH 找到 node" }
 & $nodeCmd.Source $SwSyncScript $SwDst
 if ($LASTEXITCODE -ne 0) { throw "渲染 SW 单一源失败" }
 if (-not (Test-Path $SwDst)) { throw "SW 资源未生成：$SwDst" }
@@ -243,7 +244,7 @@ $FrpcSo = Join-Path $PSScriptRoot "jniLibs/arm64-v8a/libfrpc.so"
 if (-not (Test-Path $FrpcSo)) {
 	Write-Host "本地没有 libfrpc.so，自动下载 frp v$FrpVersion android_arm64 …"
 	New-Item -ItemType Directory -Force (Split-Path $FrpcSo -Parent) | Out-Null
-	$Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("dshr-frp-" + [guid]::NewGuid().ToString("N"))
+	$Tmp = Join-Path $OutDir "frp-download"
 	New-Item -ItemType Directory -Force $Tmp | Out-Null
 	$tgz = Join-Path $Tmp "frp.tgz"
 	$downloaded = $false
@@ -257,9 +258,9 @@ if (-not (Test-Path $FrpcSo)) {
 		} catch { Write-Host "下载失败：$u —— $($_.Exception.Message)" }
 	}
 	if (-not $downloaded) { throw "frpc android_arm64 下载失败；请手动下载并放到 $FrpcSo" }
-	tar -xzf $tgz -C $Tmp
-	Copy-Item (Join-Path $Tmp "frp_${FrpVersion}_android_arm64/frpc") $FrpcSo -Force
-	Remove-Item -Recurse -Force $Tmp
+	tar -xzf $tgz -C $Tmp "frp_${FrpVersion}_android_arm64/frpc"
+	if ($LASTEXITCODE -ne 0) { throw "解包 frpc android_arm64 失败" }
+	Copy-Item -LiteralPath (Join-Path $Tmp "frp_${FrpVersion}_android_arm64/frpc") -Destination $FrpcSo
 	Write-Host "已就位：$FrpcSo ($([math]::Round((Get-Item $FrpcSo).Length / 1MB, 1)) MB)"
 }
 # APK 内固定布局 lib/<abi>/lib*.so

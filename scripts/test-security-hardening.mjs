@@ -151,6 +151,38 @@ test("TOML 字符串转义引号和反斜杠", () => {
 	assert.match(withTls, /transport\.tls\.serverName = "frps\.example"/);
 });
 
+test("损坏设备表时配对和吊销均保留原文件，修复后能继续操作", async () => {
+	const store = await Store.open(await makeTempHome("dshr-damaged-devices-"));
+	const first = await store.addDevice("原设备");
+	const path = store.path("state", "devices.json");
+	const original = await readFile(path, "utf8");
+	for (const broken of ["", "{", "null", "{}", '{"devices":{}}', '{"devices":[null]}', '{"devices":[{"id":"dev-old"}]}']) {
+		await writeFile(path, broken);
+		await assert.rejects(store.addDevice("新设备"), /devices\.json/);
+		await assert.rejects(store.revokeDevice(first.device.id), /devices\.json/);
+		assert.equal(await readFile(path, "utf8"), broken);
+	}
+	await writeFile(path, original);
+	await store.addDevice("新设备");
+	assert.equal((await store.listDevices()).length, 2);
+	assert.equal((await store.deviceByToken(first.token))?.name, "原设备");
+});
+
+test("端口回写重新核对磁盘配置，拒绝坏文件且保留其间新增的字段", async () => {
+	const store = await Store.open(await makeTempHome("dshr-damaged-config-"));
+	await store.loadConfig();
+	const path = store.path("config.json");
+	for (const bad of ["{", "[]", "null", '{"frp":1}']) {
+		await writeFile(path, bad);
+		await assert.rejects(store.patchDiskConfig({ upstreamPort: 20000 }), /config\.json/);
+		await assert.rejects(store.loadConfig(), /config\.json/);
+		assert.equal(await readFile(path, "utf8"), bad);
+	}
+	await writeFile(path, '{"autoStart":false}');
+	await store.patchDiskConfig({ upstreamPort: 20000 });
+	assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { autoStart: false, upstreamPort: 20000 });
+});
+
 test("损坏的 secrets.json 不重新生成密钥", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "dshr-secrets-"));
 	const store = await Store.open(dir);

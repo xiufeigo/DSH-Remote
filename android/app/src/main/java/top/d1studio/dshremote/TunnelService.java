@@ -54,6 +54,7 @@ public class TunnelService extends Service {
 	/** 按已保存的配置组重写 frpc：同一台 frps 上的访客进同一个进程。 */
 	public static final String ACTION_SYNC = "top.d1studio.dshremote.action.SYNC_FLEET";
 	public static final String EXTRA_FLEET_SCOPE = "dshr_fleet_scope";
+	static final String EXTRA_STAGING_PROFILE = "dshr_staging_profile";
 	public static final String SCOPE_FULL = "full";
 	public static final String SCOPE_ACTIVE = "active";
 	/** 新增：会话页挂载/离开时只切前台状态，不碰隧道进程（T138）。 */
@@ -127,6 +128,8 @@ public class TunnelService extends Service {
 	/** 同一台 frps 一个进程。key 是地址、端口和登录密钥。 */
 	private final Map<String, FrpcManager> fleet = new LinkedHashMap<>();
 	private volatile int fleetGeneration;
+	/** 待切换的访客仅在本进程存活，重启只恢复已提交的配置。 */
+	private volatile String stagingProfileId;
 
 	public static boolean isRunning() {
 		return instance != null;
@@ -255,6 +258,7 @@ public class TunnelService extends Service {
 		} else {
 			scope = SCOPE_SAME_FRPS;
 		}
+		stagingProfileId = intent == null ? null : intent.getStringExtra(EXTRA_STAGING_PROFILE);
 		syncFleet(canonicalScope(scope, prefs));
 		return START_STICKY;
 	}
@@ -396,15 +400,9 @@ public class TunnelService extends Service {
 		return null;
 	}
 
-	private static List<VisitorFleet.Group> groupsFor(List<ProfileStore.Profile> profiles, String activeId, String scope) {
-		if (SCOPE_ACTIVE.equals(scope)) {
-			if (activeId == null || activeId.length() == 0) return new ArrayList<>();
-			return VisitorFleet.build(profiles, activeId, TunnelPath.stickyRelay());
-		}
-		if (SCOPE_SAME_FRPS.equals(scope)) {
-			return VisitorFleet.buildSameFrps(profiles, activeId, TunnelPath.stickyRelay());
-		}
-		return VisitorFleet.build(profiles, "", TunnelPath.stickyRelay());
+	private List<VisitorFleet.Group> groupsFor(List<ProfileStore.Profile> profiles, String activeId, String scope) {
+		return VisitorFleet.forSession(profiles, activeId, stagingProfileId, SCOPE_SAME_FRPS.equals(scope),
+			TunnelPath.stickyRelay());
 	}
 
 	private void stopFleetLocked() {

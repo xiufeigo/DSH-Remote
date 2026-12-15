@@ -1,0 +1,5 @@
+# 只向构建器发送网关所需文件，排除本机数据卷、.env、私钥及依赖目录。
+**
+!packages/gateway/package.json
+!packages/gateway/src/**
+!packages/gateway/assets/**

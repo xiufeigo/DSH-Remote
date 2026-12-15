@@ -13,7 +13,7 @@
  *
  * 因此手机经本网关反代时，上游看到的请求必须携带一枚"为上游 authority 铸造"
  * 的会话 cookie。本模块负责：接收插件宿主半边下发（in-process 经
- * `connection.authenticatedUrl()` 取得）的启动令牌，向上游完成一次令牌交换，
+ * `webserver/entry-url` 或旧版 `connection.authenticatedUrl()` 取得）的启动令牌，向上游完成一次令牌交换，
  * 缓存 cookie 并在 authority 变化 / 401 时重铸。
  *
  * 安全边界：令牌与 cookie 只在本机内存中流转；交换请求只发往回环上游；
@@ -174,7 +174,8 @@ export class UpstreamSession {
 			return Promise.resolve(this.cookies.get(authority));
 		}
 		const attempt = this.mintOnce(authority, upstream).finally(() => {
-			this.minting.delete(authority);
+			// 旧交换可能晚于新令牌下的交换启动，不能移除新请求正在等的 Promise。
+			if (this.minting.get(authority) === attempt) this.minting.delete(authority);
 		});
 		this.minting.set(authority, attempt);
 		this.lastMintAt = this.now();

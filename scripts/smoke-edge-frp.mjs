@@ -9,23 +9,22 @@
  */
 
 import assert from "node:assert/strict";
-import { access, constants, copyFile, mkdir, writeFile, rm } from "node:fs/promises";
+import { access, constants, mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 // PLG-03：公共夹具收敛到 scripts/test-harness.mjs。
 import { startFakeUpstream, requestTls, waitFor, makeTempHome, deviceCookieHeader } from "./test-harness.mjs";
 
-const VENDOR_SRC = join(process.env.USERPROFILE ?? process.env.HOME ?? "", ".dsh-remote", "vendor", "frp");
+const VENDOR_SRC = process.env.DSHR_FRP_BIN_DIR || join(process.env.USERPROFILE ?? process.env.HOME ?? "", ".dsh-remote", "vendor", "frp");
 
 async function haveBinaries() {
-	for (const name of ["frpc.exe", "frps.exe", "frpc", "frps"]) {
-		try {
-			await access(join(VENDOR_SRC, name), constants.X_OK);
-			return true;
-		} catch {
-			// 继续找
+	try {
+		for (const name of ["frpc", "frps"]) {
+			await access(join(VENDOR_SRC, process.platform === "win32" ? `${name}.exe` : name), constants.X_OK);
 		}
+		return true;
+	} catch {
+		return false;
 	}
-	return false;
 }
 
 if (!(await haveBinaries())) {
@@ -74,17 +73,6 @@ fixture.pcHome = await makeTempHome("dshr-chain-pc-");
 await writeSecrets(fixture.edgeHome);
 await writeSecrets(fixture.pcHome);
 
-// 复制二进制到 edge home 的约定位置
-await mkdir(join(fixture.edgeHome, "vendor", "frp"), { recursive: true });
-for (const name of ["frpc.exe", "frps.exe", "frpc", "frps"]) {
-	try {
-		await access(join(VENDOR_SRC, name), constants.X_OK);
-		await copyFile(join(VENDOR_SRC, name), join(fixture.edgeHome, "vendor", "frp", name));
-	} catch {
-		// 该名字不存在则跳过
-	}
-}
-
 // 假上游 DSH Web GUI（模拟 PC 上跑着的 DSH）
 {
 	const upstream = await startFakeUpstream({
@@ -121,7 +109,7 @@ fixture.gateway = new GatewayServer({
 			authToken: AUTH_TOKEN,
 		},
 	},
-	env: { DSHR_ACCESS_TOKEN: AUTH_TOKEN },
+	env: { DSHR_ACCESS_TOKEN: AUTH_TOKEN, DSHR_FRP_BIN_DIR: VENDOR_SRC },
 	log: (line) => console.log(`[edge] ${line}`),
 });
 await fixture.gateway.start();

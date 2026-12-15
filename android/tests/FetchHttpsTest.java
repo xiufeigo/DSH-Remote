@@ -34,6 +34,18 @@ public final class FetchHttpsTest {
 		java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
 		server.createContext("/__dsh_remote__/health", exchange -> {
 			try {
+				if ("cache".equals(exchange.getRequestURI().getQuery())) {
+					if (!"no-cache".equals(exchange.getRequestHeaders().getFirst("Cache-Control"))) {
+						exchange.sendResponseHeaders(400, -1);
+						return;
+					}
+					exchange.getResponseHeaders().add("Cache-Control", "no-store");
+					exchange.getResponseHeaders().add("Cache-Control", "public, max-age=600");
+					exchange.getResponseHeaders().add("Age", "60");
+					exchange.sendResponseHeaders(200, 1);
+					exchange.getResponseBody().write('v');
+					return;
+				}
 				exchange.sendResponseHeaders(200, 0);
 				exchange.getResponseBody().write('x'); exchange.getResponseBody().flush();
 				if (requests.incrementAndGet() >= 2) firstByte.countDown();
@@ -46,6 +58,12 @@ public final class FetchHttpsTest {
 		String url = "https://127.0.0.1:" + port + "/__dsh_remote__/health";
 		CertPin.Store pins = key -> fingerprint.toString();
 		try {
+			PinnedFetch.Result fresh = PinnedFetch.get(url + "?cache", "127.0.0.1", port, "fixture", pins, "test");
+			if (fresh == null || !fresh.cacheControl.contains("no-store") || !fresh.cacheControl.contains("max-age=600")
+					|| fresh.responseTime > System.currentTimeMillis() - 60000) {
+				throw new AssertionError("HTTPS cache directives or Age were lost");
+			}
+			System.out.println("ok real HTTPS forces validation and preserves duplicate cache headers and Age");
 			PinnedFetch.Result probe = PinnedFetch.probe(url, "127.0.0.1", port, "fixture", pins, new FetchRequest(5000));
 			if (probe == null || probe.status != 200 || probe.body.length != 0) throw new AssertionError("HTTPS 响应头探针失败");
 			System.out.println("ok real HTTPS probe returns without reading blocked body");

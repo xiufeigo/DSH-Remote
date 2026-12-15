@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 官方桌面端兼容回归（0.1.5 现役 + 0.2.x 前向）：
+ * 官方桌面端兼容回归（0.1.x–0.3.x）：
  *
  *   DESK-01  上游端口精确交接（端到端）：假 ctx 提供 webServer.port → 插件经
  *            DSHR_UPSTREAM_PORT 交给真网关子进程 → admin/status 回显该端口，
@@ -10,6 +10,7 @@
  *   DESK-02  settings 双路径：0.1.x register(ns, schema, {applies:'live'})；
  *            0.2.x（register 被移除）降级 configure({auto:true})；两者皆无不炸。
  *   DESK-03  upstreamPortHintFrom 纯函数钉桩（合法透传 / 非法回落 undefined）。
+ *   DESK-04  0.3 Token Provider 延迟注册，已配对设备首次 HTTP 和 WS 共用一次交换。
  */
 
 import assert from "node:assert/strict";
@@ -18,7 +19,7 @@ import { join } from "node:path";
 import net from "node:net";
 import http from "node:http";
 
-import { requestTls, makeTempHome, waitForPort } from "./test-harness.mjs";
+import { deviceCookieHeader, requestTls, makeTempHome, waitForPort, wsConnect } from "./test-harness.mjs";
 
 const logs = [];
 const originalLog = console.log;
@@ -56,8 +57,12 @@ function makeCtx(settingsService, extra = {}) {
 			return dispose;
 		},
 		on() {},
-		inject() {},
+		inject(names, run) {
+			if (extra.connection && names.includes("connection")) run(this);
+		},
+		emit: extra.emit,
 		get(name) {
+			if (name === "connection") return extra.connection;
 			if (name === "settings") return settingsService;
 			if (name === "webServer") return extra.webServer;
 			return undefined;
@@ -99,9 +104,33 @@ try {
 }
 
 // ---------- DESK-01：上游端口精确交接（真网关端到端） ----------
+const token = "fixture-030-ephemeral";
+const sessionCookie = "dsh-auth-desktop=fixture-signed-cookie";
+let exchanges = 0;
+let providerReady = false;
 const upstream = http.createServer((req, res) => {
+	const url = new URL(req.url, "http://127.0.0.1");
+	if (url.searchParams.get("token") === token) {
+		exchanges++;
+		setTimeout(() => res.writeHead(303, { location: "./", "set-cookie": `${sessionCookie}; HttpOnly; Path=/` }).end(), 80);
+		return;
+	}
+	if (req.headers.cookie !== sessionCookie) {
+		if (!providerReady) {
+			// 0.3 Remote 还未注册时，受保护的静态入口只返回普通 401。
+			res.writeHead(401).end("Unauthorized");
+			return;
+		}
+		res.writeHead(401, { "content-type": "text/html" });
+		res.end('<section id="auth-card"><dsh-device-pairing></dsh-device-pairing></section>');
+		return;
+	}
 	res.writeHead(200, { "content-type": "text/html" });
 	res.end("<!doctype html><html><body>__dsh_boot__ upstream-port-hint-ok</body></html>");
+});
+upstream.on("upgrade", (req, socket) => {
+	const status = req.headers.cookie === sessionCookie ? "101 Switching Protocols" : "401 Unauthorized";
+	socket.end(`HTTP/1.1 ${status}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`);
 });
 await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const upstreamPort = upstream.address().port;
@@ -116,14 +145,22 @@ const listenPort = await new Promise((resolve) => {
 });
 await writeFile(
 	join(home, "config.json"),
-	JSON.stringify({ autoStart: true, listenPort, upstreamPort: 1 }),
+	JSON.stringify({ autoStart: true, listenHost: "127.0.0.1", listenPort, upstreamPort: 1 }),
 	"utf8",
 );
 
 const disposers = [];
 try {
 	process.env.DSH_REMOTE_HOME = home;
-	plugin.apply(makeCtx({}, { webServer: { port: upstreamPort, register() {} }, disposers }));
+	const webServer = { port: upstreamPort, register() {} };
+	plugin.apply(makeCtx({}, {
+		webServer, disposers, connection: {},
+		emit(source, name, base, entries) {
+			if (source === webServer && name === "webserver/entry-url" && providerReady) {
+				entries.push({ label: "dsh web", url: `${base}?token=${token}`, open: true });
+			}
+		},
+	}));
 
 	const up = await waitForPort(listenPort, 20000);
 	check("DESK-01  网关子进程已监听", up, `port=${String(listenPort)}`);
@@ -146,6 +183,30 @@ try {
 			!logs.some((line) => line.includes("上游端口漂移")));
 		check("DESK-01  插件日志含『上游端口精确交接』",
 			logs.some((line) => line.includes("上游端口精确交接") && line.includes(String(upstreamPort))));
+
+		const base = `https://127.0.0.1:${listenPort}`;
+		const anonymous = await requestTls(base + "/", { headers: { accept: "text/html" } });
+		check("DESK-04  未配对设备仍须配对", anonymous.status === 302 && anonymous.headers.location.startsWith("/__dsh_remote__/pair"));
+		await store.putPendingCode("DESK-TEST", 10);
+		const pair = await requestTls(base + "/__dsh_remote__/pair", {
+			method: "POST", headers: { "content-type": "application/json" },
+			body: JSON.stringify({ code: "desk-test", name: "desktop fixture" }),
+		});
+		assert.equal(pair.status, 200);
+		const headers = { cookie: deviceCookieHeader(pair.setCookie) };
+		// 直到设备已经配对才允许插件取得令牌，不等待 admin/status 变为 ready。
+		providerReady = true;
+		const [page, handshake] = await Promise.all([
+			requestTls(base + "/", { headers, timeoutMs: 6000 }),
+			wsConnect(base + "/api/remote.mux", { headers }),
+		]);
+		handshake.socket.on("error", () => {});
+		const upgrade = await handshake.headersText;
+		handshake.close();
+		check("DESK-04  0.3 首屏直接进入已认证页面", page.status === 200 && page.body.includes("upstream-port-hint-ok"));
+		check("DESK-04  首次 WS 握手成功，HTTP 和 WS 只交换一次", upgrade.startsWith("HTTP/1.1 101") && exchanges === 1);
+		check("DESK-04  手机响应与日志均无宿主凭据", !page.setCookie
+			&& [page.body, ...logs].every((text) => !text.includes(token) && !text.includes(sessionCookie)));
 
 		for (const dispose of disposers) {
 			try {

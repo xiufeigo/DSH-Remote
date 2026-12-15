@@ -2,18 +2,23 @@ package top.d1studio.dshremote;
 
 import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
+import java.net.URI;
+import java.net.URLDecoder;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -29,7 +34,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>自签证书 ⇒ 不进 HTTP 磁盘缓存（T62 实测 {@code Cache_Data} 仅 32 KB）。</li>
  * </ul>
  * ⇒ 每次全新安装/升级，用户要<b>付两遍</b>这 ~6 MB（第一次纯浪费，第二次才灌进 SW 缓存）。
- * 本类给首屏这条路一个落盘处，让「第二次进入」不再全量重下。
+ * 仅 URL 含可靠指纹且响应允许复用时才落盘。稳定 URL 和要求重验的资源每次都走可信网络。
  *
  * <h3>键：完整 URL（含 {@code rev}）</h3>
  * 键 = {@code SHA-256(完整 URL 字符串)}，<b>含 query</b>。这一点不可省：
@@ -39,7 +44,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code /plugins/} 请求的答案，喂给只想要 40 KB 的 {@code __ModuleLoader__.load()}
  * ⇒ <b>白屏</b>（T44 已证、T49 有负控制复现；pwa.ts 注释也把这条列为「必须同批改」的另一半）。
  * <p>键含 {@code rev} 同时让「DSH 升级 ⇒ 资源内容变 ⇒ URL 变 ⇒ 必然取到新资源」天然成立，
- * 不需要额外的失效逻辑，也就不存在「网关换了内容却不换 rev」之外的陈旧窗口。
+ * 读取时还要验证缓存格式、响应头和时效。
  *
  * <h3>落盘的是<b>解压后</b>的字节</h3>
  * 取数走 {@link PinnedFetch}，它已经自行解掉 gzip/deflate
@@ -54,11 +59,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * 所以这里的上限是<b>逐字节真的在执行</b>的：
  * <ul>
  *   <li>{@link #MAX_TOTAL_BYTES}：每次写入后统计全目录 {@code .bin} 真实长度之和，
- *       超了就按 {@code lastModified} 升序（最久未命中）删到线内；</li>
+ *       超了就按 {@code lastModified} 升序（最早写入）删到线内；</li>
  *   <li>{@link #MAX_ENTRIES}：条目数上限，同样真删。</li>
  * </ul>
- * 命中时 {@code setLastModified} 刷新 ⇒ 这就是 LRU（不是「插入序」，见
- * {@link #touch} 的注释：Android 6.0+ 才允许写 mtime，而本 App minSdk 24）。
+ * 使用文件写入时间近似淘汰顺序，读命中不改动文件。
  * 每次淘汰都打一行 {@code dshr-perf}，把<b>删前/删后/删了几条/各省多少字节</b>全部记下来，
  * 这样「上限生效」是可从 logcat 直接验证的，不是注释承诺。
  *
@@ -135,131 +139,169 @@ final class StaticDiskCache {
 		 * 命中时若拿不到它，SW 的缓存判定就会变。
 		 */
 		final String cacheControl;
+		final long responseTime;
 
-		Hit(byte[] body, String contentType, String cacheControl) {
+		Hit(byte[] body, String contentType, String cacheControl, long responseTime) {
+			this.responseTime = responseTime;
 			this.body = body;
 			this.contentType = contentType;
 			this.cacheControl = cacheControl;
 		}
 	}
 
-	/**
-	 * 查盘。命中返回解压后字节，未命中/任何异常返回 null（调用方走网络再落盘）。
-	 *
-	 * <p>不抛异常、不吞：读盘失败就当没命中，最坏退回「本次下完再落盘」，
-	 * 与改动前完全同构——这正是 T49 在 PinnedFetch 上确立的降级原则
-	 * （返回 null ≠ 放行走一条必然失败的路，这里放行的是 WebView 自己的正常网络栈）。
-	 */
-	static Hit get(File dir, String url) {
+	// 复用条件比 MainActivity 的取数白名单更窄。指纹与 proxy.ts、pwa.ts 配套，
+	// /plugins/ 本身和带任意查询串的稳定文件都不能证明内容不变。
+	private static final String EXT = "\\.(?:js|mjs|css|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|svg|ico)$";
+	private static final Pattern STATIC_NAME = Pattern.compile(EXT, Pattern.CASE_INSENSITIVE);
+	private static final Pattern HASHED_NAME = Pattern.compile("/[^/]*[.-](?:[0-9a-f]{8,}|"
+		+ "(?=[0-9A-Za-z_-]{8,}\\.)(?:(?=[0-9A-Za-z_-]*[0-9])|"
+		+ "(?=[0-9A-Za-z_-]*[A-Z])(?=[0-9A-Za-z_-]*[a-z_]))[0-9A-Za-z_-]{8,})" + EXT);
+	private static final Pattern REV = Pattern.compile("rev=[0-9a-fA-F]{8,}");
+	private static final Pattern AGE = Pattern.compile("(?:max-age|s-maxage)\\s*=\\s*(?:\"([0-9]{1,12})\"|([0-9]{1,12}))");
+
+	private static boolean fingerprinted(String url) {
+		try {
+			URI uri = URI.create(url);
+			String path = uri.getRawPath();
+			if (!"https".equalsIgnoreCase(uri.getScheme()) || path == null) return false;
+			if (path.startsWith("/assets/") && STATIC_NAME.matcher(path).find()) {
+				if (HASHED_NAME.matcher(path).find()) return true;
+			} else if (!"/plugins".equals(path) && !"/plugins/".equals(path)) return false;
+			String query = uri.getRawQuery();
+			if (query == null) return false;
+			boolean found = false;
+			for (String part : query.split("&")) {
+				int eq = part.indexOf('=');
+				String name = eq < 0 ? part : part.substring(0, eq);
+				if (!"rev".equals(URLDecoder.decode(name, "UTF-8"))) continue;
+				if (found || !REV.matcher(part).matches()) return false;
+				found = true;
+			}
+			return found;
+		} catch (IllegalArgumentException | java.io.UnsupportedEncodingException malformed) {
+			return false;
+		}
+	}
+
+	/** 返回可免重验的毫秒数。无法遵守的限制一律回源，即使还带 immutable。 */
+	private static long lifetime(String cacheControl) {
+		long millis = Long.MAX_VALUE;
+		if (cacheControl == null) return millis;
+		for (String field : cacheControl.toLowerCase(Locale.US).split(",")) {
+			String directive = field.trim();
+			String name = directive.split("=", 2)[0].trim();
+			switch (name) {
+				case "no-store":
+				case "no-cache":
+				case "private":
+				case "must-revalidate":
+				case "proxy-revalidate":
+					return 0;
+				case "max-age":
+				case "s-maxage":
+					Matcher match = AGE.matcher(directive);
+					if (!match.matches()) return 0;
+					millis = Math.min(millis, Long.parseLong(match.group(1) != null ? match.group(1) : match.group(2)) * 1000L);
+					break;
+			}
+		}
+		return millis;
+	}
+
+	static boolean bypass(Map<String, String> headers) {
+		if (headers == null) return false;
+		for (Map.Entry<String, String> header : headers.entrySet()) {
+			if (("Cache-Control".equalsIgnoreCase(header.getKey()) || "Pragma".equalsIgnoreCase(header.getKey()))
+					&& lifetime(header.getValue()) == 0) return true;
+		}
+		return false;
+	}
+
+	private static boolean reusable(String url, String type, String cc, long elapsed) {
+		if (elapsed < 0 || elapsed >= lifetime(cc) || !fingerprinted(url)) return false;
+		String mime = type == null ? "" : type.split(";", 2)[0].trim();
+		// 200 的登录页或错误页也不能代替脚本。
+		return !"text/html".equalsIgnoreCase(mime) && !"application/xhtml+xml".equalsIgnoreCase(mime);
+	}
+
+	// v1 是裸 .bin + 可缺失的 .meta，无法确认响应头和正文属于同一份响应。
+	// v2 把版本、写入时间、响应头和正文一起原子发布，访问旧键时顺带清理。
+	private static final int FORMAT = 0x44535202;
+
+	private static void discard(File dir, String key) {
+		File body = bodyFile(dir, key);
+		File meta = metaFile(dir, key);
+		if (body.exists() && !body.delete()) Log.w(TAG, "无法清理失效缓存 " + key);
+		if (meta.exists() && !meta.delete()) Log.w(TAG, "无法清理旧缓存头 " + key);
+	}
+
+	/** 先复核 URL、缓存指令和时效，禁存、过期、旧格式或不完整的缓存都按未命中处理。 */
+	static synchronized Hit get(File dir, String url) {
 		intercepted.incrementAndGet();
 		String key = keyOf(url);
 		if (key == null) return null;
 		File body = bodyFile(dir, key);
-		File meta = metaFile(dir, key);
 		if (!body.isFile()) return null;
-		try {
-			long len = body.length();
-			if (len <= 0 || len > MAX_ENTRY_BYTES) {
-				Log.w(TAG, "落盘缓存 命中但长度异常（按未命中处理）len=" + len + " key=" + key);
-				// 半截文件（写盘被打断）：删掉，避免每次都白读一次。
-				//noinspection ResultOfMethodCallIgnored
-				body.delete();
-				//noinspection ResultOfMethodCallIgnored
-				meta.delete();
-				return null;
-			}
-			byte[] data = readAll(body, (int) len);
-			String ct = "";
-			String cc = "";
-			if (meta.isFile()) {
-				InputStream in = new FileInputStream(meta);
-				try {
-					// 第 1 行 contentType，第 2 行 cacheControl。
-					// 只读前 512 字节：这两个头都很短，够了。
-					String txt = new String(readAll(in, 512), "UTF-8");
-					int nl = txt.indexOf('\n');
-					if (nl >= 0) {
-						ct = txt.substring(0, nl).trim();
-						cc = txt.substring(nl + 1).trim();
-					} else {
-						ct = txt.trim();
-					}
-				} finally {
-					in.close();
+		try (DataInputStream in = new DataInputStream(new FileInputStream(body))) {
+			if (in.readInt() == FORMAT && !metaFile(dir, key).exists()) {
+				long responseTime = in.readLong();
+				long elapsed = System.currentTimeMillis() - responseTime;
+				String ct = in.readUTF();
+				String cc = in.readUTF();
+				int length = in.readInt();
+				if (length > 0 && length <= MAX_ENTRY_BYTES && reusable(url, ct, cc, elapsed)) {
+					byte[] data = new byte[length];
+					in.readFully(data);
+					if (in.read() != -1) throw new IOException("缓存长度异常");
+					diskHit.incrementAndGet();
+					hitBytes.addAndGet(data.length);
+					return new Hit(data, ct, cc, responseTime);
 				}
 			}
-			touch(body);
-			diskHit.incrementAndGet();
-			hitBytes.addAndGet(data.length);
-			return new Hit(data, ct, cc);
-		} catch (Exception e) {
+		} catch (IOException e) {
 			Log.w(TAG, "落盘缓存 读失败（按未命中处理）：" + e + " key=" + key);
-			return null;
 		}
+		discard(dir, key);
+		return null;
 	}
 
-	/**
-	 * 落盘。<b>先写临时文件再 rename</b> ⇒ 任何时刻磁盘上的 {@code .bin} 要么是上一份
-	 * 完整内容，要么是这一份完整内容，<b>不会</b>出现被并发读到的半截。
-	 * （首屏有真并发：{@code PinnedFetch} 闸门放行 3 个，而同一 URL 被两个请求同时要
-	 * 完全可能；不 rename 就会互相截断。）
-	 *
-	 * <p>失败**必须可见</p>：吞掉的话用户从此每轮重下 6 MB 而控制台没有任何提示
-	 * （T50 §8.1 对浏览器侧同款问题的判词）。
-	 */
-	static void put(File dir, String url, byte[] body, String contentType, String cacheControl) {
-		if (body == null || body.length == 0) return;
-		if (body.length > MAX_ENTRY_BYTES) {
-			storeFailed.incrementAndGet();
-			Log.w(TAG, "落盘缓存 单条超上限，不落盘 bytes=" + body.length
-				+ " cap=" + MAX_ENTRY_BYTES + " url=" + url);
-			return;
-		}
+	/** 两条拦截通道可能同时访问同一个 URL，串行发布，网络请求始终在锁外。 */
+	static synchronized void put(File dir, String url, byte[] body, String contentType, String cacheControl,
+			long responseTime) {
 		String key = keyOf(url);
 		if (key == null) return;
+		if (!reusable(url, contentType, cacheControl, System.currentTimeMillis() - responseTime)) {
+			discard(dir, key);
+			return;
+		}
+		if (body == null || body.length == 0 || body.length > MAX_ENTRY_BYTES) return;
+		File sub = subDir(dir, key);
+		File tmp = new File(sub, key + ".bin.tmp");
 		try {
-			File sub = subDir(dir, key);
-			if (!sub.isDirectory() && !sub.mkdirs()) {
-				storeFailed.incrementAndGet();
-				Log.w(TAG, "落盘缓存 建目录失败 dir=" + sub + " url=" + url);
-				return;
+			if (!sub.isDirectory() && !sub.mkdirs()) throw new IOException("建目录失败 " + sub);
+			try (FileOutputStream file = new FileOutputStream(tmp);
+					DataOutputStream out = new DataOutputStream(file)) {
+				out.writeInt(FORMAT);
+				out.writeLong(responseTime);
+				out.writeUTF(contentType == null ? "" : contentType);
+				out.writeUTF(cacheControl == null ? "" : cacheControl);
+				out.writeInt(body.length);
+				out.write(body);
+				out.flush();
+				file.getFD().sync();
 			}
-			File bodyFile = new File(sub, key + ".bin");
-			File tmp = new File(sub, key + ".bin.tmp");
-			writeAll(tmp, body);
-			//noinspection ResultOfMethodCallIgnored
-			if (bodyFile.exists() && !bodyFile.delete()) {
-				storeFailed.incrementAndGet();
-				Log.w(TAG, "落盘缓存 覆盖旧条目失败（保留旧内容）" + bodyFile.getAbsolutePath());
-				return;
-			}
-			if (!tmp.renameTo(bodyFile)) {
-				storeFailed.incrementAndGet();
-				Log.w(TAG, "落盘缓存 rename 失败（不落盘）" + tmp.getName() + " -> " + bodyFile.getName());
-				//noinspection ResultOfMethodCallIgnored
-				tmp.delete();
-				return;
-			}
-			// meta 写失败**不**回滚正文：正文在 + contentType 缺失，最坏是 MIME 猜错，
-			// 而把已经下好的 5 MB 删掉换一个 MIME 猜错的更糟。记一笔即可。
-			try {
-				// 两行：contentType / cacheControl。换行用 \n，读侧按第一个 \n 切。
-				String meta = (contentType == null ? "" : contentType)
-					+ "\n" + (cacheControl == null ? "" : cacheControl);
-				writeAll(new File(sub, key + ".meta"), meta.getBytes("UTF-8"));
-			} catch (Exception e) {
-				storeFailed.incrementAndGet();
-				Log.w(TAG, "落盘缓存 contentType/cacheControl 写入失败（响应头将退化）" + e);
-			}
+			discard(dir, key);
+			if (!tmp.renameTo(bodyFile(dir, key))) throw new IOException("缓存重命名失败 " + key);
 			stored.incrementAndGet();
 			enforceLimits(dir, url);
-		} catch (Exception e) {
+		} catch (IOException e) {
+			if (tmp.exists() && !tmp.delete()) Log.w(TAG, "无法清理临时缓存 " + key);
 			storeFailed.incrementAndGet();
-			Log.w(TAG, "落盘缓存 写入失败（不影响页面，本次只是白下一次）：" + e + " url=" + url);
+			Log.w(TAG, "落盘缓存 写入失败：" + e + " key=" + key);
 		}
 	}
 
-	/** 记一次「取回并落盘」的字节数，供诊断与验收对照。 */
+	/** 记一次「从网络取回」的字节数，供诊断与验收对照。 */
 	static void noteFetched(long bytes) {
 		fetched.incrementAndGet();
 		fetchBytes.addAndGet(bytes);
@@ -291,7 +333,7 @@ final class StaticDiskCache {
 		boolean overCount = bodies.size() > MAX_ENTRIES;
 		if (!overBytes && !overCount) return;
 
-		// 最久未命中先走（命中时 touch 刷过 mtime ⇒ 这就是 LRU，不是插入序）。
+		// 旧版本先走。
 		Collections.sort(bodies, new Comparator<File>() {
 			@Override
 			public int compare(File a, File b) {
@@ -322,23 +364,6 @@ final class StaticDiskCache {
 			+ "，触发于 url=" + whyUrl);
 	}
 
-	/**
-	 * 刷新 mtime 以维持 LRU。
-	 *
-	 * <p>⚠️ Android 6.0（API 23）起 {@code File.setLastModified} 被系统**拒绝**
-	 * （"Invalid argument"，文件系统不再允许随意写 utime）。本 App minSdk 24，
-	 * 即 {@code setLastModified} 一律失败 ⇒ 不能把它当成 LRU 的实现手段。
-	 * <b>因此</b>淘汰改用「写入顺序 + {@code lastModified} 升序」的近似：
-	 * 新写/被重写的条目 mtime 最新；没被重写过的旧 rev 条目 mtime 最老 ⇒ 仍是最久未用的先走。
-	 * 这对本缓存是<b>够的</b>：命中不改字节，所以「命中过但没重写」的条目不会因此变新——
-	 * 而那类条目恰恰是<b>当前版本仍在用</b>的。反向风险（旧 rev 僵尸被留得久一点）
-	 * 由字节/条数两条硬顶兜住，不会无界。
-	 */
-	private static void touch(File f) {
-		// 刻意不调 setLastModified（见方法注释：API 23+ 必失败）。保留调用点是为了
-		// 让「为什么这里没有 touch」在代码里可见，而不是靠记忆。
-	}
-
 	// ---------- 内部工具 ----------
 
 	/** 键 = SHA-256(完整 URL 含 query)。绝不用 pathname——见类注释「键」一节。 */
@@ -366,37 +391,6 @@ final class StaticDiskCache {
 
 	private static File metaFile(File dir, String key) {
 		return new File(subDir(dir, key), key + ".meta");
-	}
-
-	private static byte[] readAll(File f, int cap) throws IOException {
-		InputStream in = new FileInputStream(f);
-		try {
-			return readAll(in, cap);
-		} finally {
-			in.close();
-		}
-	}
-
-	private static byte[] readAll(InputStream in, int cap) throws IOException {
-		ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.max(64, Math.min(cap, 1 << 20)));
-		byte[] chunk = new byte[64 * 1024];
-		int n;
-		while ((n = in.read(chunk)) > 0) {
-			if (bos.size() + n > cap) throw new IOException("落盘缓存 读超出预期长度 cap=" + cap);
-			bos.write(chunk, 0, n);
-		}
-		return bos.toByteArray();
-	}
-
-	private static void writeAll(File target, byte[] data) throws IOException {
-		FileOutputStream out = new FileOutputStream(target);
-		try {
-			out.write(data);
-			out.flush();
-			out.getFD().sync();
-		} finally {
-			out.close();
-		}
 	}
 
 	static String fmt(long n) {
