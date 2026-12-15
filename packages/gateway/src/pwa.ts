@@ -111,6 +111,16 @@ const STANDALONE_INSET_CSS = [
 	"}",
 ].join("");
 
+// DSH 0.3 默认按固定会话面板预留 348px，空面板也会挤偏正文和输入框。
+// 平板只允许面板使用居中后的自然留白。空间不足时由宿主的尺寸探针切回浮层。
+// 放在网关 HTML 中，让已安装的 Android 壳也能在下次打开页面时收到修复。
+const ANDROID_SESSION_CSS = [
+	'html.dshr-kimi [data-plugin*="dsh-experimental-inspector"] button[aria-haspopup="menu"][class*="_launcher"],',
+	'html.dshr-kimi button[aria-haspopup="menu"][aria-label*="NodeJS"][aria-label*="CPU"]{display:none!important}',
+	'html[data-dshr-kimi-mode="tablet"] [data-conversation-content]{--dsh-chat-end-reserve:0px!important}',
+	'html[data-dshr-kimi-mode="tablet"] [data-session-panel-probe]{--dsh-session-panel-reserve-room:0px!important}',
+].join("");
+
 /** 生成注入到上游 HTML <head> 的标记块（官方 manifest 之外的补充项）。 */
 export function homeScreenHeadTags(): string {
 	return [
@@ -123,6 +133,7 @@ export function homeScreenHeadTags(): string {
 		`<meta name="apple-mobile-web-app-title" content="DSH">`,
 		`<script>(function(){var s=navigator.standalone===true;try{s=s||window.matchMedia("(display-mode:standalone),(display-mode:fullscreen)").matches}catch(e){}if(s)document.documentElement.classList.add("dshr-ios-standalone")})();</script>`,
 		`<style id="dshr-standalone-inset">${STANDALONE_INSET_CSS}</style>`,
+		`<style id="dshr-android-session">${ANDROID_SESSION_CSS}</style>`,
 		`<link rel="apple-touch-icon" href="${APPLE_TOUCH_ICON_PATH}">`,
 		// WEB-01：注册网关 Service Worker（白名单缓存策略，源码见 renderServiceWorker）。
 		// SW 文件位于 /__dsh_remote__/sw.js（server.ts 内部路由，响应需带

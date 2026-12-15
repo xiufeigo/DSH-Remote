@@ -4,6 +4,10 @@
 
 ---
 
+## v0.3.0-rc.2.2（2026-12-15）平板会话居中与诊断浮钮修复
+
+- Android 远程页面隐藏 DSH 0.3 右下角的 NodeJS 诊断浮钮。平板会话正文和输入框恢复居中，空间不足时会话面板以浮层打开。升级桌面插件和网关后重开页面即可生效。
+
 ## v0.3.0-rc.2.1（2026-12-15）恢复 DSH 0.3 直连，更新桌面插件与 Android
 
 本版适配 DSH Desktop `0.3.0-rc.2`。在 [GitHub Release](https://github.com/xiufeigo/DSH-Remote/releases/tag/v0.3.0-rc.2.1) 下载桌面插件 ZIP 和 Android APK。插件包内含配套网关和运行依赖，详见[安装和升级说明](docs/plugin-install.md)。

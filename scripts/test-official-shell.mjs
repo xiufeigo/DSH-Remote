@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { makeHtmlInjector } from "../packages/gateway/src/pwa.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const hook = readFileSync(join(root, "packages/gateway/assets/mobile-web.js"), "utf8");
@@ -244,6 +245,26 @@ assert.ok(browser, "需要本机 Chrome 才能验证官方抽屉跟手");
 
 const server = createServer((req, res) => {
 	const url = (req.url || "/").split("?")[0];
+	if (url === "/tablet") {
+		res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+		res.end(makeHtmlInjector()(Buffer.from(`<!doctype html><html><head><style>
+			body{margin:0 0 0 260px}
+			[data-conversation-content]:has([data-session-panel-reserve]){--dsh-chat-end-reserve:348px}
+			[data-conversation-scroll]{padding-inline-end:max(0px,calc(2 * var(--dsh-chat-end-reserve) - (100% - 680px)))}
+			[data-session-panel-probe]{--dsh-session-panel-reserve-room:1px;position:absolute;width:var(--dsh-session-panel-reserve-room)}
+			article,footer{margin:auto;max-width:680px;height:36px}
+		</style></head><body>
+			<script>window.__DSHR_MOBILE__={device:'tablet',chrome:false,ui:'kimi'}</script>
+			<div data-conversation-content><div data-conversation-scroll>
+				<span data-session-panel-probe data-session-panel-reserve></span>
+				<article>对话</article><footer>输入框</footer>
+			</div></div>
+			<button id="inspector" aria-haspopup="menu" aria-label="NodeJS 诊断与 Host CPU 采样，2 条未查看"></button>
+			<button id="usage" aria-haspopup="menu" aria-label="性能与用量"></button>
+			<script src="/packages/gateway/assets/mobile-web.js"></script>
+		</body></html>`)));
+		return;
+	}
 	if (url === "/fixture") {
 		res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
 		res.end(fixture);
@@ -538,6 +559,29 @@ try {
 	assert.ok(notices.length >= 1, "有桥时通知照常上报");
 	assert.ok(notices.some((n) => n[2] === true), "有桥时应上报 running=true 的通知");
 	assert.equal(notices[notices.length - 1][1], "question 30", "浏览器档通知正文同样取最后一条用户气泡");
+	await call("Emulation.setUserAgentOverride", {
+		userAgent: "Mozilla/5.0 (Linux; Android 14; Tablet; wv) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36 DSHRemoteAndroid/1",
+	});
+	await call("Emulation.setDeviceMetricsOverride", { width: 1334, height: 890, deviceScaleFactor: 1.5, mobile: true });
+	await call("Page.navigate", { url: `http://127.0.0.1:${port}/tablet` });
+	await wait(600);
+	const tablet = await evaluate(`(() => {
+		const center = el => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+		const column = center(document.querySelector('[data-conversation-content]'));
+		const offsets = () => ['article','footer'].map(tag => center(document.querySelector(tag)) - column);
+		const style = document.getElementById('dshr-android-session');
+		style.sheet.disabled = true;
+		const before = offsets();
+		style.sheet.disabled = false;
+		return { before, after: offsets(), probe: document.querySelector('[data-session-panel-probe]').offsetWidth,
+			inspector: !!document.querySelector('#inspector').offsetWidth, usage: !!document.querySelector('#usage').offsetWidth };
+	})()`);
+	console.log("tablet layout", tablet);
+	assert.ok(tablet.before.every(x => x < -100), "复现右侧预留导致的偏左");
+	assert.ok(tablet.after.every(x => Math.abs(x) < 1), "正文与输入框在会话列居中");
+	assert.equal(tablet.probe, 0);
+	assert.equal(tablet.inspector, false);
+	assert.equal(tablet.usage, true);
 	ws.close();
 } finally {
 	child.kill("SIGKILL");
