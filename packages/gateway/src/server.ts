@@ -345,6 +345,9 @@ export class GatewayServer {
 			},
 		);
 		server.keepAliveTimeout = CLIENT_KEEP_ALIVE_TIMEOUT_MS;
+		server.on("connection", (socket) => {
+			if (socket instanceof net.Socket) socket.setNoDelay(true);
+		});
 		server.on("upgrade", (req, socket, head) => {
 			// 认证门与直通转发都在 ws.ts；这里只做接线（P0-1 同款兜底）
 			void handleGatewayUpgrade(req, socket as Duplex, head, {
@@ -358,6 +361,7 @@ export class GatewayServer {
 			}).catch(() => socket.destroy());
 		});
 		server.on("secureConnection", (tlsSocket) => {
+			if (typeof tlsSocket.setNoDelay === "function") tlsSocket.setNoDelay(true);
 			const ip = proxyClientIpOf(tlsSocket);
 			if (ip !== undefined) setProxyClientIp(tlsSocket, ip);
 		});

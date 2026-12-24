@@ -77,7 +77,7 @@ export class Store {
 	static readonly DIR_MODE = 0o700;
 
 	readonly home: string;
-	private devicesCache?: { at: number; devices: DeviceRecord[] };
+	private devicesCache?: { at: number; mtimeMs: number; devices: DeviceRecord[]; byTokenHash: Map<string, DeviceRecord> };
 	private constructor(home: string) {
 		this.home = home;
 	}
@@ -220,30 +220,43 @@ export class Store {
 	// ---------- 设备 ----------
 
 	async listDevices(): Promise<DeviceRecord[]> {
-		// 会话 UI 每次请求都会查设备表，短 TTL 缓存避免每请求读盘
-		if (this.devicesCache !== undefined && Date.now() - this.devicesCache.at < 1500) {
-			return this.devicesCache.devices;
+		// 会话 UI 每次请求都会查设备表：热路径直接返回内存数组；
+		// 超过短 TTL 时先 stat 比对 mtimeMs，未变化则跳过 readFile + JSON.parse + 校验。
+		const now = Date.now();
+		if (this.devicesCache !== undefined) {
+			if (now - this.devicesCache.at < 2000) {
+				return this.devicesCache.devices;
+			}
+			const mtimeMs = await statMtimeMs(this.path("state/devices.json"));
+			if (mtimeMs === this.devicesCache.mtimeMs) {
+				this.devicesCache.at = now;
+				return this.devicesCache.devices;
+			}
 		}
+		const mtimeMs = await statMtimeMs(this.path("state/devices.json"));
 		const file = await this.readJson<unknown>("state/devices.json");
 		const devices = file === undefined ? [] : isRecord(file) ? file.devices : undefined;
 		if (!Array.isArray(devices) || !devices.every(isDevice)) {
 			throw new Error("state/devices.json 数据结构异常，拒绝覆盖原文件");
 		}
-		this.devicesCache = { at: Date.now(), devices };
+		this.devicesCache = { at: Date.now(), mtimeMs, devices, byTokenHash: buildTokenIndex(devices) };
 		return devices;
 	}
 
 	async saveDevices(devices: DeviceRecord[]): Promise<void> {
 		await this.writeAtomic("state/devices.json", `${JSON.stringify({ devices }, null, "\t")}\n`);
-		this.devicesCache = { at: Date.now(), devices };
+		const mtimeMs = await statMtimeMs(this.path("state/devices.json"));
+		this.devicesCache = { at: Date.now(), mtimeMs, devices, byTokenHash: buildTokenIndex(devices) };
 	}
 
 	async deviceByToken(token: string, credentialHash?: string): Promise<DeviceRecord | undefined> {
 		const hash = hashToken(token);
-		return (await this.listDevices()).find(
-			(device) => !device.revokedAt && safeEqualHex(device.tokenHash, hash)
-				&& (credentialHash === undefined || device.credentialHash === credentialHash),
-		);
+		await this.listDevices();
+		const hit = this.devicesCache?.byTokenHash.get(hash);
+		if (hit === undefined || hit.revokedAt !== undefined) return undefined;
+		if (!safeEqualHex(hit.tokenHash, hash)) return undefined;
+		if (credentialHash !== undefined && hit.credentialHash !== credentialHash) return undefined;
+		return hit;
 	}
 
 	private deviceWriteChain: Promise<unknown> = Promise.resolve();
@@ -405,6 +418,23 @@ async function renameWithRetry(tmp: string, target: string): Promise<void> {
 
 export function hashToken(token: string): string {
 	return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+function buildTokenIndex(devices: DeviceRecord[]): Map<string, DeviceRecord> {
+	const index = new Map<string, DeviceRecord>();
+	for (const device of devices) {
+		if (!device.revokedAt) index.set(device.tokenHash, device);
+	}
+	return index;
+}
+
+async function statMtimeMs(filePath: string): Promise<number> {
+	try {
+		return (await statFile(filePath)).mtimeMs;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return -1;
+		return 0;
+	}
 }
 
 function safeEqualHex(a: string, b: string): boolean {

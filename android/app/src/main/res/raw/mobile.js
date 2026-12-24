@@ -6037,11 +6037,13 @@
 		function paintGesture(plan, drag) {
 			if (plan.side !== 'left' || !drag.col) return;
 			drag.col.style.transition = 'none';
+			drag.col.style.willChange = 'transform';
 			drag.col.style.visibility = 'visible';
 			drag.col.inert = false;
-			drag.col.style.transform = 'translateX(' + ((plan.progress - 1) * 100) + '%)';
+			drag.col.style.transform = 'translate3d(' + ((plan.progress - 1) * 100) + '%, 0, 0)';
 			if (drag.mask) {
 				drag.mask.style.transition = 'none';
+				drag.mask.style.willChange = 'opacity';
 				drag.mask.style.opacity = String(plan.progress);
 				drag.mask.style.pointerEvents = plan.progress > 0.02 ? 'auto' : 'none';
 			}
@@ -6050,6 +6052,7 @@
 			if (!drag) return;
 			if (drag.col) {
 				drag.col.style.transition = '';
+				drag.col.style.willChange = '';
 				drag.col.style.visibility = '';
 				drag.col.style.transform = '';
 				var frame = drawerFrame();
@@ -6057,6 +6060,7 @@
 			}
 			if (drag.mask) {
 				drag.mask.style.transition = '';
+				drag.mask.style.willChange = '';
 				drag.mask.style.opacity = '';
 				drag.mask.style.pointerEvents = '';
 			}
@@ -6068,44 +6072,72 @@
 			}
 			var reduced = false;
 			try { reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (ignoredMotion) {}
-			var ms = reduced ? 0 : 180;
-			if (drag.col) {
-				drag.col.style.transition = ms ? ('transform ' + ms + 'ms ease') : 'none';
-				drag.col.style.transform = 'translateX(' + (plan.open ? 0 : -100) + '%)';
-				if (drag.mask) {
-					drag.mask.style.transition = ms ? ('opacity ' + ms + 'ms ease') : 'none';
-					drag.mask.style.opacity = plan.open ? '1' : '0';
+			var remaining = plan.open ? (1 - plan.progress) : plan.progress;
+			var speed = Math.min(2.2, Math.abs(drag.vx || 0));
+			var ms = reduced ? 0 : Math.round(Math.max(90, Math.min(200, (180 * Math.max(0.35, remaining)) / (1 + speed * 0.45))));
+			var done = false;
+			var onTransitionEnd = null;
+			var finalize = function () {
+				if (done) return;
+				done = true;
+				if (settleTimer) { window.clearTimeout(settleTimer); settleTimer = 0; }
+				if (drag.col && onTransitionEnd) {
+					drag.col.removeEventListener('transitionend', onTransitionEnd);
 				}
-			}
-			settleTimer = window.setTimeout(function () {
 				syncOfficialOpen(plan);
 				var tries = 0;
 				var release = function () {
-					if (leftIsOpen() === plan.open || tries > 12) {
+					if (leftIsOpen() === plan.open || tries > 8) {
 						settleTimer = 0;
 						clearGesture(drag);
 						return;
 					}
 					tries += 1;
-					settleTimer = window.setTimeout(release, 50);
+					settleTimer = window.setTimeout(release, 16);
 				};
-				release();
-			}, ms + 20);
+				if (window.requestAnimationFrame) window.requestAnimationFrame(release);
+				else release();
+			};
+			if (drag.col) {
+				drag.col.style.transition = ms ? ('transform ' + ms + 'ms cubic-bezier(0.22, 1, 0.36, 1)') : 'none';
+				drag.col.style.transform = 'translate3d(' + (plan.open ? '0%' : '-100%') + ', 0, 0)';
+				if (drag.mask) {
+					drag.mask.style.transition = ms ? ('opacity ' + ms + 'ms cubic-bezier(0.22, 1, 0.36, 1)') : 'none';
+					drag.mask.style.opacity = plan.open ? '1' : '0';
+				}
+				if (ms > 0) {
+					onTransitionEnd = function (ev) {
+						if (ev && ev.target === drag.col && ev.propertyName === 'transform') finalize();
+					};
+					drag.col.addEventListener('transitionend', onTransitionEnd);
+				}
+			}
+			settleTimer = window.setTimeout(finalize, ms + 40);
 		}
 
 		document.addEventListener('touchstart', function (event) {
-			if (settleTimer || !drawerFrame() || !event.touches || event.touches.length !== 1) return;
+			if (!drawerFrame() || !event.touches || event.touches.length !== 1) return;
 			var touch = event.touches[0];
 			if (gestureBlocked(event.target)) return;
+			if (settleTimer) {
+				window.clearTimeout(settleTimer);
+				settleTimer = 0;
+			}
 			var column = leftColumn();
-			var leftWidth = (column && column.getBoundingClientRect().width) || Math.min(360, (window.innerWidth || 360) - 48);
+			var winWidth = window.innerWidth || 360;
+			var leftWidth = (column && column.getBoundingClientRect().width) || Math.min(360, winWidth - 48);
+			var now = Date.now();
 			active = {
 				x: touch.clientX,
 				y: touch.clientY,
+				lastX: touch.clientX,
+				lastT: now,
+				vx: 0,
 				plan: null,
 				col: column,
 				mask: drawerFrame().querySelector('[data-sidebar-mask]'),
 				leftWidth: leftWidth > 0 ? leftWidth : 280,
+				winWidth: winWidth,
 				leftOpen: leftIsOpen(),
 				rightOpen: rightIsOpen(),
 			};
@@ -6114,11 +6146,20 @@
 		document.addEventListener('touchmove', function (event) {
 			if (!active || !event.touches || event.touches.length !== 1) return;
 			var touch = event.touches[0];
+			var now = Date.now();
+			var dt = now - active.lastT;
+			if (dt > 0) {
+				var inst = (touch.clientX - active.lastX) / dt;
+				active.vx = active.vx * 0.4 + inst * 0.6;
+				active.lastX = touch.clientX;
+				active.lastT = now;
+			}
+			var dx = touch.clientX - active.x;
 			var plan = officialGesturePlan({
-				dx: touch.clientX - active.x,
+				dx: dx,
 				dy: touch.clientY - active.y,
 				leftWidth: active.leftWidth,
-				width: window.innerWidth || 0,
+				width: active.winWidth,
 				startX: active.x,
 				blocked: false,
 				leftOpen: active.leftOpen,
@@ -6126,6 +6167,7 @@
 			});
 			if (!plan) return;
 			active.plan = plan;
+			active.dx = dx;
 			paintGesture(plan, active);
 			if (event.cancelable) event.preventDefault();
 		}, { passive: false, capture: true });
@@ -6135,7 +6177,17 @@
 			var drag = active;
 			active = null;
 			if (!drag.plan) return;
-			finishGesture(drag, drag.plan);
+			var finalPlan = drag.plan;
+			if (finalPlan.side === 'left' && Math.abs(drag.vx || 0) > 0.35 && Math.abs(drag.dx || 0) > 24) {
+				var wantOpen = drag.vx > 0;
+				finalPlan = {
+					side: 'left',
+					progress: finalPlan.progress,
+					open: wantOpen,
+					toggle: wantOpen !== drag.leftOpen,
+				};
+			}
+			finishGesture(drag, finalPlan);
 		}, { passive: true, capture: true });
 
 		document.addEventListener('touchcancel', function () {
@@ -6228,7 +6280,7 @@
 			'  --dshr-shell-canvas: #f3f4f6;',
 			'  --dshr-card-frame-border: rgba(0, 0, 0, 0.08);',
 			'}',
-			'html.dshr-kimi[data-dshr-dark="1"], html.dshr-kimi:has(body[data-ds-dark-theme]) {',
+			'html.dshr-kimi[data-dshr-dark="1"], html.dshr-kimi body[data-ds-dark-theme] {',
 			'  --dshr-kimi-sidebar-bg: #18181a;',
 			'  --dshr-kimi-main-bg: var(--dsw-alias-bg-base, #121214);',
 			'  --dshr-kimi-settings-bg: #111113;',
@@ -6250,6 +6302,9 @@
 			'  --dshr-card-frame-border: rgba(255, 255, 255, 0.10);',
 			'}',
 			// ── 通用隐藏辅助（保留官方节点存活于 React 树，仅视觉隐身）──
+			'html.dshr-kimi button, html.dshr-kimi a, html.dshr-kimi [role="button"], html.dshr-kimi [role="tab"], html.dshr-kimi [role="menuitem"], html.dshr-kimi [role="treeitem"] {',
+			'  touch-action: manipulation;',
+			'}',
 			'html.dshr-kimi.dshr-kimi-silent-menu [role="menu"] {',
 			'  opacity: 0 !important; pointer-events: none !important;',
 			'}',
@@ -7156,17 +7211,124 @@
 		}, true);
 
 		// 高效观察器：跳过流式聊天文本变更（遵守 PERF-05），仅在结构节点变化时节流同步
-		var STRUCT_SEL = '[data-slot="sidebar"], [data-slot="conversation.header"], [data-conversation-header-leading], [data-shell-leading], [data-shortcut-modal="settings"], [data-sidebar-right-panel], [data-sidebar-drawer], [data-sidebar-collapsed]';
+		var CHROME_ANCESTOR_SEL = '[data-slot="sidebar"], [data-slot="conversation.header"], [data-conversation-header-leading], [data-shell-leading], [data-shortcut-modal="settings"], [data-sidebar-right-panel]';
+		var FRAME_SELF_SEL = '[data-sidebar-drawer], [data-sidebar-collapsed]';
+		var STRUCT_SEL = CHROME_ANCESTOR_SEL + ', ' + FRAME_SELF_SEL;
+		var installPhoneRightPanelSwipe = function () {
+			if (window.__dshrKimiRightSwipe) return;
+			window.__dshrKimiRightSwipe = true;
+			var rpDrag = null;
+			var rpSettleTimer = 0;
+			function rightBlocked(target) {
+				if (!target || !target.closest) return true;
+				if (target.closest('input, textarea, select, [contenteditable="true"], .xterm, .xterm-screen')) return true;
+				var node = target;
+				while (node && node !== document.documentElement) {
+					if (node.scrollWidth > node.clientWidth + 16) {
+						try {
+							var ox = window.getComputedStyle(node).overflowX;
+							if (ox === 'auto' || ox === 'scroll') return true;
+						} catch (ignoredRpOx) {}
+					}
+					node = node.parentElement;
+				}
+				return false;
+			}
+			function clearRpStyle(panel) {
+				if (!panel) return;
+				panel.style.transition = '';
+				panel.style.willChange = '';
+				panel.style.transform = '';
+			}
+			document.addEventListener('touchstart', function (ev) {
+				if (!kimiUiEnabled() || resolveKimiMode() !== 'phone' || !ev.touches || ev.touches.length !== 1) return;
+				var panel = q('[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]');
+				if (!panel || panel.getAttribute('aria-hidden') === 'true') return;
+				if (!panel.contains(ev.target) || rightBlocked(ev.target)) return;
+				if (rpSettleTimer) { window.clearTimeout(rpSettleTimer); rpSettleTimer = 0; }
+				var t = ev.touches[0];
+				var now = Date.now();
+				rpDrag = {
+					panel: panel,
+					startX: t.clientX,
+					startY: t.clientY,
+					lastX: t.clientX,
+					lastT: now,
+					vx: 0,
+					dx: 0,
+					engaged: false,
+					width: panel.getBoundingClientRect().width || window.innerWidth || 390,
+				};
+			}, { passive: true, capture: true });
+			document.addEventListener('touchmove', function (ev) {
+				if (!rpDrag || !ev.touches || ev.touches.length !== 1) return;
+				var t = ev.touches[0];
+				var dx = t.clientX - rpDrag.startX;
+				var dy = t.clientY - rpDrag.startY;
+				if (!rpDrag.engaged) {
+					if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+					if (dx <= 0 || Math.abs(dx) < Math.abs(dy) * 1.15) { rpDrag = null; return; }
+					rpDrag.engaged = true;
+					rpDrag.panel.style.transition = 'none';
+					rpDrag.panel.style.willChange = 'transform';
+				}
+				var now = Date.now();
+				var dt = now - rpDrag.lastT;
+				if (dt > 0) {
+					rpDrag.vx = rpDrag.vx * 0.4 + ((t.clientX - rpDrag.lastX) / dt) * 0.6;
+					rpDrag.lastX = t.clientX;
+					rpDrag.lastT = now;
+				}
+				var tx = Math.max(0, dx);
+				rpDrag.dx = tx;
+				rpDrag.panel.style.transform = 'translate3d(' + tx + 'px, 0, 0)';
+				if (ev.cancelable) ev.preventDefault();
+			}, { passive: false, capture: true });
+			document.addEventListener('touchend', function () {
+				if (!rpDrag) return;
+				var drag = rpDrag;
+				rpDrag = null;
+				if (!drag.engaged) return;
+				var close = drag.dx > drag.width * 0.28 || (drag.vx > 0.35 && drag.dx > 24);
+				var reduced = false;
+				try { reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (ignoredRpMotion) {}
+				var ms = reduced ? 0 : 180;
+				drag.panel.style.transition = ms ? ('transform ' + ms + 'ms cubic-bezier(0.22, 1, 0.36, 1)') : 'none';
+				drag.panel.style.transform = close ? 'translate3d(100%, 0, 0)' : 'translate3d(0px, 0, 0)';
+				var finish = function () {
+					rpSettleTimer = 0;
+					if (close) {
+						var btn = q('button[data-sidebar-right-toggle]');
+						if (btn && !btn.disabled) {
+							try { btn.click(); } catch (ignoredRpClose) {}
+						}
+						window.setTimeout(function () { clearRpStyle(drag.panel); }, 40);
+					} else {
+						clearRpStyle(drag.panel);
+					}
+				};
+				rpSettleTimer = window.setTimeout(finish, ms + 20);
+			}, { passive: true, capture: true });
+			document.addEventListener('touchcancel', function () {
+				if (!rpDrag) return;
+				var drag = rpDrag;
+				rpDrag = null;
+				clearRpStyle(drag.panel);
+			}, { passive: true, capture: true });
+		};
+		installPhoneRightPanelSwipe();
 		var armKimiObs = function () {
 			syncAllKimi();
 			if (!document.body || typeof MutationObserver !== 'function' || window.__dshrKimiObs) return;
 			window.__dshrKimiObs = true;
+			var cleanStreamTarget = null;
 			var kimiObs = new MutationObserver(function (records) {
 				var hit = false;
 				var sidebarChanged = false;
 				for (var i = 0; i < records.length; i++) {
 					var rec = records[i];
 					if (rec.type === 'attributes') {
+						cleanStreamTarget = null;
 						if (rec.attributeName === 'data-ds-dark-theme') {
 							syncPageTheme();
 							continue;
@@ -7179,13 +7341,26 @@
 					var tgt = isElement(rec.target) ? rec.target : rec.target.parentElement;
 					if (!tgt) continue;
 					if (tgt.id && tgt.id.indexOf('dshr-kimi-') === 0) continue;
-					if (tgt.closest && tgt.closest(STRUCT_SEL)) { hit = true; break; }
+					if (tgt !== cleanStreamTarget) {
+						if (tgt.closest && tgt.closest(CHROME_ANCESTOR_SEL)) { cleanStreamTarget = null; hit = true; break; }
+						if (tgt.matches && tgt.matches(FRAME_SELF_SEL)) { cleanStreamTarget = null; hit = true; break; }
+						cleanStreamTarget = tgt;
+					}
 					if (rec.type === 'childList') {
-						var nodes = Array.prototype.slice.call(rec.addedNodes).concat(Array.prototype.slice.call(rec.removedNodes));
-						for (var j = 0; j < nodes.length; j++) {
-							var n = nodes[j];
-							if (!isElement(n)) continue;
-							if (n.matches(STRUCT_SEL) || n.querySelector(STRUCT_SEL)) { hit = true; break; }
+						var added = rec.addedNodes;
+						for (var j = 0; j < added.length; j++) {
+							var na = added[j];
+							if (!na || na.nodeType !== 1) continue;
+							if (!na.hasAttributes() && na.firstElementChild === null) continue;
+							if (na.matches(STRUCT_SEL) || na.querySelector(CHROME_ANCESTOR_SEL)) { cleanStreamTarget = null; hit = true; break; }
+						}
+						if (hit) break;
+						var removed = rec.removedNodes;
+						for (var k = 0; k < removed.length; k++) {
+							var nr = removed[k];
+							if (!nr || nr.nodeType !== 1) continue;
+							if (!nr.hasAttributes() && nr.firstElementChild === null) continue;
+							if (nr.matches(STRUCT_SEL) || nr.querySelector(CHROME_ANCESTOR_SEL)) { cleanStreamTarget = null; hit = true; break; }
 						}
 						if (hit) break;
 					}

@@ -405,7 +405,7 @@ try {
 	}
 	await drag(40, 220, 400);
 	const mid = await evaluate("document.getElementById('col').style.transform");
-	const percent = Number(String(mid).match(/translateX\(([-\d.]+)%\)/)?.[1]);
+	const percent = Number(String(mid).match(/translate(?:X|3d)\(([-\d.]+)%/ )?.[1]);
 	assert.ok(percent > -80 && percent < -20, `跟手中列位移应停在半开附近，实际 ${mid}`);
 	await touch("touchEnd");
 	await wait(900);

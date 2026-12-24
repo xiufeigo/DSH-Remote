@@ -13,10 +13,12 @@ $classPath = $classesDir + [IO.Path]::PathSeparator + $androidJar
 & $javacBin -encoding UTF-8 -cp $androidJar -d $classesDir `
     "$testSrc/stubs/android/util/Log.java" "$testSrc/stubs/android/text/TextUtils.java" "$testSrc/stubs/android/net/Uri.java" `
     "$javaSrc/CertPin.java" "$javaSrc/TunnelPath.java" "$javaSrc/ProfileStore.java" "$javaSrc/VisitorConfig.java" "$javaSrc/VisitorFleet.java" `
-    "$javaSrc/StaticDiskCache.java" "$javaSrc/SessionPage.java" "$testSrc/StaticDiskCacheTest.java" "$testSrc/SessionPageTest.java"
+    "$javaSrc/StaticDiskCache.java" "$javaSrc/AppShellCache.java" "$javaSrc/SessionPage.java" "$testSrc/StaticDiskCacheTest.java" "$testSrc/AppShellCacheTest.java" "$testSrc/SessionPageTest.java"
 if ($LASTEXITCODE -ne 0) { throw 'Cache/session test compilation failed' }
 & $javaBin -cp $classPath top.d1studio.dshremote.StaticDiskCacheTest $classesDir
 if ($LASTEXITCODE -ne 0) { throw 'Disk cache regression failed' }
+& $javaBin -cp $classPath top.d1studio.dshremote.AppShellCacheTest $classesDir
+if ($LASTEXITCODE -ne 0) { throw 'App shell cache regression failed' }
 & $javaBin -cp $classPath top.d1studio.dshremote.SessionPageTest
 if ($LASTEXITCODE -ne 0) { throw 'Session/switching regression failed' }
 & node "$testSrc/session-page.mjs" $javaBin $classPath

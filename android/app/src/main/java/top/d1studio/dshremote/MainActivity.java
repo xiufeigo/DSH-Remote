@@ -559,19 +559,17 @@ public class MainActivity extends Activity {
 		rootLayout = new FrameLayout(this);
 		setContentView(rootLayout);
 		installImeInsetHandling();
-		buildHomeView();
-		buildEditView();
 		// T49：必须早于任何页面加载装（Service Worker 的脚本抓取随时可能发生）。
 		installServiceWorkerClient();
 		ensureWebView();
 		ProfileStore.migrateLegacy(prefs());
 		ProfileStore.migrateDirect(prefs());
-		buildWelcome();
 		if (!handleImportIntent(getIntent()) && !handleOpenSettingsIntent(getIntent())) {
-			// 已有服务器就进最后一次用的那台。一台都没有才落在添加页。
+			// 已有服务器就进最后一次用的那台（有本地 AppShellCache 时第 0 帧秒开，零原生设置表单膨胀）。
 			if (!launchLastServer()) showWelcome();
 		}
-		scheduleReachability();
+		if (rootLayout != null) rootLayout.postDelayed(this::scheduleReachability, 600L);
+		else scheduleReachability();
 	}
 
 	@Override
@@ -632,10 +630,17 @@ public class MainActivity extends Activity {
 		super.onResume();
 		appInForeground = true;
 		if (rootLayout != null) rootLayout.removeCallbacks(trimFleet);
-		// 会话还在，或者隧道进程没停：把退后台时拆掉的访客补回来。停在服务器列表上时不冷启动。
-		if (uiState == UiState.WEB || TunnelService.isRunning()) requestFleet(false);
+		// 会话还在，或者隧道进程没停：仅当舰队参数变化时同步，避免唤醒第 0 帧反复触发服务枚举。
+		if (uiState == UiState.WEB || TunnelService.isRunning()) {
+			String currentScope = ProfileStore.preconnectSameFrps(prefs())
+				? TunnelService.SCOPE_SAME_FRPS : TunnelService.SCOPE_ACTIVE;
+			String fleetKey = activeProfileId + "|" + stagingTunnelId + "|" + currentScope;
+			if (!TunnelService.isRunning() || !fleetKey.equals(lastSyncedFleetKey)) {
+				requestFleet(false);
+			}
+		}
 		kickSiblingRefresh();
-		scheduleReachability();
+		if (rootLayout != null) rootLayout.postDelayed(this::scheduleReachability, 400L);
 		// T72：平板档系统栏让位的最后一层兜底。insets listener（2342 附近）已覆盖
 		// 任务栏显隐/导航模式/旋转，但「冷启动 + 后台期间状态变化」这条路上未必有新 insets
 		// 事件；这里 post 一次重算（幂等，成本一次 setPadding），保证冷启动首帧就避让。
@@ -810,10 +815,8 @@ public class MainActivity extends Activity {
 			webView.destroy();
 			webView = null;
 		}
-		// DOM Storage（localStorage/sessionStorage/indexedDB）由 WebView 全局
-		// profile 持有，不随 webView.destroy() 释放——Activity 销毁时残留的
-		// 远端页面数据会跨启动存活。本 App 是远程访问壳，退出即清，不留痕迹。
-		WebStorage.getInstance().deleteAllData();
+		// 持久化保留 localStorage / IndexedDB / Service Worker CacheStorage，
+		// 退出重进可秒开恢复会话与前端壳；仅在用户显式点击「清除本机授权数据」时清空。
 		// T41-F2（T40 反例 F2）：chooser 缓存目录此前**只增不减**（全仓零清理），
 		// 与上面"退出即清"是同一口径。放在 WebView 已 destroy() 之后清：
 		//   ① 此时渲染进程已死，不会再有新的 openFile 进来；
@@ -1416,6 +1419,7 @@ public class MainActivity extends Activity {
 	}
 
 	private void showWelcome() {
+		ensureWelcomeView();
 		setUiState(UiState.HOME);
 		if (homeScroll != null) homeScroll.setVisibility(View.GONE);
 		if (setupScroll != null) setupScroll.setVisibility(View.GONE);
@@ -1745,6 +1749,18 @@ public class MainActivity extends Activity {
 		dialog.show();
 	}
 
+	private void ensureHomeView() {
+		if (homeScroll == null) buildHomeView();
+	}
+
+	private void ensureEditView() {
+		if (setupScroll == null) buildEditView();
+	}
+
+	private void ensureWelcomeView() {
+		if (welcomeScroll == null) buildWelcome();
+	}
+
 	private void connectDirectNode(ProfileStore.DirectNode node) {
 		if (!node.isValid()) {
 			showDirectEditor(node);
@@ -2068,6 +2084,7 @@ public class MainActivity extends Activity {
 	 * 停止/清除隧道、以及长按鲸鱼。返回键不得调用本方法。
 	 */
 	private void showHome() {
+		ensureHomeView();
 		activePage = null;
 		connectionGeneration += 1;
 		sessionHistoryRooted = false;
@@ -2106,6 +2123,7 @@ public class MainActivity extends Activity {
 	 * 这是运行中进入图1的唯一入口。
 	 */
 	private void showConnectionSettings() {
+		ensureHomeView();
 		awaitingCertificateDecision = false;
 		dismissPendingHttpAuth();
 		boolean fromSession = webView != null && activePage != null && activePage.state() == SessionPage.State.READY
@@ -2381,12 +2399,13 @@ public class MainActivity extends Activity {
 				boolean stillOnGateway = current != null && isActiveGatewayUri(Uri.parse(current));
 				if (!stillOnGateway) webView.loadUrl(target);
 				applyInsetsToPage(webView);
-				injectMobileAdaptation(webView);
+				injectMobileAdaptationIfNeeded(webView);
 			});
 		});
 	}
 
 	private void showEditor(ProfileStore.Profile existing) {
+		ensureEditView();
 		awaitingCertificateDecision = false;
 		dismissPendingHttpAuth();
 		setUiState(UiState.EDIT);
@@ -2574,8 +2593,14 @@ public class MainActivity extends Activity {
 			String primaryHref, String primaryLabel, String secondaryHref, String secondaryLabel) {
 		activePage = null;
 		activeUrl = "";
+		localShellActive = true;
+		instantMainHtml = null;
+		instantSessionBoot = false;
 		awaitingCertificateDecision = false;
 		dismissPendingHttpAuth();
+		if (TextUtils.isEmpty(serverPickerCapability)) {
+			serverPickerCapability = UUID.randomUUID().toString();
+		}
 		setUiState(nextState);
 		pageDark = isSystemDark();
 		webView.setBackgroundColor(shellColor(R.color.shell_background));
@@ -2594,7 +2619,7 @@ public class MainActivity extends Activity {
 			.replace("{{PRIMARY_LABEL}}", primaryLabel)
 			.replace("{{SECONDARY_HREF}}", secondaryHref)
 			.replace("{{SECONDARY_LABEL}}", secondaryLabel);
-		webView.loadDataWithBaseURL("https://dsh-remote.local/", html, "text/html", "utf-8", null);
+		webView.loadDataWithBaseURL("https://dsh-remote.local/", html, "text/html", "utf-8", "https://dsh-remote.local/");
 		webView.clearHistory();
 	}
 
@@ -2650,6 +2675,31 @@ public class MainActivity extends Activity {
 		if (Build.VERSION.SDK_INT >= 33
 			&& checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
 			requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIF_PERM);
+		}
+		if (!seamless) {
+			String shellKey = AppShellCache.serverKey(profile.id, "");
+			byte[] cachedHtml = AppShellCache.getHtml(appShellCacheDir(), shellKey);
+			if (cachedHtml != null) {
+				// 0ms 秒开：纯内存分配端口 + 预置证书指纹 + 第 0 帧直接加载缓存的真实 DSH App 壳。
+				List<ProfileStore.Profile> all = ProfileStore.list(prefs());
+				int preferred = profile.id.equals(prefs().getString(ProfileStore.KEY_TUNNEL_PROFILE, ""))
+					? prefs().getInt(ProfileStore.KEY_BOUND_PORT, 0) : 0;
+				if (VisitorFleet.assignPorts(all, profile.id, preferred)) ProfileStore.saveAll(prefs(), all);
+				ProfileStore.Profile assigned = profile;
+				for (ProfileStore.Profile item : all) {
+					if (profile.id.equals(item.id)) assigned = item;
+				}
+				final int port = assigned.bindPort > 0 ? assigned.bindPort : cfg.bindPort;
+				cfg.bindPort = port;
+				if (port >= 1) {
+					final String target = "https://127.0.0.1:" + port + "/";
+					seedTunnelFingerprint(profile.id, port, cfg.fingerprint);
+					final int instantGen = openGatewayInstant(target, profile.id, cachedHtml, shellKey);
+					requestFleet(false);
+					startInstantTunnelConnect(cfg, instantGen, profile.id, target, shellKey, cachedHtml);
+					return;
+				}
+			}
 		}
 		if (tvTunnelState != null) tvTunnelState.setText("正在检测隧道状态…");
 		// AND-07/AND-06：端口探测与协商必须在后台线程做——主线程 socket connect
@@ -2714,19 +2764,167 @@ public class MainActivity extends Activity {
 					showLocalShell(
 						UiState.CONNECTING,
 						"connecting",
-						"正在连接 DSH",
+						"HARNESS",
 						"正在建立安全隧道。",
 						"dsh-remote://app/retry",
 						"重新连接",
 						"",
 						""
 					);
-					setShellStage("正在建立隧道（frpc 打洞/建联）…"
+					setShellStage("正在建立隧道…"
 						+ (port == ProfileStore.BIND_PORT ? "" : "（端口 " + port + "）"));
 				}
 				waitAndOpen(cfg, generation, profile.id, seamless);
 			});
 		});
+	}
+
+	/** 0ms 秒开启动后的后台隧道建立 + 自动登录 + 静默 HTML 签名校验。 */
+	private void startInstantTunnelConnect(final VisitorConfig cfg, final int generation,
+			final String profileId, final String target, final String shellKey, final byte[] cachedHtml) {
+		final String cachedSig = AppShellCache.extractShellSignature(cachedHtml);
+		final long startMs = System.currentTimeMillis();
+		final long deadline = startMs + TunnelReady.TUNNEL_READY_TIMEOUT_MS;
+		final Object signal = new Object();
+		final boolean[] signaled = new boolean[1];
+		tunnelRevalidating = true;
+		runInBackground("instant-tunnel", () -> {
+			FrpcManager.setReadyListener(() -> {
+				synchronized (signal) {
+					signaled[0] = true;
+					signal.notifyAll();
+				}
+			});
+			boolean up = false;
+			int attempts = 0;
+			try {
+				while (!destroyed && System.currentTimeMillis() < deadline) {
+					if (generation != connectionGeneration || Thread.currentThread().isInterrupted()) break;
+					if (isLoopbackPortOpen(cfg.bindPort)) {
+						up = true;
+						break;
+					}
+					attempts++;
+					synchronized (signal) {
+						if (signaled[0]) {
+							signaled[0] = false;
+						} else {
+							try {
+								signal.wait(TunnelReady.nextDelayMs(attempts));
+							} catch (InterruptedException e) {
+								Thread.currentThread().interrupt();
+								break;
+							}
+							signaled[0] = false;
+						}
+					}
+				}
+			} finally {
+				FrpcManager.setReadyListener(null);
+			}
+			if (destroyed || generation != connectionGeneration) {
+				tunnelRevalidating = false;
+				return;
+			}
+			if (!up) {
+				tunnelRevalidating = false;
+				runOnUiThread(() -> {
+					if (destroyed || generation != connectionGeneration) return;
+					rememberVisibleServerDown();
+					setTunnelState("当前处于离线状态，已打开本地界面。");
+					if (webView != null) pushServerPicker(webView);
+				});
+				return;
+			}
+			PinnedFetch.LoginResult login = PinnedFetch.exchangeVisitorKey(
+				"https://127.0.0.1:" + cfg.bindPort + "/__dsh_remote__/login",
+				cfg.bindPort, profileId, certPinStore(), cfg.secretKey, cfg.fingerprint, deviceLoginName());
+			if (destroyed || generation != connectionGeneration) {
+				tunnelRevalidating = false;
+				return;
+			}
+			if (login.kind != PinnedFetch.LoginKind.OK) {
+				tunnelRevalidating = false;
+				final String message = login.kind == PinnedFetch.LoginKind.MISMATCH
+					? "访客密钥与电脑端不一致。"
+					: (login.kind == PinnedFetch.LoginKind.LOCKED
+						? "失败次数过多，请稍后再试。"
+						: (login.detail != null && login.detail.contains("证书")
+							? "网关证书与已保存的指纹不一致。"
+							: "当前未连上服务器，已保持离线界面。"));
+				runOnUiThread(() -> {
+					if (destroyed || generation != connectionGeneration) return;
+					rememberVisibleServerDown();
+					setTunnelState(message);
+					if (webView != null) pushServerPicker(webView);
+					if (login.kind == PinnedFetch.LoginKind.MISMATCH || login.kind == PinnedFetch.LoginKind.LOCKED) {
+						toast(message);
+					}
+				});
+				return;
+			}
+			revalidateLiveAppShell(target, "127.0.0.1", cfg.bindPort, profileId, shellKey, cachedSig, generation, false);
+		});
+	}
+
+	/** 后台拉取真实主文档并与本地秒开快照比对版本签名：一致则原地唤醒 WS，变更则平滑重载。 */
+	private void revalidateLiveAppShell(final String target, final String host, final int port,
+			final String profileId, final String shellKey, final String cachedSig,
+			final int generation, final boolean checkDirectAuth) {
+		try {
+			PinnedFetch.Result r = PinnedFetch.get(target, host, port, profileId, certPinStore(), "shell-reval");
+			if (r == null) {
+				if (checkDirectAuth && !destroyed && generation == connectionGeneration) {
+					int reach = handshake(host, port, true, tunnelDotGeneration);
+					runOnUiThread(() -> {
+						if (destroyed || generation != connectionGeneration) return;
+						if (reach > 0) {
+							// 网关在线但当前 Cookie 失效（需要重新配对/登录）。
+							instantMainHtml = null;
+							instantSessionBoot = false;
+							if (webView != null) webView.loadUrl(target);
+						} else {
+							rememberVisibleServerDown();
+							setTunnelState("当前处于离线状态，已打开本地界面。");
+							if (webView != null) pushServerPicker(webView);
+						}
+					});
+				} else if (!destroyed && generation == connectionGeneration) {
+					runOnUiThread(() -> {
+						if (destroyed || generation != connectionGeneration) return;
+						rememberVisibleServerDown();
+						if (webView != null) pushServerPicker(webView);
+					});
+				}
+				return;
+			}
+			if (destroyed || generation != connectionGeneration) return;
+			if (!AppShellCache.isCacheableAppHtml(r.body, r.contentType)) {
+				return;
+			}
+			AppShellCache.putHtml(appShellCacheDir(), shellKey, r.body, r.contentType);
+			lastCapturedShellKey = shellKey;
+			final String freshSig = AppShellCache.extractShellSignature(r.body);
+			final boolean upgraded = !cachedSig.isEmpty() && !freshSig.isEmpty() && !cachedSig.equals(freshSig);
+			runOnUiThread(() -> {
+				if (destroyed || generation != connectionGeneration || webView == null) return;
+				rememberOpenedServer(target);
+				if (upgraded) {
+					Log.i("dshr-perf", "检测到远端 DSH 前端版本更新，平滑刷新 shellKey=" + shellKey);
+					instantMainHtml = null;
+					instantSessionBoot = false;
+					webView.reload();
+				} else {
+					try {
+						webView.evaluateJavascript(StuckRescue.NUDGE_JS, null);
+					} catch (Exception ignored) {
+					}
+					pushServerPicker(webView);
+				}
+			});
+		} finally {
+			tunnelRevalidating = false;
+		}
 	}
 
 	/** activeOnly 时只留当前这台；否则按连接设置，默认挂上同一台中转上的其他服务器。 */
@@ -2744,11 +2942,12 @@ public class MainActivity extends Activity {
 		}
 		if (activeOnly && !TunnelService.isRunning()) return;
 		boolean sameFrps = !activeOnly && ProfileStore.preconnectSameFrps(prefs());
+		String scope = sameFrps ? TunnelService.SCOPE_SAME_FRPS : TunnelService.SCOPE_ACTIVE;
+		lastSyncedFleetKey = activeProfileId + "|" + stagingTunnelId + "|" + scope;
 		Intent svc = new Intent(this, TunnelService.class);
 		svc.setAction(TunnelService.ACTION_SYNC);
 		svc.putExtra(TunnelService.EXTRA_STAGING_PROFILE, stagingTunnelId);
-		svc.putExtra(TunnelService.EXTRA_FLEET_SCOPE, sameFrps
-			? TunnelService.SCOPE_SAME_FRPS : TunnelService.SCOPE_ACTIVE);
+		svc.putExtra(TunnelService.EXTRA_FLEET_SCOPE, scope);
 		try {
 			if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
 			else startService(svc);
@@ -3073,18 +3272,38 @@ public class MainActivity extends Activity {
 	 *                   T23-A：证书锁定按配置档身份比对，只有隧道路径才带得进去。
 	 */
 	private void openGateway(String url, String profileId) {
-		connectionGeneration += 1;
-		sessionHistoryRooted = false;
-		submittedHttpAuthThisConnection.clear();
 		final String target = url.trim();
-		activeProfileId = profileId == null ? "" : profileId;
-		serverPickerCapability = UUID.randomUUID().toString();
-		// T49：记下本轮网关的 host/port，供 ServiceWorkerClient 的可信取数通道限定范围。
+		final String pid = profileId == null ? "" : profileId;
 		Uri targetUri = Uri.parse(target);
-		activeGatewayHost = targetUri.getHost() == null ? "" : targetUri.getHost();
-		activeGatewayPort = targetUri.getPort() == -1
+		String host = targetUri.getHost() == null ? "" : targetUri.getHost();
+		int port = targetUri.getPort() == -1
 			? ("http".equals(targetUri.getScheme()) ? 80 : 443)
 			: targetUri.getPort();
+		// 直连节点秒开：已锁定证书且有本地 AppShellCache 快照时，第 0 帧直接进入真实 DSH App 界面。
+		if (pid.isEmpty() && !host.isEmpty() && "https".equalsIgnoreCase(targetUri.getScheme())) {
+			String pin = prefs().getString(CertPin.HOST_PREFIX + CertPin.hostKey(host, port), "");
+			String shellKey = AppShellCache.serverKey("", target);
+			byte[] cachedHtml = !TextUtils.isEmpty(pin)
+				? AppShellCache.getHtml(appShellCacheDir(), shellKey) : null;
+			if (cachedHtml != null) {
+				final int instantGen = openGatewayInstant(target, "", cachedHtml, shellKey);
+				final String cachedSig = AppShellCache.extractShellSignature(cachedHtml);
+				tunnelRevalidating = true;
+				runInBackground("instant-direct", () -> revalidateLiveAppShell(
+					target, host, port, "", shellKey, cachedSig, instantGen, true));
+				return;
+			}
+		}
+		connectionGeneration += 1;
+		sessionHistoryRooted = false;
+		instantMainHtml = null;
+		instantSessionBoot = false;
+		submittedHttpAuthThisConnection.clear();
+		activeProfileId = pid;
+		serverPickerCapability = UUID.randomUUID().toString();
+		// T49：记下本轮网关的 host/port，供 ServiceWorkerClient 的可信取数通道限定范围。
+		activeGatewayHost = host;
+		activeGatewayPort = port;
 		connectStartMs = System.currentTimeMillis();
 		// T60：一轮新连接尝试 = PinnedFetch 全部计数器的唯一清零点。
 		// 这样「首连（全部子资源都要走可信链）」与「二次进入（warm、几乎 0 传输）」
@@ -3105,12 +3324,12 @@ public class MainActivity extends Activity {
 		// T23-B：这一步起就把状态标签推进到「正在打开 DSH 页面…」。改前这里不动标签，
 		// 屏幕上会一直留着上一阶段的「隧道启动中（…3~10 秒）…」，直到 enterSession 才被
 		// 覆盖成「隧道运行中」——用户看到的过期文案正是「卡住了」的来源。
-		setTunnelState("正在打开 DSH 页面…（验证网关与设备授权）");
+		setTunnelState("正在打开 DSH 页面…");
 		showLocalShell(
 			UiState.CONNECTING,
 			"connecting",
-			"正在连接 DSH",
-			"正在验证网关和设备授权。",
+			"HARNESS",
+			"正在建立安全连接…",
 			"dsh-remote://app/retry",
 			"重新连接",
 			"",
@@ -3126,6 +3345,48 @@ public class MainActivity extends Activity {
 		webView.post(() -> {
 			if (uiState == UiState.CONNECTING && target.equals(activeUrl)) webView.loadUrl(target);
 		});
+	}
+
+	/** 0ms 秒开入口：不展示连接等待壳，直接向 WebView 供给本地已认证主文档快照并立即挂载真实 DSH 界面。 */
+	private int openGatewayInstant(String target, String profileId, byte[] cachedHtml, String shellKey) {
+		final int generation = ++connectionGeneration;
+		sessionHistoryRooted = false;
+		submittedHttpAuthThisConnection.clear();
+		activeProfileId = profileId == null ? "" : profileId;
+		localShellActive = false;
+		serverPickerCapability = UUID.randomUUID().toString();
+		Uri targetUri = Uri.parse(target);
+		activeGatewayHost = targetUri.getHost() == null ? "" : targetUri.getHost();
+		activeGatewayPort = targetUri.getPort() == -1
+			? ("http".equals(targetUri.getScheme()) ? 80 : 443)
+			: targetUri.getPort();
+		activeUrl = target;
+		instantMainHtml = cachedHtml;
+		instantMainServerKey = shellKey;
+		instantSessionBoot = true;
+		lastCapturedShellKey = shellKey;
+		failedMainFrameUrl = "";
+		connectStartMs = System.currentTimeMillis();
+		PinnedFetch.resetStats();
+		StaticDiskCache.resetStats();
+		passthroughMainDoc.set(0);
+		passthroughApi.set(0);
+		passthroughOther.set(0);
+		passthroughNonGet.set(0);
+		passthroughOrigin.set(0);
+		adaptProbeArms = 0;
+		adaptProbeWindowStartMs = 0L;
+		lastAdaptProbeArmMs = 0L;
+		adaptProbeCapLogged = false;
+		hideSettings();
+		if (webView != null) {
+			webView.setBackgroundColor(pageDark ? 0xFF141414 : Color.WHITE);
+			webView.setVisibility(View.VISIBLE);
+			Log.i("dshr-perf", "instantBoot t+0ms key=" + shellKey + " target=" + target + " htmlBytes=" + cachedHtml.length);
+			webView.loadUrl(target);
+		}
+		applySystemBars();
+		return generation;
 	}
 
 	private SharedPreferences prefs() {
@@ -3256,6 +3517,7 @@ public class MainActivity extends Activity {
 		int reqPort = uri.getPort() == -1 ? 443 : uri.getPort();
 		String profileId = activeProfileId;
 		boolean asset = isStaticCachePath(uri.getPath());
+		boolean shellAsset = asset || AppShellCache.isShellAssetPath(uri.getPath());
 		if (!host.equalsIgnoreCase(reqHost) || port != reqPort) {
 			// 另一台机器已安装 SW 时，no-cache 的静态包也要能用它自己的 pin 回源。
 			PendingGateway target = pendingGateway;
@@ -3266,11 +3528,19 @@ public class MainActivity extends Activity {
 			profileId = target.profileId;
 		}
 		File dir = asset ? staticCacheDir() : null;
-		if (asset && !bypass) {
-			StaticDiskCache.Hit hit = StaticDiskCache.get(dir, url);
-			if (hit != null) {
-				Log.i("dshr-perf", "swIntercept 落盘命中 bytes=" + hit.body.length + " url=" + url);
-				return webResourceResponse(hit.contentType, hit.cacheControl, hit.responseTime, hit.body, false);
+		String shellKey = AppShellCache.serverKey(profileId, "https://" + host + ":" + port + "/");
+		if (shellAsset && !bypass) {
+			if (asset) {
+				StaticDiskCache.Hit hit = StaticDiskCache.get(dir, url);
+				if (hit != null) {
+					Log.i("dshr-perf", "swIntercept 落盘命中 bytes=" + hit.body.length + " url=" + url);
+					return webResourceResponse(hit.contentType, hit.cacheControl, hit.responseTime, hit.body, false);
+				}
+			}
+			AppShellCache.Hit shellHit = AppShellCache.getAsset(appShellCacheDir(), shellKey, url);
+			if (shellHit != null) {
+				Log.i("dshr-perf", "swIntercept AppShellCache 命中 bytes=" + shellHit.body.length + " url=" + url);
+				return webResourceResponse(shellHit.contentType, "no-store", shellHit.responseTime, shellHit.body, true);
 			}
 		}
 		PinnedFetch.Result r = PinnedFetch.get(url, host, port, profileId, certPinStore(), "sw");
@@ -3278,6 +3548,9 @@ public class MainActivity extends Activity {
 		if (asset) {
 			StaticDiskCache.noteFetched(r.body.length);
 			StaticDiskCache.put(dir, url, r.body, r.contentType, bypass ? "no-store" : r.cacheControl, r.responseTime);
+		}
+		if (shellAsset && !bypass) {
+			AppShellCache.putAsset(appShellCacheDir(), shellKey, url, r.body, r.contentType);
 		}
 		Log.i("dshr-perf", "swIntercept 可信链供给子资源 bytes=" + r.body.length
 			+ " mime=" + r.contentType + " url=" + url);
@@ -3327,8 +3600,61 @@ public class MainActivity extends Activity {
 
 	/** 落盘目录名（相对 {@code getFilesDir()}）。 */
 	private static final String STATIC_CACHE_DIR = "static-cache";
+	private static final String APP_SHELL_CACHE_DIR = "app-shell";
 
 	private File staticCacheDir;
+	private File appShellDir;
+	private volatile byte[] instantMainHtml;
+	private volatile String instantMainServerKey = "";
+	private volatile String lastSyncedFleetKey = "";
+	private volatile String lastCapturedShellKey = "";
+	private volatile boolean instantSessionBoot = false;
+	private volatile boolean tunnelRevalidating = false;
+
+	private File appShellCacheDir() {
+		if (appShellDir == null) {
+			File d = new File(getFilesDir(), APP_SHELL_CACHE_DIR);
+			if (!d.isDirectory()) //noinspection ResultOfMethodCallIgnored
+				d.mkdirs();
+			appShellDir = d;
+		}
+		return appShellDir;
+	}
+
+	private String currentAppShellKey() {
+		if (!TextUtils.isEmpty(instantMainServerKey)) return instantMainServerKey;
+		return AppShellCache.serverKey(activeProfileId, activeUrl);
+	}
+
+	/**
+	 * 0ms 秒开主文档拦截：仅在显式预置了当前服务器的已认证 HTML 快照时，
+	 * 对同源 GET /（或 /index.html）一次性直接回填 200 HTML（不经网络）。
+	 * 消费后置空，保证后续显式 reload() 走真实网络。
+	 */
+	private WebResourceResponse interceptInstantMainFrame(WebResourceRequest request) {
+		if (request == null || request.getUrl() == null || !request.isForMainFrame()) return null;
+		if (!"GET".equalsIgnoreCase(request.getMethod())) return null;
+		if (StaticDiskCache.bypass(request.getRequestHeaders())) return null;
+		byte[] html = instantMainHtml;
+		if (html == null) return null;
+		Uri uri = request.getUrl();
+		String host = activeGatewayHost;
+		int port = activeGatewayPort;
+		if (host.isEmpty() || port <= 0 || !"https".equalsIgnoreCase(uri.getScheme())) return null;
+		String reqHost = uri.getHost() == null ? "" : uri.getHost();
+		int reqPort = uri.getPort() == -1 ? 443 : uri.getPort();
+		if (!host.equalsIgnoreCase(reqHost) || port != reqPort) return null;
+		String path = uri.getPath() == null ? "" : uri.getPath();
+		if (!path.isEmpty() && !"/".equals(path) && !"/index.html".equals(path)) return null;
+		instantMainHtml = null;
+		Map<String, String> headers = new HashMap<String, String>();
+		headers.put("Content-Type", "text/html; charset=utf-8");
+		headers.put("Cache-Control", "no-store");
+		headers.put("X-Content-Type-Options", "nosniff");
+		Log.i("dshr-perf", "instantMainFrame 命中 bytes=" + html.length + " url=" + uri);
+		return new WebResourceResponse("text/html", "utf-8", 200, "OK", headers,
+			new ByteArrayInputStream(html));
+	}
 	// 放行计数器：用来**证明**没拦到不该拦的东西（验收项 4）。非白名单一律回 0。
 	private final java.util.concurrent.atomic.AtomicInteger passthroughMainDoc =
 		new java.util.concurrent.atomic.AtomicInteger();
@@ -3434,12 +3760,20 @@ public class MainActivity extends Activity {
 		// ---- 到这里才接管 ----
 		final String url = uri.toString();
 		File dir = staticCacheDir();
+		String shellKey = currentAppShellKey();
 		// 路径白名单只控制取数通道。稳定 URL 和强制刷新必须经过 PinnedFetch 回源。
 		boolean bypass = StaticDiskCache.bypass(request.getRequestHeaders());
 		StaticDiskCache.Hit hit = bypass ? null : StaticDiskCache.get(dir, url);
 		if (hit != null) {
 			Log.i("dshr-perf", "静态落盘 命中 bytes=" + hit.body.length + " url=" + url);
 			return webResourceResponse(hit.contentType, hit.cacheControl, hit.responseTime, hit.body, true);
+		}
+		if (!bypass) {
+			AppShellCache.Hit shellHit = AppShellCache.getAsset(appShellCacheDir(), shellKey, url);
+			if (shellHit != null) {
+				Log.i("dshr-perf", "AppShellCache 命中 bytes=" + shellHit.body.length + " url=" + url);
+				return webResourceResponse(shellHit.contentType, "no-store", shellHit.responseTime, shellHit.body, true);
+			}
 		}
 		// 未命中：用**既有** PinnedFetch 取（复用它的 MAX_INFLIGHT 闸门、32 MB 硬顶、
 		// 45 s 总量预算与证书 pin 语义），落盘再返回。
@@ -3450,6 +3784,9 @@ public class MainActivity extends Activity {
 		}
 		StaticDiskCache.noteFetched(r.body.length);
 		StaticDiskCache.put(dir, url, r.body, r.contentType, bypass ? "no-store" : r.cacheControl, r.responseTime);
+		if (!bypass) {
+			AppShellCache.putAsset(appShellCacheDir(), shellKey, url, r.body, r.contentType);
+		}
 		Log.i("dshr-perf", "静态资源 取回 bytes=" + r.body.length + " mime=" + r.contentType
 			+ " url=" + url);
 		return webResourceResponse(r.contentType, r.cacheControl, r.responseTime, r.body, true);
@@ -3721,6 +4058,8 @@ public class MainActivity extends Activity {
 			public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
 				// 后台切换页走 WebView 自己的网络栈。前台 pin 属于当前这台机器，不能拿去拉下一台。
 				if (isStaging(view)) return null;
+				WebResourceResponse instant = interceptInstantMainFrame(request);
+				if (instant != null) return instant;
 				return interceptStaticAsset(request);
 			}
 
@@ -3769,6 +4108,7 @@ public class MainActivity extends Activity {
 					return;
 				}
 				if (view != webView) return;
+				localShellActive = isTrustedLocalShellUrl(url);
 				activePage = isSessionUrl(url) ? new SessionPage(false) : null;
 				if (activePage != null && (uiState == UiState.LOGIN || uiState == UiState.WEB)) {
 					setUiState(UiState.CONNECTING);
@@ -3812,6 +4152,9 @@ public class MainActivity extends Activity {
 				}
 				observeDocument(view, url, 200);
 				applyInsetsToPage(view);
+				if (isTrustedLocalShellUrl(url)) {
+					pushServerPicker(view);
+				}
 			}
 
 			@Override
@@ -5097,6 +5440,58 @@ public class MainActivity extends Activity {
 		syncServerPicker(view);
 	}
 
+	/**
+	 * 快速幂等注入：若当前文档已完整安装 hook，仅发送 <260B 检查并调 syncViewport()，
+	 * 避免每次唤醒/导航重复跨进程发送 439 KB mobile.js 字符串阻塞 UI 与渲染线程。
+	 */
+	private void injectMobileAdaptationIfNeeded(WebView view) {
+		if (view == null) return;
+		String probe = "(function(){try{"
+			+ "window.__DSHR_MOBILE__=Object.assign(window.__DSHR_MOBILE__||{},{device:'" + deviceMode()
+			+ "',chrome:false,ui:'kimi'});"
+			+ "if(window.__dshRemoteMobileInstalled===true&&typeof window.__dshRemoteAndroidMobile!=='undefined'){"
+			+ "var a=window.__dshRemoteAndroidMobile;if(typeof a.syncViewport==='function')a.syncViewport();"
+			+ "return '1';}"
+			+ "if(window.__dshRemoteMobileInstalled===true)window.__dshRemoteMobileInstalled=false;"
+			+ "return '0';}catch(e){return '0';}})()";
+		view.evaluateJavascript(probe, value -> {
+			if (destroyed || view != webView) return;
+			if (value != null && value.contains("1")) {
+				syncServerPicker(view);
+				return;
+			}
+			injectMobileAdaptation(view);
+		});
+	}
+
+	private static boolean isTrustedLocalShellUrl(String url) {
+		if (TextUtils.isEmpty(url)) return false;
+		try {
+			Uri uri = Uri.parse(url);
+			return "https".equalsIgnoreCase(uri.getScheme())
+				&& "dsh-remote.local".equalsIgnoreCase(uri.getHost());
+		} catch (Exception ignored) {
+			return false;
+		}
+	}
+
+	private volatile boolean localShellActive = false;
+
+	private boolean isLocalShellPickerAuthorized(String capability, WebView view) {
+		return !TextUtils.isEmpty(capability)
+			&& capability.equals(serverPickerCapability)
+			&& uiState == UiState.CONNECTING
+			&& view != null
+			&& isTrustedLocalShellUrl(view.getUrl());
+	}
+
+	private boolean isLocalShellPickerAuthorizedOnBridge(String capability) {
+		return !TextUtils.isEmpty(capability)
+			&& capability.equals(serverPickerCapability)
+			&& uiState == UiState.CONNECTING
+			&& localShellActive;
+	}
+
 	private void syncServerPicker(WebView view) {
 		if (!pushServerPicker(view)) return;
 		scheduleReachability();
@@ -5105,16 +5500,20 @@ public class MainActivity extends Activity {
 	/** @return 这次确实把菜单元数据写进了页面 */
 	private boolean pushServerPicker(WebView view) {
 		if (view == null) return false;
-		if (!ServerPicker.authorized(serverPickerCapability, serverPickerCapability,
-			isTabletClass(), uiState == UiState.WEB, view.getUrl(), activeGatewayHost, activeGatewayPort)) {
+		boolean localShell = isLocalShellPickerAuthorized(serverPickerCapability, view);
+		boolean gatewayAuth = ServerPicker.authorized(serverPickerCapability, serverPickerCapability,
+			isTabletClass(), uiState == UiState.WEB, view.getUrl(), activeGatewayHost, activeGatewayPort);
+		if (!localShell && !gatewayAuth) {
 			view.evaluateJavascript("(function(){var p=window.__dshRemoteServerPicker;if(p)p.destroy();})()", null);
 			return false;
 		}
 		try {
 			JSONObject snapshot = ServerPicker.snapshot(prefs(), serverPickerCurrent, activeGatewayHost, tunnelReachability);
 			if (serverSwitchInFlight) snapshot.put("switching", true);
-			String origin = new java.net.URI("https", null, activeGatewayHost,
-				activeGatewayPort == 443 ? -1 : activeGatewayPort, null, null, null).toString().toLowerCase(Locale.ROOT);
+			String origin = localShell
+				? "https://dsh-remote.local"
+				: new java.net.URI("https", null, activeGatewayHost,
+					activeGatewayPort == 443 ? -1 : activeGatewayPort, null, null, null).toString().toLowerCase(Locale.ROOT);
 			if (serverPickerJs == null) serverPickerJs = readRawTextStrict(R.raw.server_picker);
 			// evaluateJavascript 与导航可能交错：页面再次核对 origin，避免把 capability 注入另一站点。
 			view.evaluateJavascript("(function(){if(!document.body||location.origin!=="
@@ -5376,7 +5775,8 @@ public class MainActivity extends Activity {
 	}
 
 	private void switchServer(String kind, String id, String capability) {
-		if (!ServerPicker.authorized(capability, serverPickerCapability, isTabletClass(),
+		boolean localShell = isLocalShellPickerAuthorized(capability, webView);
+		if (!localShell && !ServerPicker.authorized(capability, serverPickerCapability, isTabletClass(),
 			uiState == UiState.WEB, webView == null ? null : webView.getUrl(), activeGatewayHost, activeGatewayPort)) {
 			rejectServerSwitch("当前页面无权切换服务器，请返回已连接的会话。");
 			return;
@@ -5387,7 +5787,7 @@ public class MainActivity extends Activity {
 				rejectServerSwitch("服务器配置已删除或不可用，请检查连接设置。");
 				return;
 			}
-			if (serverPickerCurrent != null && serverPickerCurrent.matches(profile)) { syncServerPicker(webView); return; }
+			if (!localShell && serverPickerCurrent != null && serverPickerCurrent.matches(profile)) { syncServerPicker(webView); return; }
 			if (serverSwitchInFlight) {
 				rejectServerSwitch("正在切换服务器，请稍候。");
 				return;
@@ -5402,7 +5802,7 @@ public class MainActivity extends Activity {
 				rejectServerSwitch("服务器配置已删除或不可用，请检查连接设置。");
 				return;
 			}
-			if (serverPickerCurrent != null && serverPickerCurrent.matches(node)) { syncServerPicker(webView); return; }
+			if (!localShell && serverPickerCurrent != null && serverPickerCurrent.matches(node)) { syncServerPicker(webView); return; }
 			if (serverSwitchInFlight) {
 				rejectServerSwitch("正在切换服务器，请稍候。");
 				return;
@@ -5701,6 +6101,7 @@ public class MainActivity extends Activity {
 		sessionHistoryRooted = false;
 		submittedHttpAuthThisConnection.clear();
 		activeProfileId = profileId == null ? "" : profileId;
+		localShellActive = false;
 		serverPickerCapability = UUID.randomUUID().toString();
 		Uri targetUri = Uri.parse(target);
 		activeGatewayHost = targetUri.getHost() == null ? "" : targetUri.getHost();
@@ -6391,41 +6792,34 @@ public class MainActivity extends Activity {
 		// 换了 URL 就是另一个文档，重新拿到「未失败」的起点。
 		failedMainFrameUrl = "";
 		activeUrl = url;
-		rememberOpenedServer(url);
-		injectMobileAdaptation(view);
+		if (!instantSessionBoot) {
+			rememberOpenedServer(url);
+		}
+		injectMobileAdaptationIfNeeded(view);
 		if (uiState == UiState.HOME || uiState == UiState.EDIT) return;
 		boolean alreadyInSession = uiState == UiState.WEB && sessionHistoryRooted;
 		// DIAG-30s：首次进入会话=用户看到可用界面的时刻，total 减去前面各段
 		// 即 DSH 前端启动+API 瀑布耗时。
 		if (!alreadyInSession && connectStartMs > 0) {
 			Log.i("dshr-perf", "enterSession t+"
-				+ (System.currentTimeMillis() - connectStartMs) + "ms url=" + url);
+				+ (System.currentTimeMillis() - connectStartMs) + "ms url=" + url
+				+ (instantSessionBoot ? " (instant)" : ""));
+		}
+		if (!instantSessionBoot && !alreadyInSession) {
+			captureLiveAppShellHtml(activeGatewayHost, activeGatewayPort, activeProfileId, url);
 		}
 		hideSettings();
 		setUiState(UiState.WEB);
 		syncServerPicker(view);
-		// T117：**配对成功的落点就是这里** —— 用户在配对页提交一次性码之后，网关用
-		// Set-Cookie 下发 dr_device（HttpOnly）并 302 到会话页，于是本方法在会话文档上被调用。
-		// 此刻立刻 flush 一次 WebView 的 cookie 存储：否则 cookie 只在内存里，
-		// "前台直接 force-stop（不经 onPause 那条 flush）"会让它整条丢掉 ⇒ 下次进来又落回配对页。
-		// 实测（本任务装置，2/2 复现）：改前强杀后点直连节点落 `__dsh_remote__/pair`；
-		// 加了这一句之后落会话页 `/`。flush() 是批量的、不阻塞调用线程，只在"进会话"这类
-		// 低频时刻调用，不做周期调用。
 		flushDeviceCookies("enterSession");
 		applySystemBars();
-		// T108：进会话是"一次进入"——开快档窗口（进会话后前 8s 按 500ms 跑，
-		// 保证「刚进页面就断」这一档与改前同速发现），并欠一次配色采样。
 		armProbeFastWindow(PROBE_FAST_WINDOW_MS);
-		// T94：进会话立刻只读采一次页面底色（否则首帧会先用退回色，等下一次轮询才纠正）。
 		requestPageBackground();
 		if (webView != null && webView.getVisibility() != View.VISIBLE) {
 			webView.setVisibility(View.VISIBLE);
 		}
 		if (alreadyInSession) {
 			applyInsetsToPage(view);
-			// T27-B：reload / 会话内导航此前在这里提前 return，自检再也排不上
-			// （实测重载后破坏效果 26.7s 未修复、自检日志 0 条）。此处补排：
-			// 页面刚重新加载，谁也不知道 hook 有没有收敛成功。
 			scheduleAdaptationProbe(view);
 			return;
 		}
@@ -6433,15 +6827,34 @@ public class MainActivity extends Activity {
 			sessionHistoryRooted = true;
 			view.clearHistory();
 		}
-		if (tvTunnelState != null) tvTunnelState.setText("隧道运行中");
+		if (tvTunnelState != null) tvTunnelState.setText(instantSessionBoot ? "正在连接…" : "隧道运行中");
 		view.postDelayed(() -> {
-			if (uiState == UiState.WEB) injectMobileAdaptation(view);
+			if (uiState == UiState.WEB) injectMobileAdaptationIfNeeded(view);
 		}, 1500);
 		view.postDelayed(() -> {
-			if (uiState == UiState.WEB) injectMobileAdaptation(view);
+			if (uiState == UiState.WEB) injectMobileAdaptationIfNeeded(view);
 		}, 4000);
 		scheduleAdaptationProbe(view);
 		applyInsetsToPage(view);
+	}
+
+	/** 首次真实网络进入会话后，异步保存已认证的主文档 HTML 快照，供下次 0ms 秒开与离线直入。 */
+	private void captureLiveAppShellHtml(final String host, final int port, final String profileId, final String pageUrl) {
+		if (TextUtils.isEmpty(host) || port <= 0) return;
+		final String rootUrl = "https://" + host + ":" + port + "/";
+		final String shellKey = AppShellCache.serverKey(profileId, rootUrl);
+		if (shellKey.isEmpty() || shellKey.equals(lastCapturedShellKey)) return;
+		final int gen = connectionGeneration;
+		runInBackground("capture-shell", () -> {
+			PinnedFetch.Result r = PinnedFetch.get(rootUrl, host, port, profileId, certPinStore(), "shell-cap");
+			if (r == null) return;
+			if (destroyed || gen != connectionGeneration) return;
+			if (AppShellCache.isCacheableAppHtml(r.body, r.contentType)) {
+				AppShellCache.putHtml(appShellCacheDir(), shellKey, r.body, r.contentType);
+				lastCapturedShellKey = shellKey;
+				Log.i("dshr-perf", "AppShellCache 已保存主文档快照 key=" + shellKey + " bytes=" + r.body.length);
+			}
+		});
 	}
 
 	/** 隧道仍在、WebView 还留着会话文档时，直接露出会话并补注入，禁止整页重载成官方栏。 */
@@ -6456,7 +6869,7 @@ public class MainActivity extends Activity {
 		// T94：回到仍存活的会话文档：底色沿用文档现值（不重置），补读一次即可。
 		requestPageBackground();
 		webView.setVisibility(View.VISIBLE);
-		injectMobileAdaptation(webView);
+		injectMobileAdaptationIfNeeded(webView);
 		applyInsetsToPage(webView);
 		scheduleAdaptationProbe(webView);
 		if (tvTunnelState != null) tvTunnelState.setText("隧道运行中");
@@ -6933,12 +7346,12 @@ public class MainActivity extends Activity {
 		showLocalShell(
 			UiState.CONNECTING,
 			"failed",
-			"无法打开 DSH",
+			"当前处于离线状态",
 			message,
 			"dsh-remote://app/retry",
 			"重新连接",
 			"dsh-remote://app/home",
-			"返回服务器列表"
+			"连接设置"
 		);
 	}
 
@@ -7123,6 +7536,9 @@ public class MainActivity extends Activity {
 				|| key.startsWith(KEY_HTTP_AUTH_REMEMBER_PREFIX)) editor.remove(key);
 		}
 		editor.apply();
+		AppShellCache.clearAll(appShellCacheDir());
+		lastCapturedShellKey = "";
+		instantMainHtml = null;
 		Toast.makeText(this, "本机授权已清除", Toast.LENGTH_SHORT).show();
 		showHome();
 	}
@@ -7821,7 +8237,8 @@ public class MainActivity extends Activity {
 		/** 浮层里的添加、编辑、删除。返回 JSON 字符串，失败原因给菜单自己显示。 */
 		@JavascriptInterface
 		public String editServer(String op, String payload, String capability) {
-			if (!ServerPicker.authorized(capability, serverPickerCapability, isTabletClass(),
+			boolean localShell = isLocalShellPickerAuthorizedOnBridge(capability);
+			if (!localShell && !ServerPicker.authorized(capability, serverPickerCapability, isTabletClass(),
 				uiState == UiState.WEB, webView == null ? null : activeUrl, activeGatewayHost, activeGatewayPort)) {
 				return "{\"ok\":false,\"error\":\"当前页面无权修改服务器\"}";
 			}
@@ -7836,7 +8253,16 @@ public class MainActivity extends Activity {
 				if (result.optBoolean("ok") && result.optBoolean("connect")) {
 					String kind = result.optString("kind");
 					String id = result.optString("id");
-					runOnUiThread(() -> connectEditedServer(kind, id));
+					runOnUiThread(() -> {
+						if (uiState == UiState.WEB) connectEditedServer(kind, id);
+						else if (ServerPicker.TUNNEL.equals(kind)) {
+							ProfileStore.Profile p = ProfileStore.get(prefs(), id);
+							if (p != null) connectProfile(p);
+						} else if (ServerPicker.DIRECT.equals(kind)) {
+							ProfileStore.DirectNode n = ServerPicker.findDirect(prefs(), id);
+							if (n != null) connectDirectNode(n);
+						}
+					});
 				} else if (result.optBoolean("ok")) {
 					runOnUiThread(() -> { if (webView != null) syncServerPicker(webView); });
 				}

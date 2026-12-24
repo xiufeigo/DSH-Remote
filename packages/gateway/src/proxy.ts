@@ -36,8 +36,82 @@ export interface Upstream {
 	authRetried?: boolean;
 }
 
+/** 上游明文 HTTP 持久连接池（进程级单例，keep-alive + 60s 保活）。 */
+const plainUpstreamAgent = new http.Agent({
+	keepAlive: true,
+	keepAliveMsecs: 60_000,
+	maxSockets: 256,
+	maxFreeSockets: 64,
+});
+
 /** 上游 HTTPS 自签证书专用 agent（进程级单例，keep-alive 复用）。 */
-const insecureUpstreamAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: true });
+const insecureUpstreamAgent = new https.Agent({
+	rejectUnauthorized: false,
+	keepAlive: true,
+	keepAliveMsecs: 60_000,
+	maxSockets: 256,
+	maxFreeSockets: 64,
+});
+
+/** 内容寻址不可变静态资产 RAM 压缩缓存（32 MB 有界 LRU，单文件 ≤ 4 MB）。 */
+const IMMUTABLE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const IMMUTABLE_CACHE_MAX_ENTRY_BYTES = 4 * 1024 * 1024;
+interface CachedAssetEntry {
+	headers: Record<string, string | string[]>;
+	body: Buffer;
+}
+const immutableAssetCache = new Map<string, CachedAssetEntry>();
+let immutableAssetCacheBytes = 0;
+
+function immutableCacheGet(key: string): CachedAssetEntry | undefined {
+	const entry = immutableAssetCache.get(key);
+	if (entry === undefined) return undefined;
+	// 刷新 LRU 顺序
+	immutableAssetCache.delete(key);
+	immutableAssetCache.set(key, entry);
+	return entry;
+}
+
+function immutableCacheSet(key: string, headers: Record<string, string | string[]>, body: Buffer): void {
+	if (body.length === 0 || body.length > IMMUTABLE_CACHE_MAX_ENTRY_BYTES) return;
+	const existing = immutableAssetCache.get(key);
+	if (existing !== undefined) {
+		immutableAssetCacheBytes -= existing.body.length;
+		immutableAssetCache.delete(key);
+	}
+	while (immutableAssetCacheBytes + body.length > IMMUTABLE_CACHE_MAX_BYTES && immutableAssetCache.size > 0) {
+		const oldestKey = immutableAssetCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		const oldest = immutableAssetCache.get(oldestKey);
+		if (oldest !== undefined) immutableAssetCacheBytes -= oldest.body.length;
+		immutableAssetCache.delete(oldestKey);
+	}
+	immutableAssetCache.set(key, { headers: { ...headers }, body });
+	immutableAssetCacheBytes += body.length;
+}
+
+function isImmutableAssetUrl(rawUrl: string | undefined): boolean {
+	const raw = String(rawUrl ?? "/");
+	const qIdx = raw.indexOf("?");
+	const pathname = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+	if (isApiPath(pathname)) return false;
+	if (HASHED_ASSET.test(pathname)) return true;
+	if ((pathname === "/plugins" || pathname === "/plugins/") && qIdx >= 0) {
+		const query = raw.slice(qIdx + 1);
+		return /(?:^|&)rev=[0-9a-f]{8,}(?:&|$)/i.test(query);
+	}
+	return false;
+}
+
+function canUseImmutableCache(req: IncomingMessage): boolean {
+	if (String(req.method ?? "GET").toUpperCase() !== "GET") return false;
+	if (req.headers["range"] !== undefined || req.headers["if-none-match"] !== undefined || req.headers["if-modified-since"] !== undefined) {
+		return false;
+	}
+	const reqCc = String(req.headers["cache-control"] ?? "").toLowerCase();
+	if (reqCc.includes("no-cache") || reqCc.includes("no-store")) return false;
+	return isImmutableAssetUrl(req.url);
+}
 
 const HOP_BY_HOP = new Set([
 	"connection",
@@ -277,6 +351,22 @@ export function proxyHttp(
 	/** DIAG-30s：慢请求（>2s）与上游 401 打点，定位手机端白屏卡在哪一跳。 */
 	log?: (line: string) => void,
 ): void {
+	const useAssetCache = canUseImmutableCache(req);
+	const preferredEnc = selectGatewayEncoding(req.headers["accept-encoding"]) ?? "identity";
+	const cacheKey = useAssetCache
+		? `${upstream.tls === true ? "https" : "http"}://${upstream.host}:${String(upstream.port)}${req.url ?? "/"}|enc=${preferredEnc}`
+		: "";
+	if (useAssetCache) {
+		const hit = immutableCacheGet(cacheKey)
+			?? (preferredEnc !== "identity"
+				? immutableCacheGet(`${upstream.tls === true ? "https" : "http"}://${upstream.host}:${String(upstream.port)}${req.url ?? "/"}|enc=identity`)
+				: undefined);
+		if (hit !== undefined && !res.destroyed && !res.writableEnded) {
+			res.writeHead(200, hit.headers);
+			res.end(hit.body);
+			return;
+		}
+	}
 	const headers = buildUpstreamHeaders(req, upstream);
 	const transport = upstream.tls === true ? https : http;
 	/** 上游响应头是否已到达；GW-04 的空闲超时只在此之前生效。 */
@@ -316,7 +406,9 @@ export function proxyHttp(
 				agent: insecureUpstreamAgent,
 				// IP 不能当 SNI（RFC 6066）。证书校验本来就是关掉的。
 				...(net.isIP(upstream.host) ? {} : { servername: upstream.host }),
-			} : {}),
+			} : {
+				agent: plainUpstreamAgent,
+			}),
 		},
 		(upstreamRes) => {
 			upstreamResponded = true;
@@ -419,6 +511,13 @@ export function proxyHttp(
 			if (!canInject) {
 				// DIAG-30s：哈希静态补 immutable（杀后台后冷启动读盘，不再全量拉）。
 				applyImmutableCache(req, status, outHeaders);
+				const upstreamCc = String(outHeaders["cache-control"] ?? "").toLowerCase();
+				const cacheableResponse = useAssetCache
+					&& status === 200
+					&& !EVENT_STREAM_CONTENT.test(contentType)
+					&& !upstreamCc.includes("no-store")
+					&& !upstreamCc.includes("private")
+					&& upstreamRes.headers["set-cookie"] === undefined;
 				// PERF-01：上游（回环 DSH）多半不压缩，手机隧道却很吃带宽。
 				// 可压缩静态由网关即时压一次再下发；已压/SSE/接口原样直通。
 				// REVIEW-01：变换字节必须剥 etag（上游 304/条件请求不得复用旧实体）。
@@ -432,6 +531,7 @@ export function proxyHttp(
 						outHeaders["vary"] = vary === ""
 							? "Accept-Encoding"
 							: (/accept-encoding/i.test(vary) ? vary : `${vary}, Accept-Encoding`);
+						const cachedHeaders = cacheableResponse ? { ...outHeaders } : undefined;
 						res.writeHead(status, outHeaders);
 						// REVIEW-01：Brotli 质量 4（默认 11 首字节慢、手机隧道下不划算）；
 						// 用 pipeline：任一段失败即销毁整链，绝不 end() 出截断包。
@@ -442,9 +542,66 @@ export function proxyHttp(
 							: encoding === "gzip"
 								? zlib.createGzip()
 								: zlib.createDeflate();
+						if (cacheableResponse && cachedHeaders !== undefined) {
+							const sink: Buffer[] = [];
+							let sinkBytes = 0;
+							let overflow = false;
+							compressor.on("data", (chunk: Buffer) => {
+								if (overflow) return;
+								sinkBytes += chunk.length;
+								if (sinkBytes > IMMUTABLE_CACHE_MAX_ENTRY_BYTES) {
+									overflow = true;
+									sink.length = 0;
+									return;
+								}
+								sink.push(chunk);
+							});
+							pipeline(upstreamRes, compressor, res, (err) => {
+								if (!err && !overflow && upstreamRes.complete && sinkBytes > 0) {
+									const body = Buffer.concat(sink, sinkBytes);
+									cachedHeaders["content-length"] = String(body.length);
+									immutableCacheSet(
+										`${upstream.tls === true ? "https" : "http"}://${upstream.host}:${String(upstream.port)}${req.url ?? "/"}|enc=${encoding}`,
+										cachedHeaders,
+										body,
+									);
+								}
+							});
+							return;
+						}
 						pipeline(upstreamRes, compressor, res, () => {});
 						return;
 					}
+				}
+				const rawEnc = String(outHeaders["content-encoding"] ?? "identity").toLowerCase() || "identity";
+				if (cacheableResponse && (rawEnc === "identity" || rawEnc === "br" || rawEnc === "gzip" || rawEnc === "deflate")) {
+					const cachedHeaders = { ...outHeaders };
+					const sink: Buffer[] = [];
+					let sinkBytes = 0;
+					let overflow = false;
+					upstreamRes.on("data", (chunk: Buffer) => {
+						if (overflow) return;
+						sinkBytes += chunk.length;
+						if (sinkBytes > IMMUTABLE_CACHE_MAX_ENTRY_BYTES) {
+							overflow = true;
+							sink.length = 0;
+							return;
+						}
+						sink.push(chunk);
+					});
+					res.writeHead(status, outHeaders);
+					pipeline(upstreamRes, res, (err) => {
+						if (!err && !overflow && upstreamRes.complete && sinkBytes > 0) {
+							const body = Buffer.concat(sink, sinkBytes);
+							cachedHeaders["content-length"] = String(body.length);
+							immutableCacheSet(
+								`${upstream.tls === true ? "https" : "http"}://${upstream.host}:${String(upstream.port)}${req.url ?? "/"}|enc=${rawEnc}`,
+								cachedHeaders,
+								body,
+							);
+						}
+					});
+					return;
 				}
 				res.writeHead(status, outHeaders);
 				// SSE 可能长时间没有第一条事件，客户端需要先收到建流响应头。
@@ -572,6 +729,9 @@ export function proxyHttp(
 		},
 	);
 
+	upstreamReq.on("socket", (s) => {
+		if (typeof s.setNoDelay === "function") s.setNoDelay(true);
+	});
 	// GW-04：上游请求空闲超时。Node 的 request.setTimeout 是 socket-idle 语义：
 	// 套接字上任何读写活动（包括缓慢上传的请求体）都会重置计时，只有上游真正
 	// 挂死（60s 内连响应头都没有）才触发 'timeout'；响应头一旦到达立即解除
@@ -814,6 +974,7 @@ export function proxyUpgrade(
 	if (upstream.sessionCookie !== undefined) lines.push(`cookie: ${upstream.sessionCookie}`);
 	lines.push("\r\n");
 
+	if (typeof socket.setNoDelay === "function") socket.setNoDelay(true);
 	const connectOptions = { host: upstream.host, port: upstream.port };
 	const upstreamSocket = upstream.tls === true
 		? tls.connect({
@@ -821,12 +982,14 @@ export function proxyUpgrade(
 			rejectUnauthorized: false,
 			...(net.isIP(upstream.host) ? {} : { servername: upstream.host }),
 		}, () => {
+			if (typeof upstreamSocket.setNoDelay === "function") upstreamSocket.setNoDelay(true);
 			upstreamSocket.write(lines.join("\r\n"));
 			if (head.length > 0) upstreamSocket.write(head);
 			socket.pipe(upstreamSocket);
 			upstreamSocket.pipe(socket);
 		})
 		: net.connect(connectOptions, () => {
+			if (typeof upstreamSocket.setNoDelay === "function") upstreamSocket.setNoDelay(true);
 			upstreamSocket.write(lines.join("\r\n"));
 			if (head.length > 0) upstreamSocket.write(head);
 			socket.pipe(upstreamSocket);

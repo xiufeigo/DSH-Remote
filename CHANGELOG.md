@@ -4,6 +4,28 @@
 
 ---
 
+## v0.3.0-rc.2.3（2026-12-24）极速秒开、离线直入、网关低延迟与官方 HARNESS 加载页
+
+- **Android 秒开与完全离线进 App**：
+  - 修复 `MainActivity.onDestroy()` 误清 `WebStorage.getInstance().deleteAllData()` 导致每次退出丢失 `localStorage`、`IndexedDB` 与 Service Worker `CacheStorage` 的问题（仅保留在用户显式「清除本机授权数据」中清空）。
+  - 新增 `AppShellCache`（16 MB 进程内热 LRU + 64 MB 磁盘持久化），缓存每台服务器最近一次已认证的主文档 HTML 快照（严格拒绝登录/配对/401 页）以及内容寻址静态包（`/assets/*-<hash>.*`、`/plugins?...&rev=<hex>`，跨服务器/端口共享）与壳静态资源，突破 DSH `0.3.0-rc.2` 默认下发 `Cache-Control: no-cache` 的限制，不改动既有 `StaticDiskCache` 契约。
+  - 已缓存的隧道/直连服务器启动时不再等待 `frpc` / `exchangeVisitorKey`：按需懒加载原生设置页，第 0 帧直接加载真实 DSH App 界面；后台异步建联并比对构建版本签名，一致则原地唤醒 WebSocket（零闪烁），升级则平滑重载，断网则保持完整可操作的离线界面与 `#dshr-server-picker`。
+- **官方 `HARNESS` 启动页与极简离线兜底页**：
+  - 重写 `android/app/src/main/res/raw/mobile_shell.html`，移除旧版「正在连接 DSH」加载页及自造仿 DSH 侧栏/输入框，仅保留 1:1 复刻 DSH 官方 `_boot_so0he_3` 的 `HARNESS` 字标与 `20×20` 弧形加载动画（深色背景对齐官方 `#151517`）；仅当首次从未连接过的新服务器断网且无 `AppShellCache` 快照时，在左上角通过 `#dshr-shell-picker-slot` 挂载原生 `#dshr-server-picker` 切换/添加/编辑服务器。
+  - 修复真机联调发现的四项问题：`AppShellCache.SHELL_REF` 兼容 DSH 0.3/0.4 相对路径（`./assets/...` 与 `plugins/??...&amp;rev=...`）；`fetchForServiceWorker` 补齐 `/favicon.svg`、`/manifest.webmanifest` 与 `/__dsh_remote__/dir-picker.js` 等壳资源缓存；`showLocalShell` 显式传入 `historyUrl="https://dsh-remote.local/"` 避免 `view.getUrl()` 返回 `about:blank`；新增线程安全 `localShellActive` 标记修复 `editServer` 在 `JavaBridge` 子线程调用 `webView.getUrl()` 导致的「无法保存，请稍后再试」。
+- **Xiaomi Pad 8 Pro 真机实测（连接真实 DSH `0.4.0-alpha.1`）**：
+  - 在线与离线冷启动（`am force-stop`）：`COLD TotalTime 237–266ms`（离线 `243ms`），命中 `AppShellCache` 主文档与核心静态包（`index-*.js` 459 KB、`index-*.css` 4 KB、`/favicon.svg`）；100% 离线冷启动仍完整呈现真实官方 `deepseek HARNESS` 界面并可展开 `#dshr-server-picker` 切换服务器。
+  - 后台 6s 唤醒（隔离夹具实测）：`HOT TotalTime 29ms`、`WaitTime 31ms`、`fullPageReload=false`、`mobileReinjectCount=0`；120Hz 手势 `gfxinfo`：`106` 帧、卡顿 `2 (1.89%)`、`p50=10ms`、`p90=10ms`、`p95=11ms`、`Slow UI thread=0`、`layoutDelta=0`。
+- **后台唤醒提速与 100% 1:1 跟手手势**：
+  - 新增 `injectMobileAdaptationIfNeeded()`：已安装 hook 的文档只发 `<260B` 检查与 `syncViewport()`，避免每次唤醒/导航重复跨进程发送约 438 KB `mobile.js`（单次 IPC 往返从 ~15 ms 降至 ~0.55 ms）。
+  - `onResume()` 避免无变化的重复 `TunnelService` 舰队同步，并将非关键可达性 SSL 探测延后 400 ms。
+  - 升级 `mobile-web.js` 官方左抽屉为 `translate3d` GPU 合成层 + `will-change` + 速度感知轻拂（flick）+ `transitionend` 交接；新增 Kimi 手机端全屏右侧栏 1:1 右滑跟手收起；全局补齐 `touch-action: manipulation` 消除点击延迟；优化 Kimi `MutationObserver`（`cleanStreamTarget` 短路与纯元素跳过）并将 `KIMI_CSS` 深色选择器从 `:has(body[data-ds-dark-theme])` 改为后代选择器（`bench-hook.mjs` `--mode=android --pace=flood --runs=3 --ticks=200 --msgs=300` 实测：`hook-light` `107.4ms → 104.2ms`，`ScriptDuration=7.7ms`；`hook-dark` `67.9ms → 59.8ms`，`LayoutCount=3`；`noopRoundTripMs=0.55ms` vs 全量重注入 `20.02ms`）。
+- **网关 O(1) 鉴权、`TCP_NODELAY` 与静态 RAM 压缩缓存**：
+  - `packages/gateway/src/store.ts` 增加内存 `byTokenHash` 索引与 `mtimeMs` 校验缓存，将每次请求的设备鉴权从定期读盘 + O(N) 扫描优化为 O(1) 内存查表。
+  - `packages/gateway/src/proxy.ts` 与 `server.ts` 新增明文 HTTP 上游 keep-alive `http.Agent` 连接池、全链路 HTTP/WebSocket `TCP_NODELAY`，以及 32 MB 内容寻址不可变静态资产 RAM 压缩缓存（`bench-gateway.mjs` 实测：`js.gatewayBr` p50 `1.656ms → 0.263ms`，p95 `4.492ms → 0.440ms`，空闲 6s 连接复用 `5.2ms → 4.42ms`）。
+
+---
+
 ## v0.3.0-rc.2.2（2026-12-15）平板会话居中与诊断浮钮修复
 
 - Android 远程页面隐藏 DSH 0.3 右下角的 NodeJS 诊断浮钮。平板会话正文和输入框恢复居中，空间不足时会话面板以浮层打开。升级桌面插件和网关后重开页面即可生效。

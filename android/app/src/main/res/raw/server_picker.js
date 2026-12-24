@@ -14,6 +14,7 @@
 	style.textContent = `
 #dshr-server-picker{flex:none!important;align-self:flex-start!important;flex-shrink:0;margin-bottom:8px;height:auto!important;max-height:none!important;overflow:visible!important}
 #dshr-server-picker[hidden],#dshr-server-menu[hidden]{display:none!important}
+#dshr-server-picker button,#dshr-server-menu button{touch-action:manipulation}
 #dshr-server-picker>button{box-sizing:border-box;width:100%;height:var(--dshr-picker-height,38px);border-radius:var(--dshr-picker-radius,12px);border:1px solid var(--dsw-alias-border-l3,#e5e5e5);background:var(--dsw-alias-button-elevated-fill,#fff);color:var(--dsw-alias-label-primary,#222);display:flex;align-items:center;gap:8px;padding:8px 16px;font:inherit;font-size:14px;cursor:pointer}
 #dshr-server-picker>button:hover,#dshr-server-menu button:hover{background:var(--dsw-alias-button-floating-hover,#f3f3f5)}
 #dshr-server-picker button:focus-visible,#dshr-server-menu button:focus-visible{outline:2px solid var(--dsw-alias-label-link,#7198ef);outline-offset:2px}
@@ -634,6 +635,8 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-delete,body[data-ds-dark
 
 	// Kimi 模式下插入到左侧栏「插件」上方（紧邻新会话下方）；否则沿用品牌行之后的直接兄弟。
 	function findAnchor() {
+		var shellSlot = document.getElementById('dshr-shell-picker-slot');
+		if (shellSlot) return { mode: 'shell-slot', node: shellSlot };
 		if (document.documentElement.classList.contains('dshr-kimi')) {
 			var nav = document.querySelector('[data-slot="sidebar"] nav');
 			if (nav) {
@@ -697,6 +700,21 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-delete,body[data-ds-dark
 		if (!anchor) {
 			clearObservedTargets();
 			root.remove();
+			return;
+		}
+		if (anchorMode === 'shell-slot') {
+			root.removeAttribute('data-dshr-kimi-nav');
+			root.removeAttribute('data-dshr-kimi-compact');
+			if (root.parentElement !== anchor) anchor.appendChild(root);
+			var slotHidden = getComputedStyle(anchor).display === 'none';
+			if (root.hidden !== slotHidden) root.hidden = slotHidden;
+			if (slotHidden) {
+				closeIfOpen();
+				return;
+			}
+			var slotLayout = 'width:auto;min-width:168px;max-width:260px;margin:0';
+			if (lastLayout !== slotLayout) { root.style.cssText = slotLayout; lastLayout = slotLayout; }
+			if (!menu.hidden) positionMenu();
 			return;
 		}
 		if (anchorMode === 'kimi-plugins' || anchorMode === 'kimi-nav-top') {
