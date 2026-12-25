@@ -570,11 +570,13 @@ try {
 		const column = center(document.querySelector('[data-conversation-content]'));
 		const offsets = () => ['article','footer'].map(tag => center(document.querySelector(tag)) - column);
 		const style = document.getElementById('dshr-android-session');
+		const cssText = style ? style.textContent || '' : '';
 		style.sheet.disabled = true;
 		const before = offsets();
 		style.sheet.disabled = false;
 		return { before, after: offsets(), probe: document.querySelector('[data-session-panel-probe]').offsetWidth,
-			inspector: !!document.querySelector('#inspector').offsetWidth, usage: !!document.querySelector('#usage').offsetWidth };
+			inspector: !!document.querySelector('#inspector').offsetWidth, usage: !!document.querySelector('#usage').offsetWidth,
+			hasSidebarFix: cssText.includes('[data-sidebar-list-area]') && cssText.includes('[data-sidebar-workspace-header]') && cssText.includes('overflow-y:visible!important') && cssText.includes('sidebar.settings') };
 	})()`);
 	console.log("tablet layout", tablet);
 	assert.ok(tablet.before.every(x => x < -100), "复现右侧预留导致的偏左");
@@ -582,6 +584,7 @@ try {
 	assert.equal(tablet.probe, 0);
 	assert.equal(tablet.inspector, false);
 	assert.equal(tablet.usage, true);
+	assert.equal(tablet.hasSidebarFix, true, "#dshr-android-session 须同步下发左侧栏防遮挡样式供存量 APK 生效");
 	ws.close();
 } finally {
 	child.kill("SIGKILL");

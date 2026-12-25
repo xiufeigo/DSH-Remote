@@ -615,6 +615,143 @@ window.__stream = function (ticks) {
 </html>`;
 }
 
+function buildSidebarScrollFixtureHtml(mode = "phone") {
+	return `<!doctype html>
+<html data-theme="light" style="--dshr-inset-top: 28px; --dshr-inset-bottom: 16px; --dshr-inset-left: 0px; --dshr-inset-right: 0px;">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DSH Sidebar Scroll Fixture</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  :root {
+    --dsw-specific-sidebar-fill: #f6f6f7;
+    --dsw-alias-bg-base: #ffffff;
+    --dsw-alias-label-primary: #1b1b1f;
+    --dsw-alias-label-secondary: #6e6e73;
+    --dsw-alias-label-tertiary: #81858c;
+    --dsw-alias-border-l3: rgba(0, 0, 0, 0.08);
+    --dsw-radius-md: 12px;
+    --dsw-radius-sm: 6px;
+    --dsh-scrollbar-width: 5px;
+  }
+  html, body, #root { height: 100%; margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  [data-slot] { display: contents; }
+  .frame { position: relative; display: grid; grid-template-columns: ${mode === "phone" ? "0px" : "280px"} minmax(0, 1fr) 0px; grid-template-rows: minmax(0, 1fr); height: 100%; overflow: hidden; background: var(--dsw-alias-bg-base); }
+  .frame[data-sidebar-drawer] { overflow: clip; }
+  .sidebar-col { grid-column: 1; grid-row: 1; min-width: 0; overflow: hidden; background: var(--dsw-specific-sidebar-fill); }
+  .frame[data-sidebar-drawer] .sidebar-col { position: absolute; grid-area: auto; inset: 0 auto 0 0; z-index: 71; width: 310px; }
+  .center-col { grid-column: 2; grid-row: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .main-panel { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+  .sb-root {
+    --dsh-sidebar-inline-padding: 8px;
+    --dsh-sidebar-row-padding: 12px;
+    --dsh-sidebar-label-gap: 6px;
+    --dsh-sidebar-paint-inset: 3px;
+    display: flex; flex-direction: column; height: 100%; width: ${mode === "phone" ? "310px" : "280px"};
+    padding: 6px var(--dsh-sidebar-inline-padding); background: var(--dsw-specific-sidebar-fill); font-size: 14px;
+  }
+  .logo-row { flex: none; display: flex; align-items: center; justify-content: space-between; height: 60px; padding: 8px 0 8px 8px; }
+  .new-session-row { flex: none; display: flex; margin: 0 4px 6px; }
+  .new-session-btn { flex: 1; height: 38px; border: 1px solid var(--dsw-alias-border-l3); border-radius: 12px; background: #fff; }
+  .scroll-region { margin-top: 4px; position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: size; }
+  .scroll-area {
+    flex: 1; min-height: 0; display: grid;
+    grid-template-columns: 4px minmax(0, 1fr) calc(var(--dsh-sidebar-inline-padding) - 2px);
+    grid-template-rows: 8px max-content 2px max-content;
+    align-content: start; margin-left: -4px; margin-right: calc(2px - var(--dsh-sidebar-inline-padding));
+    overflow-x: hidden; overflow-y: auto; container-type: scroll-state; scrollbar-width: none;
+  }
+  .scroll-area::-webkit-scrollbar { display: none; }
+  .scroll-area::before { content: ''; grid-column: 2; grid-row: 1; }
+  .scroll-area::after { content: ''; grid-column: 2; grid-row: 3; }
+  .scroll-fade { position: absolute; inset-inline: 0; bottom: 0; height: 24px; background: linear-gradient(to bottom, transparent, var(--dsw-specific-sidebar-fill)); pointer-events: none; }
+  .panel-list { grid-column: 2; grid-row: 2; flex: none; display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+  .panel-row { min-height: 32px; display: flex; align-items: center; padding: 5px 9px; border: 0; background: transparent; text-align: left; }
+  .region-area { grid-column: 2; grid-row: 4; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  .wb-root { --workspace-toolbar-height: 36px; position: relative; flex: none; max-height: 100cqh; min-height: 0; display: flex; flex-direction: column; }
+  .section-header { flex: none; display: flex; align-items: center; height: 36px; padding-left: 12px; border-radius: 12px; font-size: 13px; color: var(--dsw-alias-label-tertiary); }
+  .list-area {
+    flex: 1; min-height: 0; display: block;
+    margin-left: -4px; margin-right: calc(2px - var(--dsh-sidebar-inline-padding));
+    padding-left: 4px; padding-right: calc(var(--dsh-sidebar-inline-padding) - var(--dsh-scrollbar-width) - 2px);
+    overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable;
+  }
+  @container scroll-state(scrollable: bottom) {
+    .wb-root .list-area { overflow-y: hidden; }
+  }
+  .tree-body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+  .list { flex: 1; min-height: 0; overflow: visible; padding-bottom: 16px; }
+  .session-row { height: 32px; margin-top: 2px; display: flex; align-items: center; padding: 0 12px; border-radius: 12px; cursor: pointer; }
+  .overflow-btn { width: 100%; height: 28px; border: 0; background: transparent; text-align: left; padding: 0 12px 0 34px; font-size: 12px; color: var(--dsw-alias-label-tertiary); cursor: pointer; }
+  .foot-area { flex: none; display: flex; flex-direction: column; }
+  .notice-row { position: relative; height: 0; }
+  .notice-layer { position: absolute; inset-inline: 0; bottom: 0; z-index: 1; }
+  .notice-card { height: 96px; border-radius: 12px; background: #fff3cd; padding: 12px; font-size: 13px; }
+  .trigger-row { position: relative; flex: none; display: flex; align-items: center; width: 100%; margin: 4px 0; }
+  .avatar-btn { width: 100%; height: 44px; border: 0; border-radius: 12px; background: rgba(0, 0, 0, 0.04); display: flex; align-items: center; gap: 8px; padding: 6px; font-size: 14px; }
+</style>
+</head>
+<body>
+<script>
+window.__DSHR_MOBILE__ = { device: ${JSON.stringify(mode)}, chrome: false, ui: 'kimi' };
+window.__pickedSession = null;
+window.__expandedMore = 0;
+</script>
+<div id="root">
+  <div id="frame" class="frame" ${mode === "phone" ? "data-sidebar-drawer" : ""}>
+    <div class="sidebar-col">
+      <div data-slot="sidebar">
+        <div class="sb-root" ${mode === "phone" ? 'role="dialog" data-shortcut-modal="sidebar" aria-modal="true"' : ""}>
+          <div class="logo-row" data-window-drag="true"><span>deepseek HARNESS</span><button type="button" data-sidebar-toggle>«</button></div>
+          <div class="new-session-row"><button type="button" class="new-session-btn">新会话</button></div>
+          <div class="scroll-region" id="scroll-region">
+            <div class="scroll-area" id="scroll-area" data-sidebar-scrollport="">
+              <nav class="panel-list" aria-label="全局面板">
+                <button type="button" class="panel-row" data-nav-id="plugins">插件</button>
+                <button type="button" class="panel-row" data-nav-id="automations">自动化任务</button>
+                <button type="button" class="panel-row" data-nav-id="more">更多</button>
+              </nav>
+              <div class="region-area">
+                <div data-slot="sidebar.workspaces">
+                  <div class="wb-root" id="wb-root">
+                    <div class="section-header" id="ws-header" data-sidebar-workspace-header="">
+                      <span>工作区</span>
+                      <input type="text" tabindex="-1" style="width:0;border:0;padding:0;opacity:0;" aria-hidden="true">
+                    </div>
+                    <div class="list-area" id="list-area" data-sidebar-list-area="">
+                      <div class="tree-body">
+                        <div class="list" role="tree">
+                          ${Array.from({ length: 25 }, (_, i) => `<div class="session-row" role="treeitem" id="sess-${i + 1}" data-row-key="s:${i + 1}" onclick="window.__pickedSession=${i + 1}">会话 #${i + 1}</div>`).join("")}
+                          <button type="button" class="overflow-btn" id="overflow-more" onclick="window.__expandedMore += 1">展开其余 4 个会话</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <span class="scroll-fade" id="scroll-fade" aria-hidden="true"></span>
+          </div>
+          <div class="foot-area" id="foot-area">
+            <div data-slot="sidebar.footer.action"></div>
+            <div data-slot="sidebar.settings">
+              <div class="notice-row" id="notice-row"><div class="notice-layer"><div data-slot="settings.notice" id="notice-slot"></div></div></div>
+              <div class="trigger-row"><button type="button" class="avatar-btn" id="avatar-bar">又在睡觉的大笨猫</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="center-col"><div class="main-panel"><div data-slot="main"><header data-window-drag="true">Main</header></div></div></div>
+  </div>
+</div>
+<script src="/packages/gateway/assets/mobile-web.js"></script>
+<script src="/android/app/src/main/res/raw/server_picker.js"></script>
+</body>
+</html>`;
+}
+
 const server = createServer((req, res) => {
 	const u = new URL(req.url || "/", "http://127.0.0.1");
 	if (u.pathname === "/fixture") {
@@ -622,6 +759,12 @@ const server = createServer((req, res) => {
 		const collapsed = u.searchParams.get("collapsed") === "1";
 		res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
 		res.end(buildFixtureHtml(mode, collapsed));
+		return;
+	}
+	if (u.pathname === "/fixture-sidebar-scroll") {
+		const mode = u.searchParams.get("mode") === "tablet" ? "tablet" : "phone";
+		res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+		res.end(buildSidebarScrollFixtureHtml(mode));
 		return;
 	}
 	if (u.pathname === "/packages/gateway/assets/mobile-web.js") {
@@ -1258,6 +1401,112 @@ try {
 	assert.equal(globalFallback.attr, false, "无会话顶栏的全局页不得再保留 data-dshr-header-opener");
 	assert.equal(globalFallback.vis, "visible", "全局页上原生 [data-shell-leading] 必须恢复可见");
 	console.log("  ok  手机端对称标题前展开按钮、抽屉服务器菜单、全屏右栏、返回键与全局页回退通过");
+
+	// ====== 3. 左侧栏双层滚动合并：触控滑到底点击末尾 Session 与账号提示卡防遮挡 ======
+	await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+	const touchDragVertical = async (x, fromY, toY) => {
+		await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: fromY }] });
+		for (let s = 1; s <= 10; s++) {
+			const y = Math.round(fromY + (toY - fromY) * (s / 10));
+			await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y }] });
+			await wait(16);
+		}
+		await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+		await wait(120);
+	};
+
+	for (const cfg of [
+		{ mode: "phone", width: 390, height: 844, dpr: 2.75 },
+		{ mode: "tablet", width: 1280, height: 800, dpr: 2 },
+	]) {
+		await cdp.send("Emulation.setDeviceMetricsOverride", {
+			width: cfg.width, height: cfg.height, deviceScaleFactor: cfg.dpr, mobile: true,
+		});
+		await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/fixture-sidebar-scroll?mode=${cfg.mode}` });
+		await wait(300);
+
+		// 负向对照：禁用 Kimi 样式并模拟无 scroll-state 交接（类似 Chrome 124 WebView）时，
+		// 仅滚内层 [data-sidebar-list-area] 到底后，末尾会话被压在头像栏下方。
+		const neg = await cdp.evalJs(`(() => {
+			const st = document.querySelector('style[data-dshr-kimi-css]');
+			if (st) st.sheet.disabled = true;
+			const sa = document.getElementById('scroll-area');
+			const la = document.getElementById('list-area');
+			sa.scrollTop = 0;
+			la.scrollTop = 99999;
+			const av = document.getElementById('avatar-bar').getBoundingClientRect();
+			const last = document.getElementById('sess-25').getBoundingClientRect();
+			const more = document.getElementById('overflow-more').getBoundingClientRect();
+			if (st) st.sheet.disabled = false;
+			la.scrollTop = 0;
+			return { lastBottom: Math.round(last.bottom), moreBottom: Math.round(more.bottom), avatarTop: Math.round(av.top) };
+		})()`);
+		assert.ok(neg.lastBottom > neg.avatarTop && neg.moreBottom > neg.avatarTop,
+			`${cfg.mode} 负向对照应复现底部会话被头像栏遮挡: ${JSON.stringify(neg)}`);
+
+		// 正向验收：启用修复后，单次触控上滑到底即可完全露出并点击最底部会话与「展开其余 4 个会话」
+		await touchDragVertical(120, Math.round(cfg.height * 0.78), 160);
+		await wait(120);
+		const pos = await cdp.evalJs(`(() => {
+			const sr = document.getElementById('scroll-region').getBoundingClientRect();
+			const hdr = document.getElementById('ws-header').getBoundingClientRect();
+			const fade = document.getElementById('scroll-fade').getBoundingClientRect();
+			const av = document.getElementById('avatar-bar').getBoundingClientRect();
+			const lastEl = document.getElementById('sess-25');
+			const moreEl = document.getElementById('overflow-more');
+			const last = lastEl.getBoundingClientRect();
+			const more = moreEl.getBoundingClientRect();
+			const hitLast = document.elementFromPoint(last.left + 40, last.top + last.height / 2);
+			const hitMore = document.elementFromPoint(more.left + 40, more.top + more.height / 2);
+			if (hitLast) hitLast.click();
+			if (hitMore) hitMore.click();
+			return {
+				hdrTop: Math.round(hdr.top),
+				srTop: Math.round(sr.top),
+				lastBottom: Math.round(last.bottom),
+				moreBottom: Math.round(more.bottom),
+				fadeTop: Math.round(fade.top),
+				avatarTop: Math.round(av.top),
+				hitLastId: hitLast ? hitLast.id : null,
+				hitMoreId: hitMore ? hitMore.id : null,
+				picked: window.__pickedSession,
+				expandedMore: window.__expandedMore,
+			};
+		})()`);
+		assert.ok(Math.abs(pos.hdrTop - pos.srTop) <= 1, `${cfg.mode} 工作区标题须吸顶: ${JSON.stringify(pos)}`);
+		assert.ok(pos.lastBottom < pos.fadeTop && pos.moreBottom < pos.fadeTop && pos.moreBottom < pos.avatarTop,
+			`${cfg.mode} 末尾会话与展开按钮须完全高于渐变层与头像栏: ${JSON.stringify(pos)}`);
+		assert.equal(pos.hitLastId, "sess-25", `${cfg.mode} 最底部会话中心点须命中会话本身而非头像栏: ${JSON.stringify(pos)}`);
+		assert.equal(pos.hitMoreId, "overflow-more", `${cfg.mode} 「展开其余 4 个会话」中心点须命中按钮本身: ${JSON.stringify(pos)}`);
+		assert.equal(pos.picked, 25);
+		assert.equal(pos.expandedMore, 1);
+
+		// 账号提示卡在场时，.noticeRow 须进入文档流把列表顶起，避免压住底部会话
+		await cdp.evalJs(`(() => {
+			window.__pickedSession = null;
+			const slot = document.getElementById('notice-slot');
+			slot.innerHTML = '<div class="notice-card" id="notice-card">账号余额提醒</div>';
+			document.getElementById('scroll-area').scrollTop = 99999;
+		})()`);
+		await wait(120);
+		const withNotice = await cdp.evalJs(`(() => {
+			const card = document.getElementById('notice-card').getBoundingClientRect();
+			const sr = document.getElementById('scroll-region').getBoundingClientRect();
+			const more = document.getElementById('overflow-more').getBoundingClientRect();
+			const last = document.getElementById('sess-25').getBoundingClientRect();
+			const hitLast = document.elementFromPoint(last.left + 40, last.top + last.height / 2);
+			return {
+				srBottom: Math.round(sr.bottom),
+				cardTop: Math.round(card.top),
+				moreBottom: Math.round(more.bottom),
+				hitLastId: hitLast ? hitLast.id : null,
+			};
+		})()`);
+		assert.ok(withNotice.srBottom <= withNotice.cardTop + 1 && withNotice.moreBottom <= withNotice.cardTop + 1,
+			`${cfg.mode} 账号提示卡须进入文档流，不得遮挡底部会话: ${JSON.stringify(withNotice)}`);
+		assert.equal(withNotice.hitLastId, "sess-25", `${cfg.mode} 有提示卡时末尾会话仍须可点击: ${JSON.stringify(withNotice)}`);
+	}
+	console.log("  ok  手机与平板左侧栏单层滚动、触控滑到底点击末尾 Session 与账号提示卡防遮挡通过");
 
 	cdp.ws.close();
 	console.log(`\n官方会话页 + 对称标题前展开按钮 UI 全部自测通过，截图保存在：${shotDir}`);

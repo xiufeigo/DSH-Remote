@@ -4,6 +4,21 @@
 
 ---
 
+## 待发布
+
+- **修复 Android 端左侧栏底部头像栏遮挡末尾 Session（滑到底仍无法点击）**：
+  - **现象与根因**：
+    1. 官方 DSH `SidebarRoot` + `WorkspaceBrowser` 在 `.scrollRegion`（`container-type: size`）内嵌套了两层纵向滚动区：外层 `[data-sidebar-scrollport]`（顶部含 `<nav>` 与 Android 注入的 `#dshr-server-picker`）与内层 `[data-sidebar-list-area]`（靠 `@container scroll-state(scrollable: bottom)` 切换 `overflow-y`），且官方 `scroll-handoff.ts` 仅监听鼠标 `wheel`、没有触控交接。在 `< Chrome 133` 的 Android WebView（不支持 `scroll-state`）中，内层列表被顶部导航往下顶出 `.scrollRegion`，滑到底后底部 `~162px` 会话仍压在头像栏背后；在 `Chrome 133+` 中，下拉 `工作区` 标题或单次触控滑到底也会让内层重新被锁在头像栏后方。
+    2. 官方 `.scrollFade` 高 `24px` 而列表 `padding-bottom` 仅 `16px`，底部末尾项紧贴头像栏；账号通知行 `.noticeRow` 为 `height: 0` + `position: absolute`，出现时直接悬浮盖住底部会话。
+    3. Android 手机分支 `readInsetCssPx()`（API >= 30）漏了对 `WindowInsets.Type.tappableElement().bottom` 取 `Math.max`；移动浏览器/Edge 路径 `html.dshr-mobile` 的展开/拖拽态 `[data-dshr-sidebar-col]` 漏了 `padding-bottom`。
+  - **修法与生效方式**：
+    - `packages/gateway/assets/mobile-web.js`（同步至 `android/app/src/main/res/raw/mobile.js`）：在 `html.dshr-kimi` 与 `html.dshr-mobile` 下将左侧栏合并为外层 `[data-sidebar-scrollport]` 单层原生触控滚动，`[data-sidebar-workspace-header]` 设为 `position: sticky; top: 0` 吸顶并封住亚像素顶缝，`[data-sidebar-list-area]` 展开并增加 `padding-bottom: 24px`（叠加原 `16px` 共 `40px`），账号通知行回归文档流；同步为 `html.dshr-mobile` 展开/拖拽态 `[data-dshr-sidebar-col]` 补齐 `padding-bottom`。
+    - `packages/gateway/src/pwa.ts`：在 `#dshr-android-session` 中同步下发 `html.dshr-kimi` 防遮挡规则，更新桌面网关/插件后存量已安装 APK 无需重装即可生效。
+    - `android/app/src/main/java/top/d1studio/dshremote/MainActivity.java`：手机端 `readInsetCssPx()` 补齐 `tappableElement().bottom` 兜底（重打 APK 后对离线与直连场景生效）。
+  - **测试**：`scripts/test-kimi-ui.mjs` 新增手机/平板左侧栏双层滚动负向对照与单次触控滑到底点击最末会话及账号提示卡防遮挡回归；`scripts/test-official-shell.mjs` 补齐 `#dshr-android-session` 规则断言。
+
+---
+
 ## v0.3.0-rc.2.3（2026-12-24）极速秒开、离线直入、网关低延迟与官方 HARNESS 加载页
 
 - **Android 秒开与完全离线进 App**：

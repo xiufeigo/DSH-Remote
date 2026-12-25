@@ -119,6 +119,13 @@ const ANDROID_SESSION_CSS = [
 	'html.dshr-kimi button[aria-haspopup="menu"][aria-label*="NodeJS"][aria-label*="CPU"]{display:none!important}',
 	'html[data-dshr-kimi-mode="tablet"] [data-conversation-content]{--dsh-chat-end-reserve:0px!important}',
 	'html[data-dshr-kimi-mode="tablet"] [data-session-panel-probe]{--dsh-session-panel-reserve-room:0px!important}',
+	'html.dshr-kimi [data-sidebar-scrollport] [data-slot="sidebar.workspaces"]>div{max-height:none!important;height:auto!important}',
+	'html.dshr-kimi [data-sidebar-scrollport] [data-slot="sidebar.workspaces"]>div:has(>[data-sidebar-workspace-header] input[tabindex="0"]){min-height:100cqh!important}',
+	'html.dshr-kimi [data-sidebar-scrollport] [data-sidebar-workspace-header]{position:sticky!important;top:0!important;z-index:3!important;border-radius:0!important;background:var(--dsw-specific-sidebar-fill,var(--dshr-shell-canvas,#f6f6f7))!important;box-shadow:0 -2px 0 var(--dsw-specific-sidebar-fill,var(--dshr-shell-canvas,#f6f6f7))!important}',
+	'html.dshr-kimi[data-dshr-dark="1"] [data-sidebar-scrollport] [data-sidebar-workspace-header],html.dshr-kimi body[data-ds-dark-theme] [data-sidebar-scrollport] [data-sidebar-workspace-header]{background:var(--dsw-specific-sidebar-fill,var(--dshr-shell-canvas,#18181a))!important;box-shadow:0 -2px 0 var(--dsw-specific-sidebar-fill,var(--dshr-shell-canvas,#18181a))!important}',
+	'html.dshr-kimi [data-sidebar-scrollport] [data-sidebar-list-area]{overflow-y:visible!important;max-height:none!important;height:auto!important;scrollbar-gutter:auto!important;padding-right:calc(var(--dsh-sidebar-inline-padding,8px) - 2px)!important;padding-bottom:24px!important}',
+	'html.dshr-kimi [data-slot="sidebar.settings"]>div:not(:last-child):not([hidden]){height:auto!important}',
+	'html.dshr-kimi [data-slot="sidebar.settings"]>div:not(:last-child):not([hidden])>div{position:static!important}',
 ].join("");
 
 /** 生成注入到上游 HTML <head> 的标记块（官方 manifest 之外的补充项）。 */

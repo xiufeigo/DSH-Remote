@@ -5306,6 +5306,7 @@ public class MainActivity extends Activity {
 			if (Build.VERSION.SDK_INT >= 30) {
 				topPx = insets.getInsets(WindowInsets.Type.statusBars()).top;
 				bottomPx = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+				bottomPx = Math.max(bottomPx, insets.getInsets(WindowInsets.Type.tappableElement()).bottom);
 				leftPx = insets.getInsets(WindowInsets.Type.navigationBars()).left;
 				rightPx = insets.getInsets(WindowInsets.Type.navigationBars()).right;
 			} else {
