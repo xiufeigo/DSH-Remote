@@ -6,7 +6,7 @@ DSH-Remote：让手机访问本机 DSH Desktop 的旁路网关。pnpm monorepo�
 
 - `packages/gateway/`：网关（HTTPS 反代 + 认证 + frp 托管）。`assets/mobile-web.js` 是移动 hook 的唯一源。
 - `packages/plugin/`：DSH Cordis 插件。`lib/client.js` 是入库的构建产物（`pnpm -C packages/plugin build`，CI 要求重建后无 diff）。
-- `android/`：Java 壳 App，手工工具链（`android/build.ps1`，无 Gradle）。
+- `android/`：Kotlin/Compose Native 前端 + Java WebView/隧道壳。默认经 `android/build.ps1` 委托 Gradle/AGP；`-LegacyManual` 仅保留手工工具链紧急回退。
 - `scripts/`：全部测试与运维脚本；`scratch/` 不入库，放实验与证据。
 
 ## 验证命令

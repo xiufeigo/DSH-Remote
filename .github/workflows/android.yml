@@ -1,5 +1,5 @@
-# Android 壳 App 构建：复用 android/build.ps1（无 Gradle 手工工具链）。
-# ubuntu runner 预装 pwsh 与 Android SDK；JDK 由官方 action 提供，与本地同一套版本要求。
+# Android 壳 App 构建：android/build.ps1 默认委托 Gradle/AGP（LegacyManual 仅紧急回退）。
+# ubuntu runner 预装 pwsh 与 Android SDK；JDK/Gradle 由官方 actions 提供，与本地同一套版本要求。
 name: android-apk
 
 on:
@@ -32,6 +32,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Gradle 8.11.1（build-gradle-spike.ps1 从 PATH 获取并严格验版）
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
       # T49：build.ps1 现在还要把 packages/gateway/src/pwa.ts 的 renderServiceWorker()
       # 渲染成 res/raw/dsh_sw.js（SW 脚本本地供给，单一源在 pwa.ts）⇒ 必须有 node>=24
       # 才能直接 import .ts。runner 自带的 node 不足以 import .ts，故显式安装。
@@ -56,7 +61,7 @@ jobs:
       - name: 验证静态缓存、登录页识别与切换服务器
         run: pwsh -NoProfile -File android/test-cache-session.ps1
 
-      - name: 构建签名 APK（自动下载 frpc android_arm64 打包）
+      - name: 构建签名 APK（Gradle/AGP；build.ps1 自动校验并准备 frpc）
         working-directory: android
         env:
           ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}

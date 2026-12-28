@@ -59,6 +59,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Gradle 8.11.1（build-gradle-spike.ps1 从 PATH 获取并严格验版）
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
       # runner 预装 Android SDK（ANDROID_HOME 指向 /usr/local/lib/android/sdk）。
       # 不再用 android-actions/setup-android@v3：Node 24 强升后它内部接受 SDK 许可
       # 的步骤会直接崩（2026-09 实测 exit 1），预装 sdkmanager 即够用。
