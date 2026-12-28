@@ -1,0 +1,39 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://dsh-remote.local/contracts/v1/error.schema.json",
+	"title": "DSH Remote Native API v1 error",
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["ok", "error"],
+	"properties": {
+		"ok": { "const": false },
+		"error": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["code", "message"],
+			"properties": {
+				"code": {
+					"enum": [
+						"cross-origin-rejected",
+						"internal-error",
+						"invalid-request",
+						"invalid-session-id",
+						"method-not-allowed",
+						"not-found",
+						"rate-limited",
+						"unauthenticated",
+						"upstream-http-error",
+						"upstream-invalid-response",
+						"upstream-rpc-error",
+						"upstream-rpc-unavailable",
+						"upstream-timeout",
+						"upstream-unauthorized",
+						"upstream-unavailable",
+						"writes-disabled"
+					]
+				},
+				"message": { "type": "string" }
+			}
+		}
+	}
+}

@@ -1,0 +1,40 @@
+{
+	"ok": true,
+	"apiVersion": "v1",
+	"sessionId": "session-one",
+	"type": "question",
+	"clientId": "fixture-client",
+	"eventId": "question-event-1",
+	"questions": [
+		{
+			"id": "single",
+			"header": "Single",
+			"question": "Choose one target",
+			"multiSelect": false,
+			"options": [
+				{ "label": "Android", "description": "Native app" },
+				{ "label": "Web" }
+			]
+		},
+		{
+			"id": "multi",
+			"question": "Choose components",
+			"multiSelect": true,
+			"options": [{ "label": "Kotlin" }, { "label": "Compose" }, { "label": "FRPC" }]
+		},
+		{
+			"id": "custom",
+			"question": "Add a custom note",
+			"multiSelect": false,
+			"options": []
+		},
+		{
+			"id": "plan",
+			"question": "Review the plan",
+			"detail": "# Plan\nBuild the native UI",
+			"multiSelect": false,
+			"options": [{ "label": "Approve plan" }, { "label": "Revise plan" }],
+			"planReview": { "approve": "Approve plan", "callId": "call" }
+		}
+	]
+}

@@ -1,0 +1,11 @@
+{
+	"ok": true,
+	"apiVersion": "v1",
+	"hostWritable": true,
+	"mutationsEnabled": false,
+	"namespaces": [
+		{ "ns": "native-settings", "autoGenerate": true, "revision": 7, "userOverride": true, "secretCount": 1 },
+		{ "ns": "custom-settings", "autoGenerate": false, "revision": 3, "userOverride": false, "secretCount": 0 }
+	],
+	"count": 2
+}

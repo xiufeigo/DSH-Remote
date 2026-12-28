@@ -1,0 +1,10 @@
+{
+	"ok": true,
+	"apiVersion": "v1",
+	"sessionId": "session-one",
+	"receiptId": "22222222-2222-4222-8222-222222222222",
+	"kind": "file",
+	"attachmentId": "attachment-file-upload",
+	"name": "notes.txt",
+	"bytes": 42
+}

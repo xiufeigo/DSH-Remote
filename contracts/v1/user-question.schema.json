@@ -1,0 +1,47 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://dsh-remote.local/contracts/v1/user-question.schema.json",
+	"title": "DSH Remote Native API v1 user-questions event",
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["ok", "apiVersion", "sessionId", "type", "clientId", "eventId", "questions"],
+	"properties": {
+		"ok": { "const": true },
+		"apiVersion": { "const": "v1" },
+		"sessionId": { "type": "string", "minLength": 1, "maxLength": 256 },
+		"type": { "const": "question" },
+		"clientId": { "type": "string", "minLength": 1, "maxLength": 256 },
+		"eventId": { "type": "string", "minLength": 1, "maxLength": 256 },
+		"questions": {
+			"type": "array", "minItems": 1, "maxItems": 16,
+			"items": {
+				"type": "object", "additionalProperties": false,
+				"required": ["id", "question", "multiSelect", "options"],
+				"properties": {
+					"id": { "type": "string", "minLength": 1, "maxLength": 256 },
+					"question": { "type": "string", "minLength": 1, "maxLength": 4096 },
+					"detail": { "type": "string", "minLength": 1, "maxLength": 16384 },
+					"header": { "type": "string", "minLength": 1, "maxLength": 256 },
+					"multiSelect": { "type": "boolean" },
+					"options": {
+						"type": "array", "maxItems": 32,
+						"items": {
+							"type": "object", "additionalProperties": false, "required": ["label"],
+							"properties": {
+								"label": { "type": "string", "minLength": 1, "maxLength": 512 },
+								"description": { "type": "string", "minLength": 1, "maxLength": 4096 }
+							}
+						}
+					},
+					"planReview": {
+						"type": "object", "additionalProperties": false, "required": ["approve"],
+						"properties": {
+							"approve": { "type": "string", "minLength": 1, "maxLength": 512 },
+							"callId": { "type": "string", "minLength": 1, "maxLength": 256 }
+						}
+					}
+				}
+			}
+		}
+	}
+}

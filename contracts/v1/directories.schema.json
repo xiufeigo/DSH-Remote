@@ -1,0 +1,35 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://dsh-remote.local/contracts/v1/directories.schema.json",
+	"title": "DSH Remote Native API v1 remote directory listing",
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["ok", "apiVersion", "path", "home", "crumbs", "entries", "truncated"],
+	"properties": {
+		"ok": { "const": true },
+		"apiVersion": { "const": "v1" },
+		"path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+		"home": { "type": "string", "minLength": 1, "maxLength": 4096 },
+		"crumbs": {
+			"type": "array", "maxItems": 128,
+			"items": { "$ref": "#/$defs/entry" }
+		},
+		"entries": {
+			"type": "array", "maxItems": 500,
+			"items": { "$ref": "#/$defs/entry" }
+		},
+		"truncated": { "type": "boolean" }
+	},
+	"$defs": {
+		"entry": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["name", "path", "hidden"],
+			"properties": {
+				"name": { "type": "string", "minLength": 1, "maxLength": 256 },
+				"path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+				"hidden": { "type": "boolean" }
+			}
+		}
+	}
+}

@@ -1,0 +1,36 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://dsh-remote.local/contracts/v1/sessions.schema.json",
+	"title": "DSH Remote Native API v1 sessions list",
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["ok", "apiVersion", "sessions", "count"],
+	"properties": {
+		"ok": { "const": true },
+		"apiVersion": { "const": "v1" },
+		"count": { "type": "integer", "minimum": 0 },
+		"sessions": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["id"],
+				"properties": {
+					"id": { "type": "string", "minLength": 1, "maxLength": 256 },
+					"title": { "type": "string", "minLength": 1, "maxLength": 256 },
+					"updatedAt": {
+						"oneOf": [
+							{ "type": "string", "maxLength": 64 },
+							{ "type": "number" }
+						]
+					},
+					"cwd": { "type": "string", "maxLength": 4096 },
+					"agentAvailable": { "type": "boolean" },
+					"running": { "type": "boolean" },
+					"blank": { "type": "boolean" },
+					"formatStatus": { "type": "string", "maxLength": 64 }
+				}
+			}
+		}
+	}
+}

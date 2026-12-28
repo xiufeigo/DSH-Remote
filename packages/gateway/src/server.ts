@@ -46,10 +46,14 @@ import {
 	effectiveUpstreamTls,
 	mobileBreakpointPx,
 	mobileInjectionEnabled,
+	nativeApiEnabled,
+	nativeApiTimeoutMs,
+	nativeApiWritesEnabled,
 	normalizeEdgeConsume,
 	normalizeEdgeFrpRole,
 	type GatewayConfig,
 } from "./config.ts";
+import { NATIVE_API_PREFIX, NativeApiService, isNativeApiPath, sendNativeError } from "./native-api.ts";
 import {
 	FrpSupervisor,
 	locateFrBinary,
@@ -141,6 +145,8 @@ export class GatewayServer {
 	/** edge → 电脑端隧道：用访客密钥换来的对端设备 Cookie。 */
 	private readonly peerDevices = new PeerDeviceSession((line) => this.log(line));
 	private peerVisitorKey = "";
+	/** Native BFF v1 实验服务（只在 nativeApi.enabled=true 时可达）。 */
+	private readonly nativeApi: NativeApiService;
 
 	constructor(options: GatewayServerOptions) {
 		this.store = options.store;
@@ -149,6 +155,16 @@ export class GatewayServer {
 		this.env = options.env ?? process.env;
 		this.lockToken = options.lockToken;
 		this.session = new UpstreamSession({ log: (line) => this.log(line) });
+		this.nativeApi = new NativeApiService({
+			resolveUpstream: () => this.upstreamForProxy(),
+			upstreamStatus: () => ({
+				status: this.session.state,
+				managedSession: this.session.hasToken,
+			}),
+			timeoutMs: nativeApiTimeoutMs(options.config),
+			writesEnabled: nativeApiWritesEnabled(options.config),
+			log: (line) => this.log(line),
+		});
 		this.limiter = new RateLimiter(
 			options.config.rateLimitPerMinute,
 			options.config.pairingFailLockThreshold,
@@ -636,6 +652,16 @@ export class GatewayServer {
 			}
 			// —— 内部路由（/__dsh_remote__/fs/* 走下方统一设备认证 + 同源门）——
 			if (pathname.startsWith(INTERNAL_PREFIX) && !pathname.startsWith(`${INTERNAL_PREFIX}fs/`)) {
+				// Native BFF v1：默认关闭直接 404（不进旧内部路由 switch，也不代理上游）；
+				// 开启后必须独立走设备 Cookie 认证 + 同源写约束，不能复用早分支的无认证语义。
+				if (isNativeApiPath(pathname)) {
+					if (!nativeApiEnabled(this.config)) {
+						sendNativeError(res, 404, "not-found", "未知接口");
+						return;
+					}
+					await this.handleNativeApi(req, res, url, publicEntry);
+					return;
+				}
 				if (pathname.startsWith(`${INTERNAL_PREFIX}admin`)) {
 					// P0-2：管理端点三重门——回环来源 + 同源 Origin + 管理密钥。
 					// 前两道挡不住「同机反代转来的公网流量」：frpc 隧道转发与宿主
@@ -893,6 +919,40 @@ export class GatewayServer {
 		await this.store.audit(visitor ? "visitor_key_login" : "token_login", { ip, device: deviceName });
 		res.writeHead(200, { "content-type": "application/json" });
 		res.end(JSON.stringify({ ok: true }));
+	}
+
+	// ---------- Native BFF v1 只读端点（显式设备 Cookie 认证） ----------
+
+	private async handleNativeApi(
+		req: IncomingMessage,
+		res: ServerResponse,
+		url: URL,
+		publicEntry: boolean,
+	): Promise<void> {
+		const limiter = this.limiterFor(publicEntry);
+		const ip = clientIp(req, this.config);
+		const withinRate = limiter.allow(ip);
+		const verdict = await checkRequest(req, {
+			store: this.store,
+			config: this.config,
+			credentialHash: this.credentialHash,
+			instanceId: this.instanceId,
+		});
+		if (!withinRate && !verdict.ok) {
+			this.store.audit("rate_limited", { ip, path: NATIVE_API_PREFIX }).catch(() => {});
+			sendNativeError(res, 429, "rate-limited", "请求过于频繁");
+			return;
+		}
+		if (!verdict.ok) {
+			sendNativeError(res, 401, "unauthenticated", "设备未认证");
+			return;
+		}
+		// 与旧路由一致：非 GET/HEAD 必须有同源 Origin；具体端点与独立写开关由 Native 服务继续校验。
+		if (req.method !== "GET" && req.method !== "HEAD" && !sameOriginAsHost(req)) {
+			sendNativeError(res, 403, "cross-origin-rejected", "跨站请求已拒绝");
+			return;
+		}
+		await this.nativeApi.handle(req, res, url);
 	}
 
 	// ---------- 移动 hook 资产（需设备认证，缩小公网指纹面） ----------

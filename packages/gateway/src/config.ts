@@ -114,6 +114,16 @@ export interface TlsConfig {
 	keyPath?: string;
 }
 
+/** Native BFF / v1 配置（默认关闭，旧路由行为不变）。 */
+export interface NativeApiConfig {
+	/** 是否启用 `/__dsh_remote__/native/v1/*`；缺省 false。 */
+	enabled?: boolean;
+	/** 是否启用 Native create/prompt/cancel 写端点；必须再次显式开启，缺省 false。 */
+	writesEnabled?: boolean;
+	/** 上游 RPC 的总超时（毫秒）；缺省 8000，范围 250–30000。 */
+	upstreamTimeoutMs?: number;
+}
+
 /** WebSocket 直通通道的保活设置（T31-2，T121 起双向）。 */
 export interface WsConfig {
 	/**
@@ -154,6 +164,8 @@ export interface GatewayConfig {
 	tls?: TlsConfig;
 	/** WS 直通保活（T31-2） */
 	ws?: WsConfig;
+	/** Native BFF v1 实验端点（默认关闭，写操作另有独立开关） */
+	nativeApi?: NativeApiConfig;
 	/** 设备 Token 有效期（天） */
 	deviceTokenDays: number;
 	/** 配对码有效期（分钟） */
@@ -176,6 +188,11 @@ export const DEFAULT_CONFIG: GatewayConfig = {
 	pairingFailLockThreshold: 5,
 	pairingFailLockMinutes: 15,
 	rateLimitPerMinute: 240,
+	nativeApi: {
+		enabled: false,
+		writesEnabled: false,
+		upstreamTimeoutMs: 8000,
+	},
 	frp: {
 		enabled: false,
 		serverPort: 7000,
@@ -251,6 +268,27 @@ export function effectiveEdgeFrpRole(config: GatewayConfig): EdgeFrpRole {
 /** 移动 hook 是否注入（仅 edge 且未显式关闭）。 */
 export function mobileInjectionEnabled(config: GatewayConfig): boolean {
 	return config.role === "edge" && config.mobile?.enabled !== false;
+}
+
+/** Native BFF v1 是否启用：缺省/旧 config/edge 默认均不启用，只有显式 enabled=true 才开放。 */
+export function nativeApiEnabled(config: GatewayConfig): boolean {
+	return config.nativeApi?.enabled === true;
+}
+
+/** 写端点有独立门禁；仅 enabled=true 不会隐式开放任何 Host 写操作。 */
+export function nativeApiWritesEnabled(config: GatewayConfig): boolean {
+	return nativeApiEnabled(config) && config.nativeApi?.writesEnabled === true;
+}
+
+export const DEFAULT_NATIVE_API_TIMEOUT_MS = 8_000;
+export const MIN_NATIVE_API_TIMEOUT_MS = 250;
+export const MAX_NATIVE_API_TIMEOUT_MS = 30_000;
+
+/** Native BFF 上游 RPC 有界超时（毫秒）：非法值回落默认，越界夹紧。 */
+export function nativeApiTimeoutMs(config: GatewayConfig): number {
+	const raw = config.nativeApi?.upstreamTimeoutMs;
+	if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_NATIVE_API_TIMEOUT_MS;
+	return Math.min(Math.max(Math.round(raw), MIN_NATIVE_API_TIMEOUT_MS), MAX_NATIVE_API_TIMEOUT_MS);
 }
 
 /** 移动 hook 断点：非法值一律回落 980。 */
