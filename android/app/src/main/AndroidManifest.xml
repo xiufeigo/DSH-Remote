@@ -41,6 +41,21 @@
 			</intent-filter>
 		</activity>
 
+		<!-- Native v1 production surfaces. MainActivity remains the sole exported launcher and
+		     owns authentication/WebView fallback; these activities cannot be started by other Apps. -->
+		<activity
+			android:name=".nativeui.NativeSessionsActivity"
+			android:exported="false"
+			android:windowSoftInputMode="adjustResize" />
+		<activity
+			android:name=".nativeui.NativeSessionDetailActivity"
+			android:exported="false"
+			android:windowSoftInputMode="adjustResize" />
+		<activity
+			android:name=".nativeui.NativeSettingsActivity"
+			android:exported="false"
+			android:windowSoftInputMode="adjustResize" />
+
 		<!-- T39：WebView 文件选择器兜底通道。选择器返回的 content:// URI 读不到时，
 		     把内容复制进私有缓存并由本 provider 以一个必然可读、名称/大小都准确的
 		     URI 交给 WebView，截断"选完什么都不显示且全程无报错"这条静默链路。

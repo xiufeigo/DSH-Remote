@@ -133,6 +133,10 @@ public class MainActivity extends Activity {
 	 * 通知是运行中进入连接设置页的进程外入口；与 ACTION_STOP 是两码事，不碰隧道。
 	 */
 	public static final String ACTION_OPEN_SETTINGS = "top.d1studio.dshremote.action.OPEN_SETTINGS";
+	/** Native 页面显式回退：当前 WebView 连接代次不得立即自动弹回 Native。 */
+	public static final String ACTION_OPEN_WEBVIEW = "top.d1studio.dshremote.action.OPEN_WEBVIEW";
+	public static final String EXTRA_NATIVE_SESSION_ID = "top.d1studio.dshremote.extra.NATIVE_SESSION_ID";
+	public static final String EXTRA_NATIVE_GATEWAY_URL = "top.d1studio.dshremote.extra.NATIVE_GATEWAY_URL";
 
 	private static final String KEY_URL = "gateway_url";
 	private static final String KEY_LAST_KIND = "last_server_kind";
@@ -334,6 +338,12 @@ public class MainActivity extends Activity {
 	private UiState uiState = UiState.BOOTSTRAP;
 	/** 每次重新配置/断开都递增，过期的隧道等待线程不得再打开旧页面。 */
 	private int connectionGeneration = 0;
+	/** 每个连接代次至多自动进入 Native 一次；失败也留在已认证 WebView，不循环拉起。 */
+	private int nativeLaunchGeneration = -1;
+	/** Native 显式回退的一次性门闩；冷启动重建后仍能挡住第一次自动跳转。 */
+	private boolean nativeForceWebView = false;
+	private String pendingNativeSessionRestore = "";
+	private String pendingNativeGatewayRestore = "";
 	private boolean awaitingCertificateDecision = false;
 	private AlertDialog httpAuthDialog;
 	private Runnable pendingHttpAuthCancel;
@@ -564,7 +574,7 @@ public class MainActivity extends Activity {
 		ensureWebView();
 		ProfileStore.migrateLegacy(prefs());
 		ProfileStore.migrateDirect(prefs());
-		if (!handleImportIntent(getIntent()) && !handleOpenSettingsIntent(getIntent())) {
+		if (!handleImportIntent(getIntent()) && !handleOpenWebViewIntent(getIntent()) && !handleOpenSettingsIntent(getIntent())) {
 			// 已有服务器就进最后一次用的那台（有本地 AppShellCache 时第 0 帧秒开，零原生设置表单膨胀）。
 			if (!launchLastServer()) showWelcome();
 		}
@@ -576,6 +586,7 @@ public class MainActivity extends Activity {
 	protected void onNewIntent(Intent intent) {
 		super.onNewIntent(intent);
 		setIntent(intent);
+		if (handleOpenWebViewIntent(intent)) return;
 		if (handleImportIntent(intent)) return;
 		handleOpenSettingsIntent(intent);
 	}
@@ -2589,6 +2600,93 @@ public class MainActivity extends Activity {
 		return true;
 	}
 
+	/**
+	 * Native 页面的一键回退。action 立即消费，旋转/进程重建不会重复执行；门闩只留在内存，
+	 * 不写成永久偏好。Cold start 仍走原连接流程，直到 READY + Cookie + pin 均就绪才考虑 Native。
+	 */
+	private boolean handleOpenWebViewIntent(Intent i) {
+		if (i == null || !ACTION_OPEN_WEBVIEW.equals(i.getAction())) return false;
+		String sessionId = NativeSessionRestore.normalizeSessionId(i.getStringExtra(EXTRA_NATIVE_SESSION_ID));
+		String gateway = NativeSessionRestore.normalizeGatewayUrl(i.getStringExtra(EXTRA_NATIVE_GATEWAY_URL));
+		i.setAction(null);
+		i.removeExtra(EXTRA_NATIVE_SESSION_ID);
+		i.removeExtra(EXTRA_NATIVE_GATEWAY_URL);
+		pendingNativeSessionRestore = gateway.isEmpty() ? "" : sessionId;
+		pendingNativeGatewayRestore = pendingNativeSessionRestore.isEmpty() ? "" : gateway;
+		nativeForceWebView = true;
+		nativeLaunchGeneration = connectionGeneration;
+		if (uiState == UiState.WEB && webView != null && activePage != null
+				&& activePage.state() == SessionPage.State.READY) {
+			hideSettings();
+			webView.setVisibility(View.VISIBLE);
+			applySystemBars();
+			restorePendingNativeSession(webView);
+		} else if (!launchLastServer()) {
+			pendingNativeSessionRestore = "";
+			pendingNativeGatewayRestore = "";
+			showWelcome();
+		}
+		return true;
+	}
+
+	/** One-shot official selection restore; a failed write or stale page is never retried blindly. */
+	private boolean restorePendingNativeSession(WebView view) {
+		final String sessionId = pendingNativeSessionRestore;
+		final String gateway = pendingNativeGatewayRestore;
+		pendingNativeSessionRestore = "";
+		pendingNativeGatewayRestore = "";
+		if (sessionId.isEmpty()) return false;
+		if (view == null || view != webView || uiState != UiState.WEB || activePage == null
+				|| activePage.state() != SessionPage.State.READY || !ServerPicker.sameGateway(gateway, activeUrl)) {
+			Log.w("dshr-native", "Session restore skipped: gateway or document mismatch");
+			return true;
+		}
+		final String script = NativeSessionRestore.restoreJs(sessionId);
+		if (script.isEmpty()) return true;
+		try {
+			view.evaluateJavascript(script, value -> {
+				if (destroyed || view != webView || uiState != UiState.WEB) return;
+				if (!"true".equals(value)) {
+					Log.w("dshr-native", "Session selection store write failed");
+					toast("无法恢复同一会话，请从 Web 会话列表选择。");
+					return;
+				}
+				try {
+					view.loadUrl(gateway);
+				} catch (RuntimeException error) {
+					Log.w("dshr-native", "Session restore navigation failed");
+				}
+			});
+		} catch (RuntimeException error) {
+			Log.w("dshr-native", "Session selection store unavailable");
+		}
+		return true;
+	}
+
+	private void maybeLaunchNativeSession() {
+		if (!BuildConfig.NATIVE_UI_ENABLED || destroyed || uiState != UiState.WEB
+				|| nativeLaunchGeneration == connectionGeneration) return;
+		if (nativeForceWebView) {
+			// 一次显式回退只吞掉下一次自动 admission；之后的新连接仍走默认灰度。
+			nativeForceWebView = false;
+			nativeLaunchGeneration = connectionGeneration;
+			return;
+		}
+		final String cookie;
+		try {
+			CookieManager.getInstance().flush();
+			cookie = CookieManager.getInstance().getCookie(activeUrl);
+		} catch (RuntimeException error) {
+			Log.w("dshr-native", "Credential store not ready; retaining WebView");
+			return;
+		}
+		boolean tunnelCredentialsReady = activeProfileId.isEmpty() || TunnelService.isRunning();
+		if (!NativeLaunchGate.shouldLaunch(BuildConfig.NATIVE_UI_ENABLED, false, tunnelCredentialsReady, cookie)) return;
+		// Admission is single-shot even if startActivity fails. WebView remains the safe owner.
+		nativeLaunchGeneration = connectionGeneration;
+		if (NativeLaunchBridge.launch(this)) Log.i("dshr-native", "Authenticated Native launcher admitted");
+	}
+
 	private void showLocalShell(UiState nextState, String state, String title, String message,
 			String primaryHref, String primaryLabel, String secondaryHref, String secondaryLabel) {
 		activePage = null;
@@ -2920,6 +3018,9 @@ public class MainActivity extends Activity {
 					} catch (Exception ignored) {
 					}
 					pushServerPicker(webView);
+					// Cached READY may have preceded tunnel/cookie readiness. Revalidate success is
+					// the retry point; ordinary onResume never auto-launches, so WebView cannot bounce.
+					maybeLaunchNativeSession();
 				}
 			});
 		} finally {
@@ -6813,6 +6914,8 @@ public class MainActivity extends Activity {
 		setUiState(UiState.WEB);
 		syncServerPicker(view);
 		flushDeviceCookies("enterSession");
+		restorePendingNativeSession(view);
+		maybeLaunchNativeSession();
 		applySystemBars();
 		armProbeFastWindow(PROBE_FAST_WINDOW_MS);
 		requestPageBackground();
