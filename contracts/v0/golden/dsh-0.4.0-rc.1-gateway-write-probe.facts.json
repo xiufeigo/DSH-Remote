@@ -1,0 +1,967 @@
+{
+  "schemaVersion": "native-p0-facts/v0",
+  "generatedAt": "2026-12-27T14:50:56.909Z",
+  "probeVersion": "0.1.0",
+  "host": {
+    "dir": "<HOST_DEPS>",
+    "flavor": "dsh-cli",
+    "mode": "cli",
+    "packages": {
+      "@deepseek-ai/dsh": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-api-gateway": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-api-remotes": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-api-session-controller": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-host-webserver": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-client-connection": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-host-authentication-token": "0.4.0-rc.1"
+    },
+    "dshCliAvailable": true,
+    "gateway": {
+      "implementation": "packages/gateway/src/server.ts GatewayServer",
+      "version": "0.3.0-rc.2.3",
+      "role": "desktop",
+      "listenHost": "127.0.0.1",
+      "actualPort": 62221,
+      "tls": "self-signed certificate generated in temp DSH_REMOTE_HOME (TLS test client rejects nothing)",
+      "upstreamHost": "127.0.0.1",
+      "upstreamPort": 62215,
+      "autoFixUpstreamPort": false,
+      "frpEnabled": false,
+      "adminGateUsed": true,
+      "launchTokenSessionTransport": "Gateway UpstreamSession mints upstream session via root GET /?token=... (not /connect API-peer)"
+    }
+  },
+  "isolation": {
+    "tempRoot": "<TEMP_ROOT>",
+    "dshHome": "<DSH_HOME>",
+    "dshRemoteHome": "<DSH_REMOTE_HOME>",
+    "workspace": "<TEMP_WORKSPACE>",
+    "randomPort": 62221,
+    "hostRandomPort": 62215,
+    "forbiddenPortChecked": true,
+    "realUserConfigUsed": false,
+    "envStrippedPrefixes": [
+      "DSH_*",
+      "DSHR_*",
+      "*_API_KEY",
+      "*_TOKEN",
+      "*_SECRET",
+      "*_PASSWORD",
+      "*_CREDENTIAL"
+    ],
+    "keptTemp": false
+  },
+  "allowWrites": true,
+  "statusVocabulary": [
+    "verified",
+    "unknown"
+  ],
+  "facts": {
+    "auth": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "launchTokenObtained": true,
+        "usedFlow": "gateway-pairing+root-launch-token-session",
+        "gatewayPairing": {
+          "status": "verified",
+          "method": "POST /__dsh_remote__/admin/pair-code -> POST /__dsh_remote__/pair",
+          "adminMintHttp": 200,
+          "pairHttp": 200,
+          "pairCodeReceived": true,
+          "cookieIssued": true,
+          "cookieAttributes": [
+            "Path",
+            "Max-Age",
+            "HttpOnly",
+            "Secure",
+            "SameSite"
+          ],
+          "originHeaderUsed": true
+        },
+        "gatewayLaunchTokenSession": {
+          "status": "verified",
+          "adminHttp": 200,
+          "ok": true,
+          "transport": "root GET /?token=... browser-session cookie",
+          "upstreamSessionBeforeProxy": "pending",
+          "upstreamRole": "desktop",
+          "upstreamAddress": "127.0.0.1:62215"
+        }
+      }
+    },
+    "rpcEnvelope": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "envelopeType": "server-response",
+        "rpcIdMatches": true,
+        "resultOk": true,
+        "errorCode": null,
+        "via": "gateway"
+      }
+    },
+    "remoteMuxFrameEnvelope": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "upgradeStatus": 101,
+        "framesRecorded": 2,
+        "clientFrames": 1,
+        "serverFrames": 1,
+        "frameWireTypes": {
+          "open": 1,
+          "item": 1
+        },
+        "frameValueTypes": {
+          "ready": 1
+        },
+        "observedFrameShapes": [
+          {
+            "key": "client|open|||",
+            "shape": {
+              "wireType": "open"
+            }
+          },
+          {
+            "key": "server|item|ready||",
+            "shape": {
+              "wireType": "item",
+              "valueType": "ready",
+              "readyShape": {
+                "type": "object",
+                "fields": {
+                  "type": "string",
+                  "clientId": "string(id)",
+                  "host": {
+                    "type": "object",
+                    "fields": {
+                      "home": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "eventsStreamReady": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "$events",
+        "payloadShape": "{args:{}}",
+        "readyShape": {
+          "type": "object",
+          "fields": {
+            "type": "string",
+            "clientId": "string(id)",
+            "host": {
+              "type": "object",
+              "fields": {
+                "home": "string"
+              }
+            }
+          }
+        },
+        "code": null,
+        "message": null,
+        "reason": null
+      }
+    },
+    "sessionList": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/list",
+        "attempts": [
+          {
+            "wireName": "_request",
+            "status": "verified",
+            "endpoint": "session/list",
+            "method": "POST /api/session/list",
+            "request": {
+              "payloadShape": "{args:{_request:{}}}",
+              "wireName": "_request"
+            },
+            "response": {
+              "http": 200,
+              "contentType": "application/json",
+              "isJson": true,
+              "envelopeType": "server-response",
+              "rpcIdPresent": true,
+              "rpcIdMatches": true,
+              "resultOk": true,
+              "value": {
+                "items": []
+              }
+            }
+          }
+        ],
+        "selectedWireName": "_request",
+        "responseShape": {
+          "valueShape": {
+            "type": "object",
+            "fields": {
+              "items": "array<empty>"
+            }
+          },
+          "topLevelKeys": [
+            "items"
+          ],
+          "itemKeys": []
+        }
+      }
+    },
+    "sessionListAfterCreate": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/list",
+        "itemKeys": [
+          "sessionId",
+          "updatedAt",
+          "agentAvailable",
+          "formatStatus",
+          "running",
+          "blank",
+          "cwd",
+          "projections"
+        ],
+        "itemsCount": 1,
+        "responseShape": null,
+        "valueShape": {
+          "type": "object",
+          "fields": {
+            "items": {
+              "type": "array",
+              "count": 1,
+              "item": {
+                "type": "object",
+                "fields": {
+                  "sessionId": "string(id)",
+                  "updatedAt": "number",
+                  "agentAvailable": "boolean",
+                  "formatStatus": "string",
+                  "running": "boolean",
+                  "blank": "boolean",
+                  "cwd": "string",
+                  "projections": {
+                    "type": "object",
+                    "fields": {
+                      "kind": "string",
+                      "asOfSeq": "number",
+                      "values": {
+                        "type": "object",
+                        "fields": {
+                          "userQuestions": {
+                            "type": "object",
+                            "fields": {
+                              "active": "array<empty>",
+                              "settled": "array<empty>"
+                            }
+                          },
+                          "sessionListMetadata": {
+                            "type": "object",
+                            "fields": {
+                              "blank": "boolean",
+                              "lastPromptAt": "null"
+                            }
+                          },
+                          "tokenUsage": {
+                            "type": "object",
+                            "fields": {
+                              "uncachedInputTokens": "number",
+                              "outputTokens": "number",
+                              "cacheReadTokens": "number",
+                              "cacheWriteTokens": "number"
+                            }
+                          },
+                          "title": "null",
+                          "agentPreset": "string",
+                          "goal": "null",
+                          "workingDirectory": "string",
+                          "modelSelection": {
+                            "type": "object",
+                            "fields": {
+                              "lastUsed": "null",
+                              "next": "null"
+                            }
+                          },
+                          "permissions": {
+                            "type": "object",
+                            "fields": {
+                              "currentValue": "string"
+                            }
+                          },
+                          "agentPresetSelectable": "boolean",
+                          "inbox": {
+                            "type": "object",
+                            "fields": {
+                              "next-turn": "array<empty>",
+                              "next-step": "array<empty>"
+                            }
+                          },
+                          "subagentCatalog": "array<empty>",
+                          "subagentTiming": {
+                            "type": "object",
+                            "fields": {
+                              "settledMs": "number"
+                            }
+                          },
+                          "subagent": "null",
+                          "agentTeam": {
+                            "type": "object",
+                            "fields": {
+                              "enabled": "boolean",
+                              "tasks": "array<empty>"
+                            }
+                          },
+                          "plan": {
+                            "type": "object",
+                            "fields": {
+                              "active": "boolean",
+                              "pending": "boolean"
+                            }
+                          },
+                          "conversationContinuation": "null"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "gatewayPairing": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "status": "verified",
+        "method": "POST /__dsh_remote__/admin/pair-code -> POST /__dsh_remote__/pair",
+        "adminMintHttp": 200,
+        "pairHttp": 200,
+        "pairCodeReceived": true,
+        "cookieIssued": true,
+        "cookieAttributes": [
+          "Path",
+          "Max-Age",
+          "HttpOnly",
+          "Secure",
+          "SameSite"
+        ],
+        "originHeaderUsed": true
+      }
+    },
+    "gatewaySameOrigin": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "status": "verified",
+        "wrongOriginHttp": 403,
+        "missingCookieHttp": 401,
+        "sameOriginRpcStatus": "verified",
+        "sameOriginRpcHttp": 200,
+        "originUsed": "https://127.0.0.1:<gateway-port>"
+      }
+    },
+    "gatewayLaunchTokenSession": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "status": "verified",
+        "adminHttp": 200,
+        "ok": true,
+        "transport": "root GET /?token=... browser-session cookie",
+        "upstreamSessionBeforeProxy": "pending",
+        "upstreamRole": "desktop",
+        "upstreamAddress": "127.0.0.1:62215"
+      }
+    },
+    "gatewayMuxCookieLifecycle": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "status": "verified",
+        "via": "gateway",
+        "upstreamCookieSource": "root GET /?token=... via Gateway UpstreamSession (NOT /connect API-peer)",
+        "unaryAfterMuxClose": {
+          "http": 200,
+          "envelopeType": "server-response",
+          "resultOk": true,
+          "errorCode": null,
+          "status": "verified"
+        },
+        "secondMuxAfterMuxClose": {
+          "upgradeStatus": 101,
+          "opened": true,
+          "framesRecorded": 2,
+          "eventsReadyStatus": "verified",
+          "frames": [
+            {
+              "key": "client|open|||",
+              "shape": {
+                "wireType": "open"
+              }
+            },
+            {
+              "key": "server|item|ready||",
+              "shape": {
+                "wireType": "item",
+                "valueType": "ready",
+                "readyShape": {
+                  "type": "object",
+                  "fields": {
+                    "type": "string",
+                    "clientId": "string(id)",
+                    "host": {
+                      "type": "object",
+                      "fields": {
+                        "home": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "upstreamSessionStateAfterMuxClose": "ready",
+        "gatewayCookiePersistsAfterMuxClose": true
+      }
+    },
+    "directApiPeerControl": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "status": "verified",
+        "model": "direct /connect API-peer cookie (not the Gateway root launch-token session cookie)",
+        "connectHttp": 302,
+        "redirectToMux": true,
+        "cookieIssued": true,
+        "beforeMuxRpc": {
+          "http": 200,
+          "isJson": true,
+          "envelopeType": "server-response",
+          "resultOk": true,
+          "errorCode": null
+        },
+        "directMux": {
+          "opened": true,
+          "upgradeStatus": 101,
+          "readyReceived": true
+        },
+        "afterMuxCloseRpc": {
+          "http": 401,
+          "isJson": false,
+          "envelopeType": null,
+          "errorCode": null
+        },
+        "directCookieAfterMuxClose": "invalidated-after-mux-close",
+        "gatewayUnaffectedAfterDirectMuxClose": {
+          "http": 200,
+          "resultOk": true,
+          "status": "verified"
+        }
+      }
+    },
+    "sessionCreate": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/create",
+        "response": {
+          "http": 200,
+          "contentType": "application/json",
+          "isJson": true,
+          "envelopeType": "server-response",
+          "rpcIdPresent": true,
+          "rpcIdMatches": true,
+          "resultOk": true,
+          "value": {
+            "sessionId": "sha256:5a337e7764de27d4",
+            "agentPreset": "standard"
+          }
+        },
+        "sessionIdCreated": true
+      }
+    },
+    "sessionFollow": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/follow",
+        "openingFrame": "snapshot",
+        "cursor": 2,
+        "recordsCount": 3,
+        "recordKinds": [
+          "permission/preset",
+          "sandbox/mode",
+          "approval/policy"
+        ],
+        "code": null,
+        "reason": "verified",
+        "frameEventTypes": {},
+        "observedFrameShapes": [
+          {
+            "key": "client|open|||",
+            "shape": {
+              "wireType": "open"
+            }
+          },
+          {
+            "key": "server|item|snapshot||",
+            "shape": {
+              "wireType": "item",
+              "valueType": "snapshot"
+            }
+          }
+        ]
+      }
+    },
+    "sessionPrompt": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/prompt",
+        "response": {
+          "http": 200,
+          "contentType": "application/json",
+          "isJson": true,
+          "envelopeType": "server-response",
+          "rpcIdPresent": true,
+          "rpcIdMatches": true,
+          "resultOk": true,
+          "value": {
+            "accepted": true
+          }
+        },
+        "turnOutcome": {
+          "observed": true,
+          "kind": "error",
+          "errorCode": "MISSING_CREDENTIAL",
+          "errorMessage": {
+            "redactedText": true,
+            "length": 208,
+            "sha256": "263a4f6e137eab92"
+          },
+          "seq": 18
+        },
+        "attemptFailures": [
+          {
+            "code": "MISSING_CREDENTIAL",
+            "message": {
+              "redactedText": true,
+              "length": 208,
+              "sha256": "263a4f6e137eab92"
+            }
+          }
+        ],
+        "waterfallFrames": 0,
+        "pendingApproval": {
+          "present": false
+        },
+        "frameEventTypes": {
+          "agent/inbox/spliced": 2,
+          "turn/start": 1,
+          "step/start": 1,
+          "system/message": 1,
+          "user/message": 4,
+          "request/header": 1,
+          "request/context": 1,
+          "session/title": 1,
+          "session/title-llm-request": 1,
+          "assistant/attempt": 1,
+          "step/end": 1,
+          "turn/end": 1
+        },
+        "observedFrameShapes": [
+          {
+            "key": "client|open|||",
+            "shape": {
+              "wireType": "open"
+            }
+          },
+          {
+            "key": "server|item|ready||",
+            "shape": {
+              "wireType": "item",
+              "valueType": "ready",
+              "readyShape": {
+                "type": "object",
+                "fields": {
+                  "type": "string",
+                  "clientId": "string(id)",
+                  "host": {
+                    "type": "object",
+                    "fields": {
+                      "home": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "key": "server|item|snapshot||",
+            "shape": {
+              "wireType": "item",
+              "valueType": "snapshot"
+            }
+          },
+          {
+            "key": "server|item|event|agent/inbox/spliced|",
+            "shape": {
+              "wireType": "item",
+              "valueType": "event",
+              "eventType": "agent/inbox/spliced",
+              "eventDataShape": {
+                "type": "object",
+                "fields": {
+                  "target": "string",
+                  "start": "number",
+                  "inserted": {
+                    "type": "array",
+                    "count": 1,
+                    "item": {
+                      "type": "object",
+                      "fields": {
+                        "content": {
+                          "type": "array",
+                          "count": 1,
+                          "item": {
+                            "type": "object",
+                            "fields": {
+                              "type": "string",
+                              "text": "redacted-text"
+                            }
+                          }
+                        },
+                        "source": {
+                          "type": "object",
+                          "fields": {
+                            "kind": "string",
+                            "rpcId": "string(id)"
+                          }
+                        },
+                        "role": "string",
+                        "id": "string(id)"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "key": "server|item|emit||",
+            "shape": {
+              "wireType": "item",
+              "valueType": "emit"
+            }
+          },
+          {
+            "key": "server|item|event|turn/start|",
+            "shape": {
+              "wireType": "item",
+              "valueType": "event",
+              "eventType": "turn/start",
+              "eventDataShape": {
+                "type": "object",
+                "fields": {
+                  "turn": "number"
+                }
+              }
+            }
+          },
+          {
+            "key": "server|item|event|step/start|",
+            "shape": {
+              "wireType": "item",
+              "valueType": "event",
+              "eventType": "step/start",
+              "eventDataShape": {
+                "type": "object",
+                "fields": {
+                  "turn": "number",
+                  "step": "number"
+                }
+              }
+            }
+          },
+          {
+            "key": "server|item|event|system/message|",
+            "shape": {
+              "wireType": "item",
+              "valueType": "event",
+              "eventType": "system/message",
+              "eventDataShape": {
+                "type": "object",
+                "fields": {
+                  "turn": "number",
+                  "step": "number",
+                  "message": {
+                    "type": "object",
+                    "fields": {
+                      "role": "string",
+                      "content": {
+                        "type": "array",
+                        "count": 13,
+                        "item": {
+                          "type": "object",
+                          "fields": {
+                            "type": "string",
+                            "text": "redacted-text"
+                          }
+                        }
+                      },
+                      "source": {
+                        "type": "object",
+                        "fields": {
+                          "kind": "string",
+                          "sections": {
+                            "type": "array",
+                            "count": 13,
+                            "item": {
+                              "type": "object",
+                              "fields": {
+                                "name": "string",
+                                "order": "number",
+                                "state": "string",
+                                "contentIndex": "number"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "id": "string(id)"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "key": "server|item|event|user/message|",
+            "shape": {
+              "wireType": "item",
+              "valueType": "event",
+              "eventType": "user/message",
+              "eventDataShape": {
+                "type": "object",
+                "fields": {
+                  "content": {
+                    "type": "array",
+                    "count": 1,
+                    "item": {
+                      "type": "object",
+                      "fields": {
+                        "type": "string",
+                        "text": "redacted-text"
+                      }
+                    }
+                  },
+                  "source": {
+                    "type": "object",
+                    "fields": {
+                      "kind": "string",
+                      "rpcId": "string(id)"
+                    }
+                  },
+                  "role": "string",
+                  "id": "string(id)"
+                }
+              }
+            }
+          },
+          {
+            "key": "server|item|event|request/header|",
+            "shape": {
+              "wireType": "item",
+              "valueType": "event",
+              "eventType": "request/header",
+              "eventDataShape": {
+                "type": "object",
+                "fields": {
+                  "header": {
+                    "type": "object",
+                    "fields": {
+                      "config": {
+                        "type": "object",
+                        "fields": {
+                          "provider": "string",
+                          "model": "string",
+                          "maxTokens": "number",
+                          "reasoningEffort": "string"
+                        }
+                      },
+                      "adapterDefaults": {
+                        "type": "object",
+                        "fields": {
+                          "reasoningEffort": "boolean",
+                          "maxTokens": "boolean"
+                        }
+                      },
+                      "tools": {
+                        "type": "array",
+                        "count": 13,
+                        "item": {
+                          "type": "object",
+                          "fields": {
+                            "name": "string",
+                            "description": "redacted-text",
+                            "parameters": {
+                              "type": "object",
+                              "fields": {
+                                "type": "string",
+                                "properties": {
+                                  "type": "object",
+                                  "fields": {
+                                    "input": {
+                                      "type": "object",
+                                      "fields": {
+                                        "type": "max-depth",
+                                        "description": "max-depth"
+                                      }
+                                    },
+                                    "sandbox_permissions": {
+                                      "type": "object",
+                                      "fields": {
+                                        "type": "max-depth",
+                                        "description": "max-depth",
+                                        "enum": "max-depth"
+                                      }
+                                    },
+                                    "justification": {
+                                      "type": "object",
+                                      "fields": {
+                                        "type": "max-depth",
+                                        "description": "max-depth"
+                                      }
+                                    }
+                                  }
+                                },
+                                "required": {
+                                  "type": "array",
+                                  "count": 1,
+                                  "item": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "reason": "redacted-text"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "liveModelTurn": {
+      "status": "unknown",
+      "observed": "error:MISSING_CREDENTIAL",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway prompt capture",
+      "reason": "blocked-by-credentials-or-model-error",
+      "evidence": {
+        "via": "gateway",
+        "turnOutcome": {
+          "observed": true,
+          "kind": "error",
+          "errorCode": "MISSING_CREDENTIAL",
+          "errorMessage": {
+            "redactedText": true,
+            "length": 208,
+            "sha256": "263a4f6e137eab92"
+          },
+          "seq": 18
+        },
+        "attemptFailures": [
+          {
+            "code": "MISSING_CREDENTIAL",
+            "message": {
+              "redactedText": true,
+              "length": 208,
+              "sha256": "263a4f6e137eab92"
+            }
+          }
+        ]
+      }
+    },
+    "sessionCancel": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/cancel",
+        "response": {
+          "http": 200,
+          "contentType": "application/json",
+          "isJson": true,
+          "envelopeType": "server-response",
+          "rpcIdPresent": true,
+          "rpcIdMatches": true,
+          "resultOk": true,
+          "value": {
+            "accepted": true
+          }
+        }
+      }
+    },
+    "approvalAnswer": {
+      "status": "unknown",
+      "observed": "skipped-no-pending-waterfall",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "reason": "closure-not-observed",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "$events/result",
+        "outcome": null,
+        "closureObserved": false,
+        "response": null,
+        "reason": "no approval/request waterfall frame observed during the capture window"
+      }
+    }
+  },
+  "capabilityGaps": [
+    {
+      "capability": "model-credentials-and-live-prompt",
+      "status": "blocked",
+      "evidence": "turn/end error (MISSING_CREDENTIAL); gateway admission works but live model completion is blocked"
+    },
+    {
+      "capability": "approval-answer",
+      "status": "blocked",
+      "evidence": "no approval/request waterfall delivered; requires live model/tool call and credentials"
+    }
+  ]
+}

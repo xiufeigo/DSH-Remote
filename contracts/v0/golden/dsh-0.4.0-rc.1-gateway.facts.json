@@ -1,0 +1,477 @@
+{
+  "schemaVersion": "native-p0-facts/v0",
+  "generatedAt": "2026-12-27T14:50:39.614Z",
+  "probeVersion": "0.1.0",
+  "host": {
+    "dir": "<HOST_DEPS>",
+    "flavor": "dsh-cli",
+    "mode": "cli",
+    "packages": {
+      "@deepseek-ai/dsh": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-api-gateway": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-api-remotes": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-api-session-controller": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-host-webserver": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-client-connection": "0.4.0-rc.1",
+      "@deepseek-ai/dsh-host-authentication-token": "0.4.0-rc.1"
+    },
+    "dshCliAvailable": true,
+    "gateway": {
+      "implementation": "packages/gateway/src/server.ts GatewayServer",
+      "version": "0.3.0-rc.2.3",
+      "role": "desktop",
+      "listenHost": "127.0.0.1",
+      "actualPort": 62142,
+      "tls": "self-signed certificate generated in temp DSH_REMOTE_HOME (TLS test client rejects nothing)",
+      "upstreamHost": "127.0.0.1",
+      "upstreamPort": 62136,
+      "autoFixUpstreamPort": false,
+      "frpEnabled": false,
+      "adminGateUsed": true,
+      "launchTokenSessionTransport": "Gateway UpstreamSession mints upstream session via root GET /?token=... (not /connect API-peer)"
+    }
+  },
+  "isolation": {
+    "tempRoot": "<TEMP_ROOT>",
+    "dshHome": "<DSH_HOME>",
+    "dshRemoteHome": "<DSH_REMOTE_HOME>",
+    "workspace": "<TEMP_WORKSPACE>",
+    "randomPort": 62142,
+    "hostRandomPort": 62136,
+    "forbiddenPortChecked": true,
+    "realUserConfigUsed": false,
+    "envStrippedPrefixes": [
+      "DSH_*",
+      "DSHR_*",
+      "*_API_KEY",
+      "*_TOKEN",
+      "*_SECRET",
+      "*_PASSWORD",
+      "*_CREDENTIAL"
+    ],
+    "keptTemp": false
+  },
+  "allowWrites": false,
+  "statusVocabulary": [
+    "verified",
+    "unknown"
+  ],
+  "facts": {
+    "auth": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "launchTokenObtained": true,
+        "usedFlow": "gateway-pairing+root-launch-token-session",
+        "gatewayPairing": {
+          "status": "verified",
+          "method": "POST /__dsh_remote__/admin/pair-code -> POST /__dsh_remote__/pair",
+          "adminMintHttp": 200,
+          "pairHttp": 200,
+          "pairCodeReceived": true,
+          "cookieIssued": true,
+          "cookieAttributes": [
+            "Path",
+            "Max-Age",
+            "HttpOnly",
+            "Secure",
+            "SameSite"
+          ],
+          "originHeaderUsed": true
+        },
+        "gatewayLaunchTokenSession": {
+          "status": "verified",
+          "adminHttp": 200,
+          "ok": true,
+          "transport": "root GET /?token=... browser-session cookie",
+          "upstreamSessionBeforeProxy": "pending",
+          "upstreamRole": "desktop",
+          "upstreamAddress": "127.0.0.1:62136"
+        }
+      }
+    },
+    "rpcEnvelope": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "envelopeType": "server-response",
+        "rpcIdMatches": true,
+        "resultOk": true,
+        "errorCode": null,
+        "via": "gateway"
+      }
+    },
+    "remoteMuxFrameEnvelope": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "upgradeStatus": 101,
+        "framesRecorded": 2,
+        "clientFrames": 1,
+        "serverFrames": 1,
+        "frameWireTypes": {
+          "open": 1,
+          "item": 1
+        },
+        "frameValueTypes": {
+          "ready": 1
+        },
+        "observedFrameShapes": [
+          {
+            "key": "client|open|||",
+            "shape": {
+              "wireType": "open"
+            }
+          },
+          {
+            "key": "server|item|ready||",
+            "shape": {
+              "wireType": "item",
+              "valueType": "ready",
+              "readyShape": {
+                "type": "object",
+                "fields": {
+                  "type": "string",
+                  "clientId": "string(id)",
+                  "host": {
+                    "type": "object",
+                    "fields": {
+                      "home": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "eventsStreamReady": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "$events",
+        "payloadShape": "{args:{}}",
+        "readyShape": {
+          "type": "object",
+          "fields": {
+            "type": "string",
+            "clientId": "string(id)",
+            "host": {
+              "type": "object",
+              "fields": {
+                "home": "string"
+              }
+            }
+          }
+        },
+        "code": null,
+        "message": null,
+        "reason": null
+      }
+    },
+    "sessionList": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/list",
+        "attempts": [
+          {
+            "wireName": "_request",
+            "status": "verified",
+            "endpoint": "session/list",
+            "method": "POST /api/session/list",
+            "request": {
+              "payloadShape": "{args:{_request:{}}}",
+              "wireName": "_request"
+            },
+            "response": {
+              "http": 200,
+              "contentType": "application/json",
+              "isJson": true,
+              "envelopeType": "server-response",
+              "rpcIdPresent": true,
+              "rpcIdMatches": true,
+              "resultOk": true,
+              "value": {
+                "items": []
+              }
+            }
+          }
+        ],
+        "selectedWireName": "_request",
+        "responseShape": {
+          "valueShape": {
+            "type": "object",
+            "fields": {
+              "items": "array<empty>"
+            }
+          },
+          "topLevelKeys": [
+            "items"
+          ],
+          "itemKeys": []
+        }
+      }
+    },
+    "sessionListAfterCreate": {
+      "status": "unknown",
+      "observed": "skipped-requires-allow-writes",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "reason": "skipped-requires-allow-writes",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/list",
+        "itemKeys": null,
+        "itemsCount": null,
+        "responseShape": null,
+        "valueShape": null
+      }
+    },
+    "gatewayPairing": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "status": "verified",
+        "method": "POST /__dsh_remote__/admin/pair-code -> POST /__dsh_remote__/pair",
+        "adminMintHttp": 200,
+        "pairHttp": 200,
+        "pairCodeReceived": true,
+        "cookieIssued": true,
+        "cookieAttributes": [
+          "Path",
+          "Max-Age",
+          "HttpOnly",
+          "Secure",
+          "SameSite"
+        ],
+        "originHeaderUsed": true
+      }
+    },
+    "gatewaySameOrigin": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "status": "verified",
+        "wrongOriginHttp": 403,
+        "missingCookieHttp": 401,
+        "sameOriginRpcStatus": "verified",
+        "sameOriginRpcHttp": 200,
+        "originUsed": "https://127.0.0.1:<gateway-port>"
+      }
+    },
+    "gatewayLaunchTokenSession": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "status": "verified",
+        "adminHttp": 200,
+        "ok": true,
+        "transport": "root GET /?token=... browser-session cookie",
+        "upstreamSessionBeforeProxy": "pending",
+        "upstreamRole": "desktop",
+        "upstreamAddress": "127.0.0.1:62136"
+      }
+    },
+    "gatewayMuxCookieLifecycle": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "status": "verified",
+        "via": "gateway",
+        "upstreamCookieSource": "root GET /?token=... via Gateway UpstreamSession (NOT /connect API-peer)",
+        "unaryAfterMuxClose": {
+          "http": 200,
+          "envelopeType": "server-response",
+          "resultOk": true,
+          "errorCode": null,
+          "status": "verified"
+        },
+        "secondMuxAfterMuxClose": {
+          "upgradeStatus": 101,
+          "opened": true,
+          "framesRecorded": 2,
+          "eventsReadyStatus": "verified",
+          "frames": [
+            {
+              "key": "client|open|||",
+              "shape": {
+                "wireType": "open"
+              }
+            },
+            {
+              "key": "server|item|ready||",
+              "shape": {
+                "wireType": "item",
+                "valueType": "ready",
+                "readyShape": {
+                  "type": "object",
+                  "fields": {
+                    "type": "string",
+                    "clientId": "string(id)",
+                    "host": {
+                      "type": "object",
+                      "fields": {
+                        "home": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "upstreamSessionStateAfterMuxClose": "ready",
+        "gatewayCookiePersistsAfterMuxClose": true
+      }
+    },
+    "directApiPeerControl": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "evidence": {
+        "status": "verified",
+        "model": "direct /connect API-peer cookie (not the Gateway root launch-token session cookie)",
+        "connectHttp": 302,
+        "redirectToMux": true,
+        "cookieIssued": true,
+        "beforeMuxRpc": {
+          "http": 200,
+          "isJson": true,
+          "envelopeType": "server-response",
+          "resultOk": true,
+          "errorCode": null
+        },
+        "directMux": {
+          "opened": true,
+          "upgradeStatus": 101,
+          "readyReceived": true
+        },
+        "afterMuxCloseRpc": {
+          "http": 401,
+          "isJson": false,
+          "envelopeType": null,
+          "errorCode": null
+        },
+        "directCookieAfterMuxClose": "invalidated-after-mux-close",
+        "gatewayUnaffectedAfterDirectMuxClose": {
+          "http": 200,
+          "resultOk": true,
+          "status": "verified"
+        }
+      }
+    },
+    "sessionCreate": {
+      "status": "unknown",
+      "observed": "skipped-requires-allow-writes",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "reason": "skipped-requires-allow-writes",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/create",
+        "response": null,
+        "sessionIdCreated": false
+      }
+    },
+    "sessionFollow": {
+      "status": "unknown",
+      "observed": "skipped-requires-session-or-allow-writes",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "reason": "skipped-requires-session-or-allow-writes",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/follow",
+        "openingFrame": null,
+        "cursor": null,
+        "recordsCount": null,
+        "recordKinds": null,
+        "code": null,
+        "reason": "no sessionId from session/create or --session-id",
+        "frameEventTypes": {},
+        "observedFrameShapes": []
+      }
+    },
+    "sessionPrompt": {
+      "status": "unknown",
+      "observed": "skipped-requires-allow-writes",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "reason": "skipped-requires-allow-writes",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/prompt",
+        "response": null,
+        "turnOutcome": null,
+        "attemptFailures": [],
+        "waterfallFrames": null,
+        "pendingApproval": null,
+        "frameEventTypes": {},
+        "observedFrameShapes": []
+      }
+    },
+    "liveModelTurn": {
+      "status": "unknown",
+      "observed": "not-observed",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway prompt capture",
+      "reason": "no-turn-end-observed",
+      "evidence": {
+        "via": "gateway",
+        "turnOutcome": null,
+        "attemptFailures": []
+      }
+    },
+    "sessionCancel": {
+      "status": "unknown",
+      "observed": "skipped-requires-allow-writes",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "reason": "skipped-requires-allow-writes",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "session/cancel",
+        "response": null
+      }
+    },
+    "approvalAnswer": {
+      "status": "unknown",
+      "observed": "skipped-requires-allow-writes",
+      "source": "scripts/native-p0-gateway.mjs isolated gateway integration probe",
+      "reason": "closure-not-observed",
+      "evidence": {
+        "via": "gateway",
+        "endpoint": "$events/result",
+        "outcome": null,
+        "closureObserved": false,
+        "response": null,
+        "reason": "requires --allow-writes"
+      }
+    }
+  },
+  "capabilityGaps": [
+    {
+      "capability": "model-credentials-and-live-prompt",
+      "status": "not-probed",
+      "evidence": "default read-only mode; prompt/cancel/approval answers are gated behind --allow-writes and credentials are stripped"
+    },
+    {
+      "capability": "gateway-session-follow-without-session",
+      "status": "not-probed",
+      "evidence": "fresh isolated host has no session; session/follow needs a created session (--allow-writes) or --session-id"
+    },
+    {
+      "capability": "approval-answer",
+      "status": "not-probed",
+      "evidence": "default read-only mode; no waterfall and approval answer gated behind --allow-writes"
+    }
+  ]
+}

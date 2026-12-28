@@ -1,0 +1,295 @@
+{
+  "schemaVersion": "native-p0-facts/v0",
+  "generatedAt": "2026-12-27T14:36:00.542Z",
+  "probeVersion": "0.1.0",
+  "host": {
+    "dir": "<HOST_DEPS>",
+    "flavor": "official-host-fixture",
+    "mode": "fixture",
+    "packages": {
+      "@deepseek-ai/dsh": null,
+      "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.2",
+      "@deepseek-ai/dsh-client-connection": "0.3.0-rc.2",
+      "@deepseek-ai/dsh-host-authentication-token": "0.3.0-rc.2",
+      "@deepseek-ai/dsh-client-remote-connection": "0.3.0-rc.2",
+      "@deepseek-ai/dsh-api-gateway": "0.3.0-rc.2",
+      "@deepseek-ai/dsh-api-remote-access": "0.3.0-rc.2",
+      "@deepseek-ai/dsh-api-remotes": null,
+      "@deepseek-ai/dsh-api-session-controller": null,
+      "@deepseek-ai/dsh-web-app": null
+    },
+    "dshCliAvailable": false
+  },
+  "isolation": {
+    "tempRoot": "<TEMP_ROOT>",
+    "dshHome": "<DSH_HOME>",
+    "dshRemoteHome": "<DSH_REMOTE_HOME>",
+    "workspace": "<TEMP_WORKSPACE>",
+    "randomPort": 50142,
+    "forbiddenPortChecked": true,
+    "realUserConfigUsed": false,
+    "envStrippedPrefixes": [
+      "DSH_*",
+      "DSHR_*",
+      "*_API_KEY",
+      "*_TOKEN",
+      "*_SECRET",
+      "*_PASSWORD",
+      "*_CREDENTIAL"
+    ],
+    "keptTemp": false
+  },
+  "allowWrites": false,
+  "statusVocabulary": [
+    "verified",
+    "unknown"
+  ],
+  "facts": {
+    "auth": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-probe.mjs live isolated probe",
+      "evidence": {
+        "launchTokenObtained": true,
+        "usedFlow": "connect-api-peer",
+        "flows": {
+          "connectApiPeer": {
+            "http": 302,
+            "redirectToMux": true,
+            "redirectTarget": "./api/remote.mux",
+            "cookieIssued": true,
+            "cookieAttributes": [
+              "Max-Age",
+              "Path",
+              "Expires",
+              "HttpOnly",
+              "SameSite"
+            ]
+          },
+          "rootTokenCookie": {
+            "http": 303,
+            "redirectToRoot": true,
+            "redirectTarget": "./",
+            "cookieIssued": true,
+            "cookieAttributes": [
+              "Max-Age",
+              "Path",
+              "Expires",
+              "HttpOnly",
+              "SameSite"
+            ]
+          },
+          "anonymousRoot": {
+            "http": 401,
+            "requiresAuth": true,
+            "cookieIssued": false
+          }
+        },
+        "cookieAfterMuxClose": {
+          "status": "invalidated-after-mux-close",
+          "http": 401,
+          "envelopeType": null,
+          "errorCode": null,
+          "textHead": "unauthorized",
+          "note": "the /connect API-peer cookie was rechecked after closing the mux socket; when invalidated, a fresh /connect exchange is used for subsequent mux connections or RPC"
+        }
+      }
+    },
+    "rpcEnvelope": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-probe.mjs live isolated probe",
+      "evidence": {
+        "envelopeType": "server-response",
+        "rpcIdMatches": true,
+        "resultOk": false,
+        "errorCode": "gateway/internal",
+        "errorDetailsShape": {
+          "type": "object",
+          "fields": {}
+        }
+      }
+    },
+    "remoteMuxFrameEnvelope": {
+      "status": "verified",
+      "observed": "verified",
+      "source": "scripts/native-p0-probe.mjs live isolated probe",
+      "evidence": {
+        "upgradeStatus": 101,
+        "framesRecorded": 2,
+        "clientFrames": 1,
+        "serverFrames": 1,
+        "frameWireTypes": {
+          "open": 1,
+          "error": 1
+        },
+        "frameValueTypes": {},
+        "observedFrameShapes": [
+          {
+            "key": "client|open|||",
+            "shape": {
+              "wireType": "open"
+            }
+          },
+          {
+            "key": "server|error|||gateway/service-unavailable",
+            "shape": {
+              "wireType": "error",
+              "errorShape": {
+                "type": "object",
+                "fields": {
+                  "code": "string",
+                  "message": "redacted-text",
+                  "details": {
+                    "type": "object",
+                    "fields": {
+                      "endpoint": "string"
+                    }
+                  }
+                }
+              },
+              "errorCode": "gateway/service-unavailable"
+            }
+          }
+        ]
+      }
+    },
+    "eventsStreamReady": {
+      "status": "unknown",
+      "observed": "capability-gap",
+      "source": "scripts/native-p0-probe.mjs live isolated probe",
+      "reason": "capability-gap",
+      "evidence": {
+        "endpoint": "$events",
+        "payloadShape": "{args:{}}",
+        "readyShape": null,
+        "code": "gateway/service-unavailable",
+        "message": "typert gateway: $events: forwarded Remote event source is unavailable",
+        "reason": null
+      }
+    },
+    "sessionList": {
+      "status": "unknown",
+      "observed": "capability-gap",
+      "source": "scripts/native-p0-probe.mjs live isolated probe",
+      "reason": "capability-gap",
+      "evidence": {
+        "endpoint": "session/list",
+        "attempts": [
+          {
+            "wireName": "_request",
+            "status": "capability-gap",
+            "http": 404,
+            "envelopeType": null,
+            "errorCode": null,
+            "errorMessage": null,
+            "textHead": "not found"
+          }
+        ],
+        "selectedWireName": null,
+        "responseShape": null
+      }
+    },
+    "sessionCreate": {
+      "status": "unknown",
+      "observed": "skipped-requires-allow-writes",
+      "source": "scripts/native-p0-probe.mjs live isolated probe",
+      "reason": "skipped-requires-allow-writes",
+      "evidence": {
+        "endpoint": "session/create",
+        "response": null,
+        "sessionIdCreated": false
+      }
+    },
+    "sessionFollow": {
+      "status": "unknown",
+      "observed": "skipped-requires-session-or-allow-writes",
+      "source": "scripts/native-p0-probe.mjs live isolated probe",
+      "reason": "skipped-requires-session-or-allow-writes",
+      "evidence": {
+        "endpoint": "session/follow",
+        "openingFrame": null,
+        "cursor": null,
+        "recordsCount": null,
+        "recordKinds": null,
+        "code": null,
+        "reason": "no sessionId from session/create or --session-id",
+        "frameEventTypes": {},
+        "observedFrameShapes": []
+      }
+    },
+    "sessionPrompt": {
+      "status": "unknown",
+      "observed": "skipped-requires-allow-writes",
+      "source": "scripts/native-p0-probe.mjs live isolated probe",
+      "reason": "skipped-requires-allow-writes",
+      "evidence": {
+        "endpoint": "session/prompt",
+        "response": null,
+        "turnOutcome": null,
+        "attemptFailures": [],
+        "waterfallFrames": null,
+        "pendingApproval": null,
+        "frameEventTypes": {},
+        "observedFrameShapes": []
+      }
+    },
+    "liveModelTurn": {
+      "status": "unknown",
+      "observed": "not-observed",
+      "source": "scripts/native-p0-probe.mjs isolated prompt capture",
+      "reason": "no-turn-end-observed",
+      "evidence": {
+        "turnOutcome": null,
+        "attemptFailures": []
+      }
+    },
+    "sessionCancel": {
+      "status": "unknown",
+      "observed": "skipped-requires-allow-writes",
+      "source": "scripts/native-p0-probe.mjs live isolated probe",
+      "reason": "skipped-requires-allow-writes",
+      "evidence": {
+        "endpoint": "session/cancel",
+        "response": null
+      }
+    },
+    "approvalAnswer": {
+      "status": "unknown",
+      "observed": "skipped-requires-allow-writes",
+      "source": "scripts/native-p0-probe.mjs live isolated probe",
+      "reason": "closure-not-observed",
+      "evidence": {
+        "endpoint": "$events/result",
+        "outcome": null,
+        "closureObserved": false,
+        "response": null,
+        "reason": "requires --allow-writes"
+      }
+    }
+  },
+  "capabilityGaps": [
+    {
+      "capability": "session-controller",
+      "status": "missing",
+      "evidence": [
+        "session/list: not found"
+      ]
+    },
+    {
+      "capability": "$events-forwarded-event-source",
+      "status": "missing",
+      "evidence": "gateway/service-unavailable: typert gateway: $events: forwarded Remote event source is unavailable"
+    },
+    {
+      "capability": "model-credentials-and-live-prompt",
+      "status": "not-probed",
+      "evidence": "default read-only mode; session/prompt is gated behind --allow-writes and this probe never reads real user credentials"
+    },
+    {
+      "capability": "approval-answer",
+      "status": "not-probed",
+      "evidence": "default read-only mode; no waterfall observed and approval answer gated behind --allow-writes"
+    }
+  ]
+}
