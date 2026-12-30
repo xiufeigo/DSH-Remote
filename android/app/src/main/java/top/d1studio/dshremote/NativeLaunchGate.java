@@ -16,7 +16,7 @@ final class NativeLaunchGate {
 			int equals = item.indexOf('=');
 			if (equals <= 0 || equals == item.length() - 1) continue;
 			String name = item.substring(0, equals).trim();
-			if (name.startsWith("dr_device_") && name.length() > "dr_device_".length()) return true;
+			if ("dr_device".equals(name) || (name.startsWith("dr_device_") && name.length() > "dr_device_".length())) return true;
 		}
 		return false;
 	}

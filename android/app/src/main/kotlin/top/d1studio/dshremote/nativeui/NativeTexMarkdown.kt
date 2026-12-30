@@ -129,7 +129,7 @@ private fun restoreNativeTexBlock(
 		headers = block.headers.map { restoreNativeTexInlines(it, replacements) },
 		rows = block.rows.map { row -> row.map { restoreNativeTexInlines(it, replacements) } },
 	)
-	is NativeMarkdownCode, is NativeMarkdownMath -> block
+	is NativeMarkdownCode, is NativeMarkdownMath, is NativeMarkdownImage, is NativeMarkdownDivider -> block
 }
 
 private fun restoreNativeTexInlines(

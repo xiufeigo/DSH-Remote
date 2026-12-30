@@ -34,7 +34,7 @@ class NativeContractParserTest {
 		assertEquals("2026-12-28T00:00:00.000Z", first.updatedAt)
 		assertTrue(first.running == true)
 		assertNull(first.agentAvailable)
-		assertEquals("workspace", page.sessions[1].displayTitle)
+		assertEquals("未命名", page.sessions[1].displayTitle)
 	}
 
 	@Test

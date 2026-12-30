@@ -37,9 +37,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import top.d1studio.dshremote.designsystem.DshTheme
 
 @Composable
-internal fun NativeTexDisplayMathView(block: NativeMarkdownMath, palette: NativePalette) {
+internal fun NativeTexDisplayMathView(block: NativeMarkdownMath) {
+	val colors = DshTheme.colors
 	val clipboard = LocalClipboardManager.current
 	val expression = remember(block.text) { parseNativeTex(block.text) }
 	var showSource by remember(block.text) { mutableStateOf(expression == null) }
@@ -48,7 +50,7 @@ internal fun NativeTexDisplayMathView(block: NativeMarkdownMath, palette: Native
 		modifier = Modifier
 			.fillMaxWidth()
 			.clip(RoundedCornerShape(8.dp))
-			.background(palette.accent.copy(alpha = 0.06f))
+			.background(colors.inlineCodeBg)
 			.padding(10.dp),
 	) {
 		Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -59,19 +61,19 @@ internal fun NativeTexDisplayMathView(block: NativeMarkdownMath, palette: Native
 			}
 			BasicText(
 				text = stateLabel,
-				style = TextStyle(color = palette.secondary, fontSize = 10.sp),
+				style = TextStyle(color = colors.labelSecondary, fontSize = 10.sp),
 				modifier = Modifier.weight(1f),
 			)
 			if (expression != null) {
 				BasicText(
 					text = if (showSource) "Rendered" else "Source",
-					style = TextStyle(color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+					style = TextStyle(color = colors.labelLink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
 					modifier = Modifier.clickable { showSource = !showSource }.padding(horizontal = 8.dp, vertical = 4.dp),
 				)
 			}
 			BasicText(
 				text = if (copied) "Copied" else "Copy",
-				style = TextStyle(color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+				style = TextStyle(color = colors.labelLink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
 				modifier = Modifier.clickable {
 					clipboard.setText(AnnotatedString(block.text))
 					copied = true
@@ -86,7 +88,7 @@ internal fun NativeTexDisplayMathView(block: NativeMarkdownMath, palette: Native
 				NativeTexView(
 					expression = expression,
 					source = block.text,
-					color = palette.foreground,
+					color = colors.labelPrimary,
 					display = block.display,
 				)
 			}
@@ -95,7 +97,7 @@ internal fun NativeTexDisplayMathView(block: NativeMarkdownMath, palette: Native
 				BasicText(
 					text = block.text,
 					style = TextStyle(
-						color = palette.accent,
+						color = colors.labelLink,
 						fontSize = 14.sp,
 						lineHeight = 21.sp,
 						fontFamily = FontFamily.Monospace,
@@ -111,10 +113,10 @@ internal fun NativeTexDisplayMathView(block: NativeMarkdownMath, palette: Native
 @Composable
 internal fun NativeTexInlineMarkdownView(
 	segments: List<NativeTexInlineSegment>,
-	palette: NativePalette,
 	modifier: Modifier,
 	baseStyle: TextStyle,
 ) {
+	val colors = DshTheme.colors
 	FlowRow(
 		modifier = modifier.fillMaxWidth(),
 		horizontalArrangement = Arrangement.Start,
@@ -124,15 +126,14 @@ internal fun NativeTexInlineMarkdownView(
 			when (segment) {
 				is NativeTexInlineSegment.Markdown -> NativeTexMarkdownSegmentText(
 					inline = segment.inline,
-					palette = palette,
 					baseStyle = baseStyle,
 					modifier = Modifier.align(Alignment.CenterVertically),
 				)
 				is NativeTexInlineSegment.Math -> {
 					val color = when {
-						segment.inline.link != null -> palette.accent
+						segment.inline.link != null -> colors.labelLink
 						baseStyle.color != Color.Unspecified -> baseStyle.color
-						else -> palette.foreground
+						else -> colors.labelPrimary
 					}
 					val fontSize = if (baseStyle.fontSize == TextUnit.Unspecified) 15.sp else baseStyle.fontSize
 					if (segment.expression != null) {
@@ -147,7 +148,7 @@ internal fun NativeTexInlineMarkdownView(
 					} else {
 						BasicText(
 							text = segment.raw,
-							style = baseStyle.copy(color = palette.accent, fontFamily = FontFamily.Monospace),
+							style = baseStyle.copy(color = colors.labelLink, fontFamily = FontFamily.Monospace),
 							modifier = Modifier.align(Alignment.CenterVertically),
 						)
 					}
@@ -160,20 +161,23 @@ internal fun NativeTexInlineMarkdownView(
 @Composable
 private fun NativeTexMarkdownSegmentText(
 	inline: NativeMarkdownInline,
-	palette: NativePalette,
 	baseStyle: TextStyle,
 	modifier: Modifier,
 ) {
-	val text = remember(inline, palette) {
+	val colors = DshTheme.colors
+	val text = remember(inline, colors) {
 		buildAnnotatedString {
 			val decorations = buildList {
-				if (inline.link != null) add(TextDecoration.Underline)
 				if (inline.strike) add(TextDecoration.LineThrough)
 			}
 			val spanStyle = SpanStyle(
-				color = if (inline.link != null) palette.accent else Color.Unspecified,
-				background = if (inline.code) palette.accent.copy(alpha = 0.10f) else Color.Unspecified,
-				fontWeight = if (inline.bold) FontWeight.SemiBold else null,
+				color = if (inline.link != null) colors.labelLink else Color.Unspecified,
+				background = if (inline.code) colors.inlineCodeBg else Color.Unspecified,
+				fontWeight = when {
+					inline.bold -> FontWeight.SemiBold
+					inline.link != null -> FontWeight.Medium
+					else -> null
+				},
 				fontStyle = if (inline.italic) FontStyle.Italic else null,
 				fontFamily = if (inline.code) FontFamily.Monospace else null,
 				textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
@@ -188,6 +192,6 @@ private fun NativeTexMarkdownSegmentText(
 	BasicText(
 		text = text,
 		modifier = modifier,
-		style = baseStyle.copy(color = if (baseStyle.color == Color.Unspecified) palette.foreground else baseStyle.color),
+		style = baseStyle.copy(color = if (baseStyle.color == Color.Unspecified) colors.labelPrimary else baseStyle.color),
 	)
 }

@@ -30,7 +30,7 @@
     "test:native-api": "node --test scripts/test-native-api.mjs",
     "test:design-tokens": "node scripts/extract-design-tokens.mjs --check",
     "test:design-tokens:04": "node scripts/extract-official-04-tokens.mjs --check",
-    "test:native-design-system": "node scripts/check-native-design-tokens.mjs",
+    "test:native-design-system": "node scripts/check-native-design-tokens.mjs --strict-literals",
     "test:specialization-toggle": "node --test scripts/test-visual-specialization-toggle.mjs",
     "test:visitor": "node --test scripts/test-visitor-login.mjs",
     "ver": "node scripts/version.mjs",

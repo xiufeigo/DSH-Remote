@@ -27,15 +27,25 @@ const CONTENT_RENDERER_ALLOWLIST = {
 	"NativeTexMarkdownView.kt": "TeX 与 Markdown 混排内部度量常量",
 };
 
-// W2/W3 待迁移视觉字面量债务棘轮基线（2026-12-28 实测；只许降不许升）
+// W2/W3 待迁移视觉字面量债务棘轮基线（2026-12-29 已清零；只许降不许升）
 const DEBT_RATCHET_BASELINE = {
-	"NativeHostSettingsScreen.kt": { fontSizeSp: 17, roundedDp: 4, dp: 21 },
-	"NativeImageAttachmentView.kt": { fontSizeSp: 4, roundedDp: 1, dp: 5 },
-	"NativeMarkdownView.kt": { fontSizeSp: 7, roundedDp: 6, dp: 21 },
-	"NativeSessionsScreen.kt": { fontSizeSp: 81, roundedDp: 31, dp: 187 },
-	"NativeSettingsScreen.kt": { fontSizeSp: 27, roundedDp: 5, dp: 26 },
-	"NativeWorkspaceFilesScreen.kt": { fontSizeSp: 9, roundedDp: 2, dp: 16 },
+	"NativeHostSettingsScreen.kt": { fontSizeSp: 0, roundedDp: 0, dp: 0 },
+	"NativeImageAttachmentView.kt": { fontSizeSp: 0, roundedDp: 0, dp: 0 },
+	"NativeMarkdownView.kt": { fontSizeSp: 0, roundedDp: 0, dp: 0 },
+	"NativeSessionsScreen.kt": { fontSizeSp: 0, roundedDp: 0, dp: 0 },
+	"NativeSettingsScreen.kt": { fontSizeSp: 0, roundedDp: 0, dp: 0 },
+	"NativeWorkspaceFilesScreen.kt": { fontSizeSp: 0, roundedDp: 0, dp: 0 },
 };
+
+// W4 / Gate V5 调试 chrome 静态禁令（release 不得包含工程状态行与工程按钮文案）
+const FORBIDDEN_DEBUG_CHROME = [
+	"NATIVE v1",
+	"HOST INBOX WRITES",
+	"READ ONLY CACHE",
+	"HOST-AUTHORIZED",
+	"Open Host settings in WebView",
+	"Native BFF ·",
+];
 
 function parseArgs(argv) {
 	const opts = { strictLiterals: false, report: "" };
@@ -105,6 +115,7 @@ function main() {
 	// 硬门禁 2 + 债务统计
 	const files = readdirSync(NATIVE_DIR).filter((f) => f.endsWith(".kt")).sort();
 	const colorViolations = [];
+	const debugChromeViolations = [];
 	const ratchetViolations = [];
 	const strictViolations = [];
 	const fileStats = [];
@@ -122,6 +133,13 @@ function main() {
 	for (const file of files) {
 		const raw = readFileSync(join(NATIVE_DIR, file), "utf8");
 		const code = stripKotlinCommentsAndStrings(raw);
+
+		for (const phrase of FORBIDDEN_DEBUG_CHROME) {
+			const idx = raw.indexOf(phrase);
+			if (idx >= 0) {
+				debugChromeViolations.push({ file, line: lineOf(raw, idx), match: phrase });
+			}
+		}
 
 		for (const re of [colorCtorRe, colorConstRe]) {
 			re.lastIndex = 0;
@@ -169,6 +187,8 @@ function main() {
 		scannedFileCount: files.length,
 		colorViolationCount: colorViolations.length,
 		colorViolations,
+		debugChromeViolationCount: debugChromeViolations.length,
+		debugChromeViolations,
 		allowlist: CONTENT_RENDERER_ALLOWLIST,
 		nonAllowlistedDebtTotals: {
 			fontSizeSp: totalFontSizeSp,
@@ -189,6 +209,12 @@ function main() {
 	if (colorViolations.length > 0) {
 		console.error("FAIL: 检测到 nativeui/ 中硬编码颜色字面量（必须改用 DshTheme.colors）：");
 		for (const v of colorViolations) console.error(`  ${v.file}:${v.line}  ${v.match}`);
+		process.exitCode = 1;
+		return;
+	}
+	if (debugChromeViolations.length > 0) {
+		console.error("FAIL: 检测到 nativeui/ 中遗留调试 chrome 文案（W4/V5 禁令）：");
+		for (const v of debugChromeViolations) console.error(`  ${v.file}:${v.line}  "${v.match}"`);
 		process.exitCode = 1;
 		return;
 	}

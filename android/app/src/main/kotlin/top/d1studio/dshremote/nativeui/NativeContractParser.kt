@@ -715,6 +715,8 @@ object NativeContractParser {
 			running = optionalBoolean(item, "running"),
 			blank = optionalBoolean(item, "blank"),
 			formatStatus = optionalString(item, "formatStatus", MAX_STATUS),
+			origin = optionalString(item, "origin", MAX_STATUS),
+			parentSessionId = optionalString(item, "parentSessionId", MAX_ID),
 		)
 	}
 

@@ -1,5 +1,6 @@
 package top.d1studio.dshremote.nativeui
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +35,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /** Immutable in-memory connection config. Deliberately not a data class: toString must not leak Cookie. */
+@Immutable
 class NativeConnectionConfig internal constructor(
 	internal val baseUrl: HttpUrl,
 	private val deviceCookie: String,
@@ -41,6 +43,14 @@ class NativeConnectionConfig internal constructor(
 	private val systemTrustAllowed: Boolean,
 ) {
 	internal fun cookieHeader(): String = deviceCookie
+	internal fun originHeader(): String {
+		val port = baseUrl.port
+		return if (port == HttpUrl.defaultPort(baseUrl.scheme)) {
+			"${baseUrl.scheme}://${baseUrl.host}"
+		} else {
+			"${baseUrl.scheme}://${baseUrl.host}:$port"
+		}
+	}
 	internal fun certificateSha256(): String? = certificateSha256
 	internal fun systemTrustAllowed(): Boolean = systemTrustAllowed
 	internal fun storageNamespace(): String {
@@ -86,7 +96,12 @@ class NativeConnectionConfig internal constructor(
 			}
 			val deviceCookies = rawCookie.split(';')
 				.map { it.trim() }
-				.filter { it.startsWith("dr_device_") && it.contains('=') }
+				.filter { part ->
+					val eq = part.indexOf('=')
+					if (eq <= 0 || eq == part.length - 1) return@filter false
+					val name = part.substring(0, eq).trim()
+					name == "dr_device" || (name.startsWith("dr_device_") && name.length > "dr_device_".length)
+				}
 			val cookie = deviceCookies.joinToString("; ")
 			if (cookie.isEmpty() || cookie.length > 4_096) {
 				throw NativeApiException("invalid-credential", null, "Missing device credential")
@@ -111,10 +126,81 @@ class NativeConnectionConfig internal constructor(
 interface NativeSessionApi {
 	suspend fun loadSnapshot(): NativeSessionSnapshot
 	suspend fun listDirectories(path: String?): NativeDirectoryListing
+	suspend fun createDirectory(path: String, name: String): String =
+		throw NativeApiException("capability-unavailable", 503, "Remote mkdir unavailable")
 	suspend fun createSession(cwd: String): NativeMutationReceipt
+	suspend fun createSessionInWorkspace(
+		workspaceId: String? = null,
+		cwd: String? = null,
+		agentPreset: String? = null,
+	): NativeMutationReceipt = createSession(cwd.orEmpty())
 	suspend fun loadHostSettingsDirectory(): NativeHostSettingsDirectory
 	suspend fun loadHostSettingsDetail(ns: String): NativeHostSettingsDetail
 	suspend fun mutateHostSetting(ns: String, path: List<String>, valueJson: String, expectedRevision: Long): NativeHostSettingsDetail
+	suspend fun unsetHostSetting(ns: String, path: List<String>, expectedRevision: Long): NativeHostSettingsDetail =
+		throw NativeApiException("capability-unavailable", 503, "Host setting unset unavailable")
+	fun streamWorkspaces(): Flow<NativeWorkspaceFollowEvent> = kotlinx.coroutines.flow.emptyFlow()
+	fun streamSessionListEvents(): Flow<NativeSessionListEvent> = kotlinx.coroutines.flow.emptyFlow()
+	suspend fun createWorkspace(path: String, acceptInstallationDirectory: Boolean = false): NativeWorkspaceView? = null
+	suspend fun loadAgentPresets(): NativeAgentPresetRoster? = null
+	suspend fun readAgentPresetSource(id: String): String? = null
+	suspend fun loadAccountNotifications(locale: String = "zh-CN"): List<NativeAccountNotification> = emptyList()
+	suspend fun dismissAccountNotification(id: String): Boolean = false
+	suspend fun loadAutoReviewSafeCalls(): Pair<Boolean, Boolean>? = null
+	suspend fun setAutoReviewSafeCalls(enabled: Boolean): Boolean = false
+	suspend fun renameWorkspace(workspaceId: String, title: String): NativeWorkspaceView? = null
+	suspend fun deleteWorkspace(workspaceId: String): Boolean = false
+	suspend fun archiveAllWorkspaceSessions(workspaceId: String): Set<String>? = null
+	suspend fun pinSession(sessionId: String): List<String>? = null
+	suspend fun unpinSession(sessionId: String): List<String>? = null
+	suspend fun archiveSession(sessionId: String, stopActivity: Boolean = true): Set<String>? = null
+	suspend fun unarchiveSession(sessionId: String): Set<String>? = null
+	suspend fun renameSession(sessionId: String, title: String): String? = null
+	suspend fun forkSession(sessionId: String, atSeq: Long? = null): String? = null
+	suspend fun loadAccountState(): NativeAccountState? = null
+	suspend fun loadAccountProfile(locale: String = "zh-CN"): NativeAccountProfile? = null
+	suspend fun loadAccountBalance(locale: String = "zh-CN"): NativeAccountBalance? = null
+	suspend fun signOutAccount(): Boolean = false
+	suspend fun listPluginBundles(): List<NativePluginBundleInfo> = emptyList()
+	suspend fun listRuntimePlugins(): List<NativeRuntimePluginInfo> = emptyList()
+	suspend fun readPluginBundleDetail(name: String, language: String = "zh-CN"): NativePluginBundleDetail =
+		NativePluginBundleDetail(found = false)
+	suspend fun setPluginBundleEnabled(name: String, enabled: Boolean): Boolean = false
+	suspend fun setPluginRowEnabled(entryId: String, enabled: Boolean): Boolean = false
+	suspend fun installPluginBundle(spec: String, registry: String? = null): NativePluginChangeResult =
+		NativePluginChangeResult(changed = false, application = "failed", errorCode = "capability-unavailable")
+	suspend fun removePluginBundle(name: String): NativePluginChangeResult =
+		NativePluginChangeResult(changed = false, application = "failed", errorCode = "capability-unavailable")
+	suspend fun listPluginMarketIndexes(): List<NativeMarketIndexSummary> = emptyList()
+	suspend fun searchPluginMarket(url: String, queryText: String = "", offset: Int = 0, limit: Int = 30): List<NativeMarketEntry> = emptyList()
+	suspend fun readPluginMarketDetail(url: String, name: String, version: String, language: String = "zh-CN"): NativePluginBundleDetail =
+		NativePluginBundleDetail(found = false)
+	suspend fun listSchedules(): List<NativeScheduleEntry> = emptyList()
+	suspend fun createSchedule(title: String, prompt: String, timingJson: String, targetJson: String? = null): NativeScheduleEntry? = null
+	suspend fun editSchedule(id: String, action: String, patchJson: String? = null, expectedUpdatedAt: String? = null): Boolean = false
+	suspend fun runSchedule(id: String): Boolean = false
+	suspend fun loadScheduleHistory(id: String, limit: Int = 20): List<NativeScheduleDeliveryRecord> = emptyList()
+	suspend fun deleteInactiveSchedules(): Int = 0
+	suspend fun setPluginMarketIndexes(urls: List<String>): Boolean = false
+	suspend fun loadProviderStatuses(): List<NativeProviderStatusInfo> = emptyList()
+	suspend fun loadModelsSettingsSnapshot(): NativeModelsSettingsSnapshot = NativeModelsSettingsSnapshot(providers = loadProviderStatuses())
+	suspend fun mutateSettingsOps(ns: String, opsJsonArray: String, expectedRevision: Long?): Pair<Boolean, String?> =
+		false to "Settings mutation unavailable"
+	suspend fun discoverProviderModels(
+		settingsNs: String,
+		provider: String? = null,
+		baseUrl: String? = null,
+		apiProtocol: String? = null,
+		apiKey: String? = null,
+	): Result<List<NativeDiscoveredModel>> = Result.failure(NativeApiException("capability-unavailable", 503, "Model discovery unavailable"))
+	suspend fun saveCustomProvider(providerId: String, apiProtocol: String, baseUrl: String, apiKeyRef: String?, modelId: String): Boolean = false
+	suspend fun removeCustomProvider(providerId: String): Boolean = false
+	suspend fun loadStallCaptures(): List<NativeStallCaptureSummary> = emptyList()
+	suspend fun loadGlobalControls(): NativeSessionControls? = null
+	suspend fun setCredential(ref: String, value: String): Boolean = false
+	suspend fun unsetCredential(ref: String): Boolean = false
+	suspend fun loadQuotaMeterProviders(probe: Boolean = true): List<NativeQuotaProviderEntry>? = null
+	suspend fun mutateQuotaMeterGateway(provider: String? = null, family: String? = null, resetSuppressed: Boolean = false): List<NativeQuotaProviderEntry>? = null
 	fun close() {}
 }
 
@@ -125,11 +211,41 @@ interface NativeTimelineApi {
 	suspend fun loadControls(sessionId: String): NativeSessionControls
 	suspend fun selectModel(sessionId: String, selection: NativeModelSelection): NativeModelMutationReceipt
 	suspend fun selectPermission(sessionId: String, preset: String, dangerConfirmed: Boolean): NativePermissionMutationReceipt
+	suspend fun selectAgentPreset(sessionId: String, agentPreset: String): String? = null
+	suspend fun loadSessionProjections(sessionId: String): NativeSessionProjections? = null
+	suspend fun updateQueueItem(sessionId: String, itemId: String, actionKind: String, editedText: String? = null): Boolean = false
+	suspend fun resumeQueue(sessionId: String): Boolean = false
+	suspend fun renderOfficeDocumentPdf(sessionId: String, path: String): ByteArray? = null
 	suspend fun sendPrompt(sessionId: String, text: String, clientRequestId: String, attachmentReceiptIds: List<String>): NativeMutationReceipt
+	suspend fun sendPromptWithMode(
+		sessionId: String,
+		text: String,
+		clientRequestId: String,
+		attachmentReceiptIds: List<String>,
+		mode: String,
+	): NativeMutationReceipt = sendPrompt(sessionId, text, clientRequestId, attachmentReceiptIds)
 	suspend fun uploadAttachment(sessionId: String, file: File, name: String, imageMediaType: String?): NativeAttachmentUploadReceipt
 	suspend fun loadImage(sessionId: String, attachment: NativeTimelineAttachment): ByteArray
+	suspend fun loadLocalMedia(path: String): ByteArray? = null
 	suspend fun listWorkspaceFiles(sessionId: String, path: String?): NativeWorkspaceFileListing
 	suspend fun readWorkspaceFile(sessionId: String, path: String, offset: Long, length: Int): NativeWorkspaceFileChunk
+	suspend fun readWorkspaceFileText(sessionId: String, path: String, offset: Int = 1, limit: Int = 400): NativeWorkspaceFileText? = null
+	suspend fun searchWorkspaceFiles(sessionId: String, rootPath: String, query: String, includeHidden: Boolean = false): NativeWorkspaceSearchResult? = null
+	suspend fun listMessageFeedback(sessionId: String): Map<String, NativeFeedbackItem> = emptyMap()
+	suspend fun putMessageFeedback(sessionId: String, messageId: String, rating: String, ifVersion: String?): NativeFeedbackItem? = null
+	suspend fun deleteMessageFeedback(sessionId: String, messageId: String, ifVersion: String): Boolean = false
+	suspend fun forkTimelineSession(sessionId: String, atSeq: Long? = null): String? = null
+	suspend fun renameTimelineSession(sessionId: String, title: String): String? = null
+	suspend fun listTerminals(sessionId: String): List<NativeTerminalInfo> = emptyList()
+	suspend fun listTerminalShells(sessionId: String): List<NativeTerminalShell> = emptyList()
+	suspend fun createTerminal(sessionId: String, id: String, cols: Int = 80, rows: Int = 24, shellPath: String? = null): NativeTerminalInfo =
+		throw NativeApiException("capability-unavailable", 503, "Remote terminal unavailable")
+	suspend fun closeTerminal(sessionId: String, id: String): Boolean = false
+	suspend fun handBackTerminal(sessionId: String, id: String, confirmed: Boolean = true): String = "unavailable"
+	fun watchTerminals(sessionId: String): Flow<List<NativeTerminalInfo>> = kotlinx.coroutines.flow.emptyFlow()
+	fun attachTerminal(sessionId: String, terminalId: String): NativeTerminalConnection? = null
+	suspend fun loadQuotaMeterReading(provider: String, model: String? = null): NativeQuotaReading? = null
+	suspend fun loadStallCaptures(): List<NativeStallCaptureSummary> = emptyList()
 	suspend fun cancel(sessionId: String): NativeMutationReceipt
 	suspend fun answerApproval(request: NativeApprovalRequest, decision: String): NativeInteractionReceipt
 	suspend fun answerQuestions(request: NativeQuestionRequest, answers: List<NativeQuestionAnswer>): NativeInteractionReceipt
@@ -173,6 +289,8 @@ class OkHttpNativeSessionApi(
 		.writeTimeout(35, TimeUnit.SECONDS)
 		.callTimeout(35, TimeUnit.SECONDS)
 		.build()
+
+	override suspend fun loadStallCaptures(): List<NativeStallCaptureSummary> = emptyList()
 
 	override suspend fun loadSnapshot(): NativeSessionSnapshot = withContext(Dispatchers.IO) {
 		try {
@@ -558,7 +676,7 @@ class OkHttpNativeSessionApi(
 				.url(url)
 				.post(file.asRequestBody(OCTET_STREAM_MEDIA_TYPE))
 				.header("Accept", "application/json")
-				.header("Origin", config.baseUrl.toString())
+				.header("Origin", config.originHeader())
 				.header("Cache-Control", "no-store")
 				.header("User-Agent", "DSHRemoteAndroid/native-v1")
 				.header("Cookie", config.cookieHeader())
@@ -840,7 +958,7 @@ class OkHttpNativeSessionApi(
 			.url(url)
 			.post(json.toRequestBody(JSON_MEDIA_TYPE))
 			.header("Accept", "application/json")
-			.header("Origin", config.baseUrl.toString())
+			.header("Origin", config.originHeader())
 			.header("Cache-Control", "no-store")
 			.header("User-Agent", "DSHRemoteAndroid/native-v1")
 			.header("Cookie", config.cookieHeader())

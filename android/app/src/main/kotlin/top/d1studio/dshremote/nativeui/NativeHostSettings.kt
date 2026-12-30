@@ -27,6 +27,29 @@ fun nativeHostSettingDisplayValue(field: NativeHostSettingField): String = when 
 	}
 }
 
+fun nativeHostSettingDisplayValueZh(field: NativeHostSettingField): String = when (field.kind) {
+	"secret" -> when (field.secretSet) {
+		true -> "已配置 · 密钥不回传客户端"
+		false -> "未配置"
+		null -> "由主机加密保护"
+	}
+	"unsupported" -> "复杂结构项 · 请在网页视图中编辑"
+	"boolean" -> when (field.valueJson) {
+		"true" -> "已开启"
+		"false" -> "已关闭"
+		else -> "未设置"
+	}
+	else -> {
+		val raw = field.valueJson ?: return "暂不可用"
+		val value = decodeNativeHostSettingJson(raw, allowNull = true)
+		when (value) {
+			JSONObject.NULL -> "未设置"
+			is String -> value.ifEmpty { "（空字符串）" }
+			else -> value.toString()
+		}
+	}
+}
+
 fun nativeHostSettingEditorValue(field: NativeHostSettingField): String {
 	val raw = field.valueJson ?: return ""
 	val value = decodeNativeHostSettingJson(raw, allowNull = true)

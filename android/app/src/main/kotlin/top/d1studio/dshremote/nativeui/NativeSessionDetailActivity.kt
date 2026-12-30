@@ -1,7 +1,7 @@
 package top.d1studio.dshremote.nativeui
 
-import android.content.Intent
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -10,31 +10,28 @@ import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import top.d1studio.dshremote.BuildConfig
 import top.d1studio.dshremote.MainActivity
 import top.d1studio.dshremote.designsystem.DshTheme
+import top.d1studio.dshremote.glassspike.GlassMode
 import java.io.File
 
 class NativeSessionDetailActivity : ComponentActivity() {
 	private var nativeViewModel: NativeTimelineViewModel? = null
 	private var nativeGatewayUrl: String = ""
 	private var streamNotificationsAllowed = true
+	private lateinit var appearancePreferences: NativeAppearancePreferences
+	private var debugGlassOverride: GlassMode? = null
+
 	private val attachmentPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
 		val viewModel = nativeViewModel ?: return@registerForActivityResult
-		for (uri in uris) {
-			val rawName = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-				if (cursor.moveToFirst()) cursor.getString(0) else null
-			}
-			val name = attachmentName(rawName)
-			val mime = contentResolver.getType(uri)
-			val imageMediaType = mime?.takeIf { it in IMAGE_MEDIA_TYPES }
-			val stream = contentResolver.openInputStream(uri) ?: continue
-			viewModel.addAttachment(name, imageMediaType, stream)
-		}
+		importPickedAttachments(this, uris, viewModel)
 	}
 	private var pendingImageSave: NativePendingImageSave? = null
 	private var pendingWorkspaceFileSave: NativeWorkspaceFileEntry? = null
@@ -47,7 +44,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 			val output = contentResolver.openOutputStream(uri, "wt") ?: throw IllegalStateException("No output stream")
 			nativeViewModel?.saveWorkspaceFile(pending, output) ?: output.close()
 		} catch (_: Exception) {
-			Toast.makeText(this, "File save failed", Toast.LENGTH_SHORT).show()
+			Toast.makeText(this, "文件保存失败", Toast.LENGTH_SHORT).show()
 		}
 	}
 	private val imageSaver = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -58,9 +55,9 @@ class NativeSessionDetailActivity : ComponentActivity() {
 		try {
 			val output = contentResolver.openOutputStream(uri, "wt") ?: throw IllegalStateException("No output stream")
 			output.use { it.write(pending.bytes) }
-			Toast.makeText(this, "Image saved", Toast.LENGTH_SHORT).show()
+			Toast.makeText(this, "图片已保存", Toast.LENGTH_SHORT).show()
 		} catch (_: Exception) {
-			Toast.makeText(this, "Image save failed", Toast.LENGTH_SHORT).show()
+			Toast.makeText(this, "图片保存失败", Toast.LENGTH_SHORT).show()
 		}
 	}
 
@@ -70,27 +67,52 @@ class NativeSessionDetailActivity : ComponentActivity() {
 			finish()
 			return
 		}
+		appearancePreferences = NativeAppearancePreferences(this)
+		appearancePreferences.snapshot()
+		debugGlassOverride = if (BuildConfig.DEBUG) {
+			GlassMode.parse(intent.getStringExtra(NativeSessionsActivity.EXTRA_GLASS_MODE))
+		} else {
+			null
+		}
 		enableEdgeToEdge()
+		requestPeakDisplayRefreshRate(this)
 		onBackPressedDispatcher.addCallback(this) {
-			if (nativeViewModel?.state?.value?.workspaceFilesVisible == true) {
-				nativeViewModel?.closeWorkspaceFiles()
-			} else {
-				openSessionList()
+			val current = nativeViewModel?.state?.value
+			when {
+				current?.workspaceFilesVisible == true -> {
+					if (current.workspaceFilePreviewPath != null) nativeViewModel?.closeWorkspaceFilePreview()
+					else if (current.workspaceFilesCanGoUp) nativeViewModel?.workspaceFilesUp()
+					else nativeViewModel?.closeWorkspaceFiles()
+				}
+				current?.controlsPanel != null -> nativeViewModel?.toggleControlsPanel(current.controlsPanel)
+				else -> openSessionList()
 			}
 		}
 		val sessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty()
 		val fallbackTitle = intent.getStringExtra(EXTRA_SESSION_TITLE)?.takeIf { it.isNotBlank() } ?: sessionId
+		val initialRunning = intent.getBooleanExtra(EXTRA_SESSION_RUNNING, false)
 		val specializationEnabled = intent.getBooleanExtra(NativeSessionsActivity.EXTRA_SPECIALIZATION_ENABLED, true)
 		val config = try {
 			if (!SESSION_ID_PATTERN.matches(sessionId)) {
-				throw NativeApiException("invalid-session-id", 400, "Invalid session id")
+				throw NativeApiException("invalid-session-id", 400, "无效的会话 ID")
 			}
 			NativeConnectionIntentResolver.resolve(this, intent)
 		} catch (error: NativeApiException) {
 			setContent {
-				DshTheme(specializationEnabled = specializationEnabled) {
+				val appearanceSettings by NativeAppearancePreferences.settingsFlow.collectAsState()
+				val darkTheme = when (appearanceSettings.themeMode) {
+					DshThemeMode.LIGHT -> false
+					DshThemeMode.DARK -> true
+					DshThemeMode.SYSTEM -> isSystemInDarkTheme()
+				}
+				DshTheme(
+					darkTheme = darkTheme,
+					specializationEnabled = specializationEnabled,
+					glassMode = debugGlassOverride ?: appearanceSettings.glassMode,
+					glassShimmer = appearanceSettings.glassShimmer,
+				) {
 					NativeConfigurationErrorScreen(
-						message = "Connect a gateway in the existing App and open a valid Native session. (${error.code})",
+						message = "请先连接服务器再打开会话。(${error.code})",
 						onOpenWebView = ::openWebView,
 					)
 				}
@@ -105,26 +127,56 @@ class NativeSessionDetailActivity : ComponentActivity() {
 				config,
 				sessionId,
 				NativeComposerStore(File(File(filesDir, "native-composer"), config.storageNamespace())),
+				initialRunning = initialRunning,
 			),
 		).get(NativeTimelineViewModel::class.java)
 		nativeViewModel = viewModel
 		setContent {
+			val appearanceSettings by NativeAppearancePreferences.settingsFlow.collectAsState()
 			val state by viewModel.state.collectAsState()
-			DshTheme(specializationEnabled = specializationEnabled) {
+			val effectiveGlassMode = debugGlassOverride ?: appearanceSettings.glassMode
+			val darkTheme = when (appearanceSettings.themeMode) {
+				DshThemeMode.LIGHT -> false
+				DshThemeMode.DARK -> true
+				DshThemeMode.SYSTEM -> isSystemInDarkTheme()
+			}
+			DshTheme(
+				darkTheme = darkTheme,
+				specializationEnabled = specializationEnabled,
+				glassMode = effectiveGlassMode,
+				glassShimmer = appearanceSettings.glassShimmer,
+			) {
 				NativeTimelineScreen(
 					fallbackTitle = fallbackTitle,
 					state = state,
+					appearance = appearanceSettings.copy(glassMode = effectiveGlassMode),
 					onBack = ::openSessionList,
 					onRefresh = viewModel::refresh,
 					onOpenWebView = ::openWebView,
-					onOpenConnectionSettings = ::openConnectionSettings,
 					onToggleWorkspaceFiles = viewModel::toggleWorkspaceFiles,
+					onPrefetchWorkspaceFiles = viewModel::prefetchWorkspaceFilesIfNeeded,
 					onWorkspaceFilesRetry = viewModel::retryWorkspaceFiles,
 					onWorkspaceFilesUp = viewModel::workspaceFilesUp,
 					onOpenWorkspaceDirectory = viewModel::openWorkspaceDirectory,
+					onToggleWorkspaceTreeDirectory = viewModel::toggleWorkspaceTreeDirectory,
+					onToggleHiddenWorkspaceFiles = viewModel::toggleShowHiddenWorkspaceFiles,
+					onFocusRightSidebarTab = viewModel::focusRightSidebarTab,
+					onCloseRightSidebarTab = viewModel::closeRightSidebarTab,
+					onCloseOtherRightTabs = viewModel::closeOtherRightTabs,
+					onCloseRightTabsToEnd = viewModel::closeRightTabsToEnd,
+					onBrowserTitleChange = viewModel::updateBrowserTabTitle,
+					onRefreshStallCaptures = viewModel::refreshStallCaptures,
+					onToggleTimelineDock = viewModel::toggleTimelineDock,
+					onAddRightSidebarGuideTab = viewModel::addRightSidebarGuideTab,
+					onOpenRightSidebarKind = viewModel::openRightSidebarKind,
+					onOpenWorkspaceFilePreview = viewModel::openWorkspaceFilePreview,
+					onReloadWorkspaceFilePreview = viewModel::reloadWorkspaceFilePreview,
+					onCloseWorkspaceFilePreview = viewModel::closeWorkspaceFilePreview,
+					onLoadMoreWorkspaceFilePreview = viewModel::loadMoreWorkspaceFilePreview,
+					onSearchWorkspaceFiles = viewModel::searchWorkspaceFiles,
 					onSaveWorkspaceFile = ::saveWorkspaceFile,
 					onDraftChange = viewModel::updateDraft,
-					onSend = viewModel::sendPrompt,
+					onSend = { mode -> viewModel.sendPrompt(mode) },
 					onCancel = viewModel::cancelTurn,
 					onLoadOlder = viewModel::loadOlderHistory,
 					onApproval = viewModel::answerApproval,
@@ -141,15 +193,25 @@ class NativeSessionDetailActivity : ComponentActivity() {
 					onRemoveAttachment = viewModel::removeAttachment,
 					onReconcile = viewModel::reconcilePendingPrompt,
 					onNewAttempt = viewModel::createNewAttempt,
+					onToggleFeedback = viewModel::toggleFeedback,
+					onForkSession = viewModel::forkSession,
+					onRenameSession = viewModel::renameSession,
 					onLoadImage = viewModel::loadImage,
+					onLoadLocalImage = viewModel::loadLocalMedia,
 					onSaveImage = ::saveImage,
 				)
 			}
 		}
 	}
 
+	override fun onWindowFocusChanged(hasFocus: Boolean) {
+		super.onWindowFocusChanged(hasFocus)
+		if (hasFocus) requestPeakDisplayRefreshRate(this)
+	}
+
 	override fun onResume() {
 		super.onResume()
+		if (::appearancePreferences.isInitialized) appearancePreferences.snapshot()
 		streamNotificationsAllowed = true
 		nativeViewModel?.onNotificationForeground()
 	}
@@ -166,7 +228,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 		val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
 			addCategory(Intent.CATEGORY_OPENABLE)
 			type = "application/octet-stream"
-			putExtra(Intent.EXTRA_TITLE, attachmentName(file.name))
+			putExtra(Intent.EXTRA_TITLE, nativeAttachmentName(file.name))
 		}
 		workspaceFileSaver.launch(intent)
 	}
@@ -176,7 +238,10 @@ class NativeSessionDetailActivity : ComponentActivity() {
 		val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
 			addCategory(Intent.CATEGORY_OPENABLE)
 			type = attachment.mediaType ?: "application/octet-stream"
-			putExtra(Intent.EXTRA_TITLE, attachmentName(attachment.name ?: "harness-image.${imageExtension(attachment.mediaType)}"))
+			putExtra(
+				Intent.EXTRA_TITLE,
+				nativeAttachmentName(attachment.name ?: "harness-image.${nativeImageExtension(attachment.mediaType)}"),
+			)
 		}
 		imageSaver.launch(intent)
 	}
@@ -201,7 +266,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 	private fun openConnectionSettings() {
 		streamNotificationsAllowed = false
 		nativeViewModel?.onNotificationForeground()
-		startActivity(Intent(this, MainActivity::class.java).apply {
+		startActivity(Intent(this, NativeSessionsActivity::class.java).apply {
 			action = MainActivity.ACTION_OPEN_SETTINGS
 			addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 		})
@@ -215,30 +280,46 @@ class NativeSessionDetailActivity : ComponentActivity() {
 				action = MainActivity.ACTION_OPEN_WEBVIEW
 				putExtra(MainActivity.EXTRA_NATIVE_SESSION_ID, intent.getStringExtra(EXTRA_SESSION_ID))
 				putExtra(MainActivity.EXTRA_NATIVE_GATEWAY_URL, nativeGatewayUrl)
-				addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 			},
 		)
-		finish()
 	}
 
 	companion object {
 		const val EXTRA_SESSION_ID = "native_session_id"
 		const val EXTRA_SESSION_TITLE = "native_session_title"
-		private val SESSION_ID_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9._~-]{0,255}")
-		private val IMAGE_MEDIA_TYPES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
+		const val EXTRA_SESSION_RUNNING = "native_session_running"
+		internal val SESSION_ID_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9._~-]{0,255}")
+		internal val IMAGE_MEDIA_TYPES = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 	}
 }
 
-private data class NativePendingImageSave(val attachment: NativeTimelineAttachment, val bytes: ByteArray)
+internal data class NativePendingImageSave(val attachment: NativeTimelineAttachment, val bytes: ByteArray)
 
-private fun imageExtension(mediaType: String?): String = when (mediaType) {
+internal fun importPickedAttachments(
+	context: Context,
+	uris: List<android.net.Uri>,
+	viewModel: NativeTimelineViewModel,
+) {
+	for (uri in uris) {
+		val rawName = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+			if (cursor.moveToFirst()) cursor.getString(0) else null
+		}
+		val name = nativeAttachmentName(rawName)
+		val mime = context.contentResolver.getType(uri)
+		val imageMediaType = mime?.takeIf { it in NativeSessionDetailActivity.IMAGE_MEDIA_TYPES }
+		val stream = context.contentResolver.openInputStream(uri) ?: continue
+		viewModel.addAttachment(name, imageMediaType, stream)
+	}
+}
+
+internal fun nativeImageExtension(mediaType: String?): String = when (mediaType) {
 	"image/jpeg" -> "jpg"
 	"image/webp" -> "webp"
 	"image/gif" -> "gif"
 	else -> "png"
 }
 
-private fun attachmentName(raw: String?): String {
+internal fun nativeAttachmentName(raw: String?): String {
 	val leaf = raw?.substringAfterLast('/')?.substringAfterLast('\\').orEmpty()
 	val cleaned = buildString(leaf.length) {
 		for (char in leaf) append(if (char.isISOControl()) '_' else char)
@@ -246,21 +327,23 @@ private fun attachmentName(raw: String?): String {
 	return cleaned.ifBlank { "attachment" }
 }
 
-private class NativeTimelineViewModelFactory(
+internal class NativeTimelineViewModelFactory(
 	private val context: Context,
 	private val config: NativeConnectionConfig,
 	private val sessionId: String,
 	private val composerStore: NativeComposerStore,
+	private val initialRunning: Boolean = false,
 ) : ViewModelProvider.Factory {
 	override fun <T : ViewModel> create(modelClass: Class<T>): T {
 		require(modelClass.isAssignableFrom(NativeTimelineViewModel::class.java)) { "Unknown ViewModel type" }
 		@Suppress("UNCHECKED_CAST")
 		return NativeTimelineViewModel(
-			OkHttpNativeSessionApi(config),
+			HybridNativeSessionApi(config),
 			sessionId,
 			composerStore,
 			NativeNotificationController(context, sessionId),
 			NativeReadCacheProvider.forConnection(context, config.storageNamespace()),
+			initialRunning = initialRunning,
 		) as T
 	}
 }

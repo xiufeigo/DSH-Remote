@@ -1,8 +1,10 @@
 package top.d1studio.dshremote.nativeui
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 
 /** User-owned Native notification switches. No server value can enable notifications. */
+@Immutable
 data class NativeNotificationSettings(
 	val enabled: Boolean = false,
 	val approvals: Boolean = true,

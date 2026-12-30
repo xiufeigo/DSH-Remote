@@ -72,6 +72,8 @@ internal object NativeReadCacheCodec {
 				putOptional("running", session.running)
 				putOptional("blank", session.blank)
 				putOptional("formatStatus", session.formatStatus)
+				putOptional("origin", session.origin)
+				putOptional("parentSessionId", session.parentSessionId)
 			})
 		}
 		val encoded = JSONObject()

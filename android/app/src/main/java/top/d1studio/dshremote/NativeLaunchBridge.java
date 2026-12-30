@@ -11,10 +11,25 @@ final class NativeLaunchBridge {
 	private NativeLaunchBridge() {}
 
 	static boolean launch(Activity activity) {
+		return launchRoot(activity, null);
+	}
+
+	static boolean launchRoot(Activity activity, Intent source) {
 		if (!BuildConfig.NATIVE_UI_ENABLED || activity == null || activity.isFinishing() || activity.isDestroyed()) return false;
 		try {
 			Intent intent = new Intent();
 			intent.setClassName(activity, NATIVE_SESSIONS);
+			if (source != null) {
+				if (source.getAction() != null && !Intent.ACTION_MAIN.equals(source.getAction())) {
+					intent.setAction(source.getAction());
+				}
+				if (source.getData() != null) {
+					intent.setData(source.getData());
+				}
+				if (source.getExtras() != null) {
+					intent.putExtras(source.getExtras());
+				}
+			}
 			intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
 			activity.startActivity(intent);
 			return true;

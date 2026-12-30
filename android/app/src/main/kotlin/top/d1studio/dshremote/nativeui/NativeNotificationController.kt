@@ -15,20 +15,22 @@ import java.security.MessageDigest
 private const val NATIVE_NOTIFICATION_CHANNEL_ID = "native_session_events_v1"
 
 internal object NativeNotificationAvailability {
+	private const val STATUS_ALLOWED = "已开启"
+
 	fun status(context: Context): String {
 		val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-		if (!manager.areNotificationsEnabled()) return "Disabled in Android settings"
+		if (!manager.areNotificationsEnabled()) return "已在系统设置中关闭"
 		if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-			return "Runtime permission required"
+			return "需授予通知权限"
 		}
 		if (Build.VERSION.SDK_INT >= 26) {
 			val channel = manager.getNotificationChannel(NATIVE_NOTIFICATION_CHANNEL_ID)
-			if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) return "Harness session channel blocked"
+			if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) return "通知渠道已屏蔽"
 		}
-		return "Allowed"
+		return STATUS_ALLOWED
 	}
 
-	fun canNotify(context: Context): Boolean = status(context) == "Allowed"
+	fun canNotify(context: Context): Boolean = status(context) == STATUS_ALLOWED
 }
 
 /** Posts fixed event categories. Credentials, Host titles and message content never enter notifications. */
@@ -68,10 +70,10 @@ class NativeNotificationController(
 		createChannel()
 		if (!NativeNotificationAvailability.canNotify(appContext)) return
 		val text = when (plan.kind) {
-			NativeNotificationKind.APPROVAL -> "Approval required - open the Native session to review"
-			NativeNotificationKind.QUESTION -> "Host question - open the Native session to answer"
-			NativeNotificationKind.TURN_COMPLETED -> "Turn completed - open the Native session to review"
-			NativeNotificationKind.TURN_ERROR -> "Turn needs attention - open the Native session to review"
+			NativeNotificationKind.APPROVAL -> "需要审批：请打开会话确认操作"
+			NativeNotificationKind.QUESTION -> "主机提问：请打开会话回复"
+			NativeNotificationKind.TURN_COMPLETED -> "回复已完成：点击查看"
+			NativeNotificationKind.TURN_ERROR -> "执行异常：点击查看详情"
 		}
 		val launch = Intent(appContext, NativeSessionDetailActivity::class.java).apply {
 			putExtra(NativeSessionDetailActivity.EXTRA_SESSION_ID, sessionId)
@@ -86,11 +88,11 @@ class NativeNotificationController(
 		val publicVersion = NotificationBuilder.create(appContext)
 			.setSmallIcon(R.drawable.ic_stat_tunnel)
 			.setContentTitle("DSH Remote")
-			.setContentText("Harness session needs attention")
+			.setContentText("会话有新动态")
 			.build()
 		val notification = NotificationBuilder.create(appContext)
 			.setSmallIcon(R.drawable.ic_stat_tunnel)
-			.setContentTitle("Harness session")
+			.setContentTitle("DeepSeek Harness")
 			.setContentText(text)
 			.setStyle(Notification.BigTextStyle().bigText(text))
 			.setCategory(Notification.CATEGORY_MESSAGE)
@@ -117,8 +119,8 @@ class NativeNotificationController(
 
 	private fun createChannel() {
 		if (Build.VERSION.SDK_INT < 26) return
-		val channel = NotificationChannel(NATIVE_NOTIFICATION_CHANNEL_ID, "Harness session events", NotificationManager.IMPORTANCE_DEFAULT)
-		channel.description = "Approvals, Host questions and turn completion for Native sessions"
+		val channel = NotificationChannel(NATIVE_NOTIFICATION_CHANNEL_ID, "会话事件通知", NotificationManager.IMPORTANCE_DEFAULT)
+		channel.description = "审批确认、主机提问与回复完成提醒"
 		channel.setShowBadge(true)
 		channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
 		manager.createNotificationChannel(channel)

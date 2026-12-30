@@ -20,7 +20,6 @@
 		<activity
 			android:name=".nativeui.NativeSessionsActivity"
 			android:exported="true"
-			android:excludeFromRecents="true"
 			android:windowSoftInputMode="adjustResize"
 			tools:replace="android:exported" />
 		<activity
@@ -31,8 +30,9 @@
 			tools:replace="android:exported" />
 		<activity
 			android:name=".nativeui.NativeSettingsActivity"
-			android:exported="false"
-			android:excludeFromRecents="true" />
+			android:exported="true"
+			android:excludeFromRecents="true"
+			tools:replace="android:exported" />
 		<!-- Same fixed debug package as the Native slice: no new applicationId for glass tests. -->
 		<activity
 			android:name="top.d1studio.dshremote.glassspike.demo.GlassDemoActivity"

@@ -120,28 +120,34 @@ class NativeSettingsStateTest {
 
 	@Test
 	fun `certificate failure requires explicit trust review and stops stream reconnect`() {
-		val issue = requireNotNull(nativeConnectionIssue("certificate-untrusted"))
-		assertTrue(issue.stopsAutomaticReconnect)
-		assertEquals("Review certificate", issue.actionLabel)
-		assertTrue(issue.guidance.contains("new fingerprint"))
-		assertFalse(issue.guidance.contains("bypass", ignoreCase = true))
+		withLocale(java.util.Locale.US) {
+			val issue = requireNotNull(nativeConnectionIssue("certificate-untrusted"))
+			assertTrue(issue.stopsAutomaticReconnect)
+			assertEquals("Review certificate", issue.actionLabel)
+			assertTrue(issue.guidance.contains("new fingerprint"))
+			assertFalse(issue.guidance.contains("bypass", ignoreCase = true))
+		}
 	}
 
 	@Test
 	fun `device rejection stops reconnect and preserves local recovery state`() {
-		val issue = requireNotNull(nativeConnectionIssue("unauthenticated"))
-		assertTrue(issue.stopsAutomaticReconnect)
-		assertEquals("Re-pair device", issue.actionLabel)
-		assertTrue(issue.guidance.contains("expired or been revoked"))
-		assertTrue(issue.guidance.contains("UNKNOWN outbox records remain preserved"))
+		withLocale(java.util.Locale.US) {
+			val issue = requireNotNull(nativeConnectionIssue("unauthenticated"))
+			assertTrue(issue.stopsAutomaticReconnect)
+			assertEquals("Re-pair device", issue.actionLabel)
+			assertTrue(issue.guidance.contains("expired or been revoked"))
+			assertTrue(issue.guidance.contains("UNKNOWN outbox records remain preserved"))
+		}
 	}
 
 	@Test
 	fun `Host authentication failure is not mislabeled as device revocation`() {
-		val issue = requireNotNull(nativeConnectionIssue("upstream-unauthorized"))
-		assertFalse(issue.stopsAutomaticReconnect)
-		assertTrue(issue.guidance.contains("not a device revocation"))
-		assertEquals("Connection settings", issue.actionLabel)
+		withLocale(java.util.Locale.US) {
+			val issue = requireNotNull(nativeConnectionIssue("upstream-unauthorized"))
+			assertFalse(issue.stopsAutomaticReconnect)
+			assertTrue(issue.guidance.contains("not a device revocation"))
+			assertEquals("Connection settings", issue.actionLabel)
+		}
 	}
 
 	@Test
@@ -149,6 +155,26 @@ class NativeSettingsStateTest {
 		assertNull(nativeConnectionIssue("network-unavailable"))
 		assertNull(nativeConnectionIssue("stream-ended"))
 		assertNull(nativeConnectionIssue(null))
+	}
+
+	@Test
+	fun `404 issue provides Chinese recovery guidance and WebView shortcut`() {
+		withLocale(java.util.Locale.SIMPLIFIED_CHINESE) {
+			val issue = requireNotNull(nativeConnectionIssue("http-404"))
+			assertFalse(issue.stopsAutomaticReconnect)
+			assertTrue(issue.title.contains("404"))
+			assertTrue(issue.actionLabel.contains("网页"))
+		}
+	}
+
+	private fun withLocale(locale: java.util.Locale, block: () -> Unit) {
+		val previous = java.util.Locale.getDefault()
+		java.util.Locale.setDefault(locale)
+		try {
+			block()
+		} finally {
+			java.util.Locale.setDefault(previous)
+		}
 	}
 
 	private fun approval(eventId: String) = NativeApprovalRequest("session-one", "client", eventId, "secret-tool", null, "secret reason")

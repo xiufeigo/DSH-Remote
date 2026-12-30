@@ -135,8 +135,13 @@ public class MainActivity extends Activity {
 	public static final String ACTION_OPEN_SETTINGS = "top.d1studio.dshremote.action.OPEN_SETTINGS";
 	/** Native 页面显式回退：当前 WebView 连接代次不得立即自动弹回 Native。 */
 	public static final String ACTION_OPEN_WEBVIEW = "top.d1studio.dshremote.action.OPEN_WEBVIEW";
+	public static final String ACTION_SWITCH_SERVER = "top.d1studio.dshremote.action.SWITCH_SERVER";
 	public static final String EXTRA_NATIVE_SESSION_ID = "top.d1studio.dshremote.extra.NATIVE_SESSION_ID";
 	public static final String EXTRA_NATIVE_GATEWAY_URL = "top.d1studio.dshremote.extra.NATIVE_GATEWAY_URL";
+	public static final String EXTRA_SERVER_KIND = "top.d1studio.dshremote.extra.SERVER_KIND";
+	public static final String EXTRA_SERVER_ID = "top.d1studio.dshremote.extra.SERVER_ID";
+	/** Debug-only override for toggling SV-01..SV-06 specialization in WebView during Gate V2. */
+	public static final String EXTRA_SPECIALIZATION_ENABLED = "top.d1studio.dshremote.extra.SPECIALIZATION_ENABLED";
 
 	private static final String KEY_URL = "gateway_url";
 	private static final String KEY_LAST_KIND = "last_server_kind";
@@ -342,6 +347,9 @@ public class MainActivity extends Activity {
 	private int nativeLaunchGeneration = -1;
 	/** Native 显式回退的一次性门闩；冷启动重建后仍能挡住第一次自动跳转。 */
 	private boolean nativeForceWebView = false;
+	/** Kotlin-first 模式：仅当显式以 ACTION_OPEN_WEBVIEW 打开兼容岛时才在 MainActivity 中渲染 WebView。 */
+	private boolean explicitWebViewMode = false;
+	private boolean webSpecializationEnabled = true;
 	private String pendingNativeSessionRestore = "";
 	private String pendingNativeGatewayRestore = "";
 	private boolean awaitingCertificateDecision = false;
@@ -563,6 +571,18 @@ public class MainActivity extends Activity {
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
+		Intent launchIntent = getIntent();
+		if (BuildConfig.NATIVE_UI_ENABLED) {
+			if (launchIntent == null || !ACTION_OPEN_WEBVIEW.equals(launchIntent.getAction())) {
+				if (NativeLaunchBridge.launchRoot(this, launchIntent)) {
+					overridePendingTransition(0, 0);
+					finish();
+					return;
+				}
+			} else {
+				explicitWebViewMode = true;
+			}
+		}
 		pageDark = isSystemDark();
 		configureSystemBars();
 		CookieManager.getInstance().setAcceptCookie(true);
@@ -574,7 +594,7 @@ public class MainActivity extends Activity {
 		ensureWebView();
 		ProfileStore.migrateLegacy(prefs());
 		ProfileStore.migrateDirect(prefs());
-		if (!handleImportIntent(getIntent()) && !handleOpenWebViewIntent(getIntent()) && !handleOpenSettingsIntent(getIntent())) {
+		if (!handleImportIntent(getIntent()) && !handleSwitchServerIntent(getIntent()) && !handleOpenWebViewIntent(getIntent()) && !handleOpenSettingsIntent(getIntent())) {
 			// 已有服务器就进最后一次用的那台（有本地 AppShellCache 时第 0 帧秒开，零原生设置表单膨胀）。
 			if (!launchLastServer()) showWelcome();
 		}
@@ -586,6 +606,18 @@ public class MainActivity extends Activity {
 	protected void onNewIntent(Intent intent) {
 		super.onNewIntent(intent);
 		setIntent(intent);
+		if (BuildConfig.NATIVE_UI_ENABLED) {
+			if (intent == null || !ACTION_OPEN_WEBVIEW.equals(intent.getAction())) {
+				if (NativeLaunchBridge.launchRoot(this, intent)) {
+					overridePendingTransition(0, 0);
+					finish();
+					return;
+				}
+			} else {
+				explicitWebViewMode = true;
+			}
+		}
+		if (handleSwitchServerIntent(intent)) return;
 		if (handleOpenWebViewIntent(intent)) return;
 		if (handleImportIntent(intent)) return;
 		handleOpenSettingsIntent(intent);
@@ -2593,6 +2625,37 @@ public class MainActivity extends Activity {
 	 * 与 handleImportIntent 一样是「一次性意图」：消费后清掉 Intent 上的 action，
 	 * 避免系统因内存回收重建 Activity 时又无端跳回设置页。
 	 */
+	private boolean handleSwitchServerIntent(Intent i) {
+		if (!BuildConfig.NATIVE_UI_ENABLED || i == null || !ACTION_SWITCH_SERVER.equals(i.getAction())) return false;
+		String kind = i.getStringExtra(EXTRA_SERVER_KIND);
+		String id = i.getStringExtra(EXTRA_SERVER_ID);
+		i.setAction(null);
+		i.removeExtra(EXTRA_SERVER_KIND);
+		i.removeExtra(EXTRA_SERVER_ID);
+		if (kind == null || id == null || id.isEmpty()) return false;
+		if (ServerPicker.TUNNEL.equals(kind)) {
+			ProfileStore.Profile profile = ProfileStore.get(prefs(), id);
+			if (profile == null || !profile.isValid() || ProfileStore.tunnelUnavailable(profile)) {
+				toast("服务器配置已删除或不可用，请检查连接设置。");
+				return false;
+			}
+			nativeForceWebView = false;
+			connectProfile(profile);
+			return true;
+		}
+		if (ServerPicker.DIRECT.equals(kind)) {
+			ProfileStore.DirectNode node = ServerPicker.findDirect(prefs(), id);
+			if (node == null || !node.isValid()) {
+				toast("服务器配置已删除或不可用，请检查连接设置。");
+				return false;
+			}
+			nativeForceWebView = false;
+			connectDirectNode(node);
+			return true;
+		}
+		return false;
+	}
+
 	private boolean handleOpenSettingsIntent(Intent i) {
 		if (i == null || !ACTION_OPEN_SETTINGS.equals(i.getAction())) return false;
 		i.setAction(null);
@@ -2613,6 +2676,10 @@ public class MainActivity extends Activity {
 		i.removeExtra(EXTRA_NATIVE_GATEWAY_URL);
 		pendingNativeSessionRestore = gateway.isEmpty() ? "" : sessionId;
 		pendingNativeGatewayRestore = pendingNativeSessionRestore.isEmpty() ? "" : gateway;
+		if (BuildConfig.DEBUG && i.hasExtra(EXTRA_SPECIALIZATION_ENABLED)) {
+			webSpecializationEnabled = i.getBooleanExtra(EXTRA_SPECIALIZATION_ENABLED, true);
+			i.removeExtra(EXTRA_SPECIALIZATION_ENABLED);
+		}
 		nativeForceWebView = true;
 		nativeLaunchGeneration = connectionGeneration;
 		if (uiState == UiState.WEB && webView != null && activePage != null
@@ -2652,6 +2719,8 @@ public class MainActivity extends Activity {
 					return;
 				}
 				try {
+					// Reset root flag so enterSessionPage clears history after reload (single Back press).
+					sessionHistoryRooted = false;
 					view.loadUrl(gateway);
 				} catch (RuntimeException error) {
 					Log.w("dshr-native", "Session restore navigation failed");
@@ -2664,7 +2733,7 @@ public class MainActivity extends Activity {
 	}
 
 	private void maybeLaunchNativeSession() {
-		if (!BuildConfig.NATIVE_UI_ENABLED || destroyed || uiState != UiState.WEB
+		if (!BuildConfig.NATIVE_UI_ENABLED || explicitWebViewMode || destroyed || uiState != UiState.WEB
 				|| nativeLaunchGeneration == connectionGeneration) return;
 		if (nativeForceWebView) {
 			// 一次显式回退只吞掉下一次自动 admission；之后的新连接仍走默认灰度。
@@ -4209,6 +4278,15 @@ public class MainActivity extends Activity {
 					return;
 				}
 				if (view != webView) return;
+				if (!pendingNativeSessionRestore.isEmpty() && ServerPicker.sameGateway(url, pendingNativeGatewayRestore)) {
+					String preBootJs = NativeSessionRestore.restoreJs(pendingNativeSessionRestore);
+					if (!preBootJs.isEmpty()) {
+						// Seed localStorage before DSH 0.4 UiWorkspaceService executes its synchronous boot read.
+						view.evaluateJavascript(preBootJs, null);
+						pendingNativeSessionRestore = "";
+						pendingNativeGatewayRestore = "";
+					}
+				}
 				localShellActive = isTrustedLocalShellUrl(url);
 				activePage = isSessionUrl(url) ? new SessionPage(false) : null;
 				if (activePage != null && (uiState == UiState.LOGIN || uiState == UiState.WEB)) {
@@ -5495,8 +5573,11 @@ public class MainActivity extends Activity {
 
 	private String deviceModeScript() {
 		String mode = deviceMode();
+		String specFlag = webSpecializationEnabled ? "true" : "false";
 		return "(function(){window.__DSHR_MOBILE__=Object.assign(window.__DSHR_MOBILE__||{},{device:'" + mode
-			+ "',chrome:false,ui:'kimi'});var s=window.__dshrSetDevice;if(typeof s==='function')s('" + mode + "');})()";
+			+ "',chrome:false,ui:'kimi',specialization:" + specFlag + "});"
+			+ "var a=window.__dshRemoteAndroidMobile;if(a&&typeof a.setSpecializationEnabled==='function')a.setSpecializationEnabled(" + specFlag + ");"
+			+ "var s=window.__dshrSetDevice;if(typeof s==='function')s('" + mode + "');})()";
 	}
 
 	/**
@@ -5548,11 +5629,14 @@ public class MainActivity extends Activity {
 	 */
 	private void injectMobileAdaptationIfNeeded(WebView view) {
 		if (view == null) return;
+		String specFlag = webSpecializationEnabled ? "true" : "false";
 		String probe = "(function(){try{"
 			+ "window.__DSHR_MOBILE__=Object.assign(window.__DSHR_MOBILE__||{},{device:'" + deviceMode()
-			+ "',chrome:false,ui:'kimi'});"
+			+ "',chrome:false,ui:'kimi',specialization:" + specFlag + "});"
 			+ "if(window.__dshRemoteMobileInstalled===true&&typeof window.__dshRemoteAndroidMobile!=='undefined'){"
-			+ "var a=window.__dshRemoteAndroidMobile;if(typeof a.syncViewport==='function')a.syncViewport();"
+			+ "var a=window.__dshRemoteAndroidMobile;"
+			+ "if(typeof a.setSpecializationEnabled==='function')a.setSpecializationEnabled(" + specFlag + ");"
+			+ "if(typeof a.syncViewport==='function')a.syncViewport();"
 			+ "return '1';}"
 			+ "if(window.__dshRemoteMobileInstalled===true)window.__dshRemoteMobileInstalled=false;"
 			+ "return '0';}catch(e){return '0';}})()";
@@ -8196,6 +8280,10 @@ public class MainActivity extends Activity {
 			return;
 		}
 		if (uiState == UiState.CONNECTING || uiState == UiState.LOGIN) {
+			if (BuildConfig.NATIVE_UI_ENABLED && explicitWebViewMode) {
+				finish();
+				return;
+			}
 			moveTaskToBack(true);
 			return;
 		}
@@ -8271,6 +8359,10 @@ public class MainActivity extends Activity {
 		// 那个一次性标记（settingsViaBackKey）已随本次改动删除。
 		// 右栏/弹层打开态不受影响：桥收掉了东西时回调返回 true，本方法根本不会被调用
 		// （T43/T47 已验证的语义原样保留）。
+		if (BuildConfig.NATIVE_UI_ENABLED && explicitWebViewMode) {
+			finish();
+			return;
+		}
 		moveTaskToBack(true);
 	}
 

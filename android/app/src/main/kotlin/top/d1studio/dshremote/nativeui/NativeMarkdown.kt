@@ -19,6 +19,8 @@ data class NativeMarkdownCode(val language: String?, val text: String) : NativeM
 data class NativeMarkdownMath(val text: String, val display: Boolean) : NativeMarkdownBlock
 data class NativeMarkdownList(val ordered: Boolean, val items: List<List<NativeMarkdownInline>>) : NativeMarkdownBlock
 data class NativeMarkdownQuote(val content: List<NativeMarkdownInline>) : NativeMarkdownBlock
+data class NativeMarkdownImage(val alt: String, val destination: String) : NativeMarkdownBlock
+data object NativeMarkdownDivider : NativeMarkdownBlock
 data class NativeMarkdownTable(
 	val headers: List<List<NativeMarkdownInline>>,
 	val rows: List<List<List<NativeMarkdownInline>>>,
@@ -73,6 +75,28 @@ fun parseNativeMarkdown(source: String): List<NativeMarkdownBlock> {
 			blocks += NativeMarkdownHeading(heading.groupValues[1].length, parseNativeMarkdownInline(heading.groupValues[2].trim()))
 			index += 1
 			continue
+		}
+		if (HR_PATTERN.matches(line)) {
+			flushParagraph()
+			blocks += NativeMarkdownDivider
+			index += 1
+			continue
+		}
+		val imageMatch = STANDALONE_IMAGE_PATTERN.matchEntire(line.trim())
+		if (imageMatch != null) {
+			val alt = imageMatch.groupValues[1]
+			val rawDest = imageMatch.groupValues[2].trim()
+			val unwrapped = if (rawDest.startsWith("<") && rawDest.endsWith(">") && rawDest.length >= 2) {
+				rawDest.substring(1, rawDest.length - 1).trim()
+			} else {
+				rawDest
+			}
+			if (isRenderableMarkdownImageDestination(unwrapped)) {
+				flushParagraph()
+				blocks += NativeMarkdownImage(alt = alt, destination = normalizeMarkdownImageDestination(unwrapped))
+				index += 1
+				continue
+			}
 		}
 		if (index + 1 < lines.size && line.contains('|') && isNativeMarkdownTableSeparator(lines[index + 1])) {
 			val headers = splitNativeMarkdownTableRow(line)
@@ -193,13 +217,28 @@ private fun parseInlineRange(source: String, initialStyle: NativeMarkdownInline)
 			if (labelEnd >= 0) {
 				val destinationEnd = source.indexOf(')', labelEnd + 2)
 				if (destinationEnd >= 0) {
-					val destination = safeNativeMarkdownLink(source.substring(labelEnd + 2, destinationEnd).trim())
+					val rawDest = source.substring(labelEnd + 2, destinationEnd).trim()
+					val unwrapped = if (rawDest.startsWith("<") && rawDest.endsWith(">") && rawDest.length >= 2) {
+						rawDest.substring(1, rawDest.length - 1).trim()
+					} else {
+						rawDest
+					}
+					val destination = safeNativeMarkdownLink(unwrapped)
 					if (destination != null) {
 						flush()
 						val nested = parseInlineRange(source.substring(index + 1, labelEnd), style().copy(link = destination))
 						output += nested
 						index = destinationEnd + 1
 						continue
+					}
+					if (unwrapped.isNotEmpty() && unwrapped.length <= 512 && unwrapped.none { it.isISOControl() }) {
+						flush()
+						val labelText = source.substring(index + 1, labelEnd).trim('`')
+						if (labelText.isNotEmpty()) {
+							output += NativeMarkdownInline(text = labelText, code = true)
+							index = destinationEnd + 1
+							continue
+						}
 					}
 				}
 			}
@@ -272,6 +311,19 @@ private fun safeNativeMarkdownLink(raw: String): String? {
 	}
 }
 
+private fun normalizeMarkdownImageDestination(raw: String): String {
+	val noScheme = if (raw.startsWith("file://", ignoreCase = true)) raw.substring(7) else raw
+	return if (SLASH_WINDOWS_ABS_PATH_PATTERN.containsMatchIn(noScheme)) noScheme.substring(1) else noScheme
+}
+
+private fun isRenderableMarkdownImageDestination(raw: String): Boolean {
+	if (raw.isEmpty() || raw.length > 2048 || raw.any { it.isISOControl() }) return false
+	val normalized = normalizeMarkdownImageDestination(raw)
+	if (WINDOWS_ABS_PATH_PATTERN.containsMatchIn(normalized)) return true
+	if (normalized.startsWith("/") && !normalized.startsWith("//")) return true
+	return safeNativeMarkdownLink(normalized) != null
+}
+
 private fun splitNativeMarkdownTableRow(line: String): List<String> {
 	val value = line.trim().removePrefix("|").removeSuffix("|")
 	val cells = ArrayList<String>()
@@ -308,6 +360,10 @@ private fun String.countRun(start: Int, char: Char): Int {
 
 private val FENCE_PATTERN = Regex("^ {0,3}(```+|~~~+)(.*)$")
 private val HEADING_PATTERN = Regex("^ {0,3}(#{1,6})\\s+(.+?)\\s*#*\\s*$")
+private val HR_PATTERN = Regex("""^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$""")
+private val STANDALONE_IMAGE_PATTERN = Regex("""^!\[([^\]]*)]\(([^)]+)\)$""")
+private val WINDOWS_ABS_PATH_PATTERN = Regex("""^[A-Za-z]:[/\\]""")
+private val SLASH_WINDOWS_ABS_PATH_PATTERN = Regex("""^/[A-Za-z]:[/\\]""")
 private val UNORDERED_LIST_PATTERN = Regex("^\\s*[-*+]\\s+(.+)$")
 private val ORDERED_LIST_PATTERN = Regex("^\\s*\\d+[.)]\\s+(.+)$")
 private val QUOTE_PATTERN = Regex("^\\s*>\\s?(.*)$")

@@ -70,5 +70,11 @@ internal object NativeConnectionIntentResolver {
 				source.getBooleanExtra(NativeSessionsActivity.EXTRA_SPECIALIZATION_ENABLED, true),
 			)
 		}
+		if (source.hasExtra(NativeSessionsActivity.EXTRA_GLASS_MODE)) {
+			destination.putExtra(
+				NativeSessionsActivity.EXTRA_GLASS_MODE,
+				source.getStringExtra(NativeSessionsActivity.EXTRA_GLASS_MODE),
+			)
+		}
 	}
 }

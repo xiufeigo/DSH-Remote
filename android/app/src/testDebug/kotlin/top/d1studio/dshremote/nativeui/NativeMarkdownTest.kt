@@ -77,4 +77,28 @@ class NativeMarkdownTest {
 		assertTrue(text.endsWith("*literal*"))
 		assertFalse(inline.any { it.code || it.link != null })
 	}
+
+	@Test
+	fun `standalone absolute and http images become NativeMarkdownImage while relative stays alt text`() {
+		val blocks = parseNativeMarkdown("""
+			![POSIX](/tmp/shot.png)
+
+			![Win](<C:\Users\demo\my shot.png>)
+
+			![WinSlash](/C:\Users\demo\shot.png)
+
+			![Relative](relative.png)
+		""".trimIndent())
+		val posix = blocks[0] as NativeMarkdownImage
+		assertEquals("POSIX", posix.alt)
+		assertEquals("/tmp/shot.png", posix.destination)
+		val win = blocks[1] as NativeMarkdownImage
+		assertEquals("Win", win.alt)
+		assertEquals("""C:\Users\demo\my shot.png""", win.destination)
+		val winSlash = blocks[2] as NativeMarkdownImage
+		assertEquals("WinSlash", winSlash.alt)
+		assertEquals("""C:\Users\demo\shot.png""", winSlash.destination)
+		val rel = blocks[3] as NativeMarkdownParagraph
+		assertEquals("Relative", rel.content.single().text)
+	}
 }
