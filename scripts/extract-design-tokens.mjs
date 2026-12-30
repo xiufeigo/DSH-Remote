@@ -941,8 +941,9 @@ const snapshot = {
 	baseline: {
 		repository: "DSH-Remote",
 		branch: "kotlin",
-		gatewayVersion: pkg.version,
-		dshVersion: pkg.dshVersion || "0.3.0-rc.2",
+		// Frozen historical 0.3.0-rc.2 + Kimi snapshot; active repo tracks 0.4.0-rc.1 via design/tokens.official-dsh-0.4.0-rc.1.snapshot.json.
+		gatewayVersion: "0.3.0-rc.2.3",
+		dshVersion: "0.3.0-rc.2",
 		localDshVersion: {
 			reported: "0.4.0-rc.1",
 			status: "pending-real-device-verification",

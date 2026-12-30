@@ -4147,7 +4147,7 @@
 	 */
 	function isSessionNavigationClick(target, sidebar) {
 		if (!isElement(target) || !isElement(sidebar) || !sidebar.contains(target)) return false;
-		if (target.closest('[data-dshr-official-toggle]')) return false;
+		if (target.closest('[data-dshr-official-toggle], #dshr-server-picker, .dshr-sp-menu, .dshr-sp-modal, [data-sidebar-workspace-header], [data-account-menu], [data-slot="sidebar.settings"]')) return false;
 		if (target.closest('input, textarea, select, [contenteditable="true"]')) return false;
 		var node = target;
 		var hit = null;
@@ -6433,7 +6433,7 @@
 			'  bottom: max(8px, var(--dshr-inset-bottom, 0px)) !important;',
 			'  right: calc(var(--dshr-inset-right, 0px) + 8px) !important;',
 			'  left: auto !important;',
-			'  width: calc(var(--dsh-sidebar-width, 100%) - var(--dshr-inset-right, 0px) - 12px) !important;',
+			'  width: calc(var(--dsh-sidebar-right-panel-width, var(--dsh-sidebar-width, 100%)) - var(--dshr-inset-right, 0px) - 12px) !important;',
 			'  box-sizing: border-box !important;',
 			'  border-radius: 14px !important;',
 			'  border: none !important;',
@@ -6622,6 +6622,13 @@
 			'  visibility: hidden !important;',
 			'  pointer-events: none !important;',
 			'}',
+			'html.dshr-kimi [data-shell-leading] {',
+			'  padding-top: var(--dshr-inset-top, 0px) !important;',
+			'}',
+			'html.dshr-kimi [data-global-panel] {',
+			'  padding-top: var(--dshr-inset-top, 0px) !important;',
+			'  box-sizing: border-box !important;',
+			'}',
 			'html.dshr-kimi[data-dshr-header-opener="1"] [data-sidebar-collapsed]:not([data-sidebar-drawer]) [data-slot="sidebar"] [data-window-drag]:has(> button[data-sidebar-toggle]):not(:has(button:not([data-sidebar-toggle]))),',
 			'html.dshr-kimi[data-dshr-header-opener="1"] [data-sidebar-collapsed]:not([data-sidebar-drawer]) [data-slot="sidebar"] button[data-sidebar-toggle] {',
 			'  display: none !important;',
@@ -6786,6 +6793,14 @@
 			'  background: var(--dshr-kimi-card-bg) !important;',
 			'  border: 1px solid var(--dshr-kimi-card-border) !important;',
 			'  box-sizing: border-box !important;',
+			'}',
+			'html.dshr-kimi [data-dshr-kimi-settings="1"][data-dshr-kimi-settings-view="detail"] > :nth-child(4):has(section, [data-slot="settings.general.group"]) {',
+			'  padding: 0 0 18px !important;',
+			'  background: transparent !important;',
+			'  border: 0 !important;',
+			'}',
+			'html.dshr-kimi [data-dshr-kimi-settings="1"][data-dshr-kimi-settings-view="detail"] > :nth-child(4) h2:first-child {',
+			'  display: none !important;',
 			'}',
 			'#dshr-kimi-settings-extra {',
 			'  order: 3;',
@@ -7056,6 +7071,10 @@
 						}
 					}
 				}
+				// Close the menu if no item matched so it is never stranded open.
+				if (accBtn.getAttribute('aria-expanded') === 'true') {
+					document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+				}
 				closeCleanup();
 				return false;
 			};
@@ -7193,7 +7212,7 @@
 				);
 				contactBtn.addEventListener('click', function () {
 					closeKimiSettings(dlg);
-					window.setTimeout(function () { triggerOfficialAccountMenuAction(/^(联系我们|Contact)/i); }, 40);
+					window.setTimeout(function () { triggerOfficialAccountMenuAction(/^(意见反馈|联系我们|Feedback|Contact)/i); }, 40);
 				});
 
 				var authBtn = makeExtraRow(
@@ -7264,6 +7283,12 @@
 				return true;
 			}
 			return false;
+		};
+
+		window.__dshrKimiCloseLeftSidebar = function () {
+			if (!kimiUiEnabled() || resolveKimiMode() !== 'phone') return false;
+			if (!isLeftSidebarOpen()) return false;
+			return toggleLeftSidebar(false);
 		};
 
 		// 手机端点击官方左侧栏内会话行或新会话 -> 自动关闭抽屉
@@ -8761,6 +8786,9 @@
 				return true;
 			}
 			if (isOfficialShellSubpage()) return dismissOfficialShellSubpage();
+			if (typeof window.__dshrKimiCloseLeftSidebar === 'function' && window.__dshrKimiCloseLeftSidebar()) {
+				return true;
+			}
 			if (isSidebarOpen() || toggleBusy) return setSidebarOpen(false);
 			return false;
 		},
