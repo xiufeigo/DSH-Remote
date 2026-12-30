@@ -1581,6 +1581,13 @@
         "cssLight": "#ffffff",
         "token": "--dsw-alias-bg-layer-3"
       },
+      "bgMask1": {
+        "argbDark": "0x80000000",
+        "argbLight": "0x3D000000",
+        "cssDark": "rgba(0, 0, 0, 0.5)",
+        "cssLight": "rgba(0, 0, 0, 0.24)",
+        "token": "--dsw-alias-bg-mask-1"
+      },
       "borderL1": {
         "argbDark": "0x0FFFFFFF",
         "argbLight": "0x0A000000",
@@ -1616,6 +1623,13 @@
         "cssLight": "#adb2b8",
         "token": "--dsw-alias-border-selected"
       },
+      "brandPrimary": {
+        "argbDark": "0xFFF9FAFB",
+        "argbLight": "0xFF0F1115",
+        "cssDark": "#f9fafb",
+        "cssLight": "#0f1115",
+        "token": "--dsw-alias-brand-primary"
+      },
       "buttonElevatedFill": {
         "argbDark": "0xFF43454A",
         "argbLight": "0xFFFFFFFF",
@@ -1623,12 +1637,33 @@
         "cssLight": "#ffffff",
         "token": "--dsw-alias-button-elevated-fill"
       },
+      "buttonFloatingFill": {
+        "argbDark": "0xFF2C2C2E",
+        "argbLight": "0xFFFFFFFF",
+        "cssDark": "#2c2c2e",
+        "cssLight": "#ffffff",
+        "token": "--dsw-alias-button-floating-fill"
+      },
       "buttonFloatingHover": {
         "argbDark": "0xFF353638",
         "argbLight": "0xFFF1F3F5",
         "cssDark": "#353638",
         "cssLight": "#f1f3f5",
         "token": "--dsw-alias-button-floating-hover"
+      },
+      "buttonInfoFill": {
+        "argbDark": "0xFF7AAAFF",
+        "argbLight": "0xFF4176E6",
+        "cssDark": "#7aaaff",
+        "cssLight": "#4176e6",
+        "token": "--dsw-alias-button-info-fill"
+      },
+      "buttonInfoHover": {
+        "argbDark": "0xFF4176E6",
+        "argbLight": "0xFF7AAAFF",
+        "cssDark": "#4176e6",
+        "cssLight": "#7aaaff",
+        "token": "--dsw-alias-button-info-hover"
       },
       "buttonPrimaryFill": {
         "argbDark": "0xFFF9FAFB",
@@ -1644,12 +1679,33 @@
         "cssLight": "#43454a",
         "token": "--dsw-alias-button-primary-hover"
       },
+      "buttonToolbarFill": {
+        "argbDark": "0x80545557",
+        "argbLight": "0x80545557",
+        "cssDark": "rgba(84, 85, 87, 0.5)",
+        "cssLight": "rgba(84, 85, 87, 0.5)",
+        "token": "--dsw-alias-button-tool-bar-fill"
+      },
+      "buttonToolbarHover": {
+        "argbDark": "0x99545557",
+        "argbLight": "0x99545557",
+        "cssDark": "rgba(84, 85, 87, 0.6)",
+        "cssLight": "rgba(84, 85, 87, 0.6)",
+        "token": "--dsw-alias-button-tool-bar-hover"
+      },
       "cardFill": {
         "argbDark": "0xFF212123",
         "argbLight": "0xFFFAFAFA",
         "cssDark": "#212123",
         "cssLight": "#fafafa",
         "token": "--dsw-alias-card-fill"
+      },
+      "codeBlockBannerBg": {
+        "argbDark": "0xFF2C2C2E",
+        "argbLight": "0xFFF9FAFB",
+        "cssDark": "#2c2c2e",
+        "cssLight": "#f9fafb",
+        "token": "--dsw-alias-markdown-code-block-banner"
       },
       "codeBlockBg": {
         "argbDark": "0xFF1B1B1C",
@@ -1658,6 +1714,41 @@
         "cssLight": "#f9fafb",
         "token": "--dsw-alias-markdown-code-block"
       },
+      "deepDivingLabel": {
+        "argbDark": "0xFF7D9ADF",
+        "argbLight": "0xFF345EBA",
+        "cssDark": "#7d9adf",
+        "cssLight": "#345eba",
+        "token": "--dsw-alias-label-deep-diving"
+      },
+      "deepDivingShimmer": {
+        "argbDark": "0xFF8ABCFE",
+        "argbLight": "0xFF243D80",
+        "cssDark": "#8abcfe",
+        "cssLight": "#243d80",
+        "token": "--dsw-alias-label-deep-diving-shimmer"
+      },
+      "diffAddedBg": {
+        "argbDark": "0xFF1F3124",
+        "argbLight": "0xFFE6F4E7",
+        "cssDark": "#1f3124",
+        "cssLight": "#e6f4e7",
+        "token": "--dsw-alias-file-diff-added-bg"
+      },
+      "diffAddedMarker": {
+        "argbDark": "0xFF41C977",
+        "argbLight": "0xFF01A241",
+        "cssDark": "#41c977",
+        "cssLight": "#01a241",
+        "token": "--dsw-alias-file-diff-added-marker"
+      },
+      "diffDeletedMarker": {
+        "argbDark": "0xFFFA423E",
+        "argbLight": "0xFFBA2723",
+        "cssDark": "#fa423e",
+        "cssLight": "#ba2723",
+        "token": "--dsw-alias-file-diff-deleted-marker"
+      },
       "focusRing": {
         "argbDark": "0xFF7AAAFF",
         "argbLight": "0xFF4176E6",
@@ -1665,12 +1756,26 @@
         "cssLight": "#4176e6",
         "token": "--dsw-alias-state-business-primary"
       },
+      "guideHeroTint": {
+        "argbDark": "0xFF3C3C3D",
+        "argbLight": "0xFFE5E5E5",
+        "cssDark": "#3c3c3d",
+        "cssLight": "#e5e5e5",
+        "token": "--dsw-specific-guide-hero"
+      },
       "inlineCodeBg": {
         "argbDark": "0xFF292929",
         "argbLight": "0xFFFAFAFA",
         "cssDark": "#292929",
         "cssLight": "#fafafa",
         "token": "--dsw-alias-markdown-inline-code"
+      },
+      "inputMajorBg": {
+        "argbDark": "0xFF2C2C2E",
+        "argbLight": "0xFFFFFFFF",
+        "cssDark": "#2c2c2e",
+        "cssLight": "#ffffff",
+        "token": "--dsw-specific-input-major"
       },
       "interactiveBgActive": {
         "argbDark": "0x24FFFFFF",
@@ -1685,6 +1790,34 @@
         "cssDark": "rgba(255, 255, 255, 0.08)",
         "cssLight": "rgba(38, 49, 72, 0.06)",
         "token": "--dsw-alias-interactive-bg-hover"
+      },
+      "interactiveBgHoverDanger": {
+        "argbDark": "0x26F25A5A",
+        "argbLight": "0x0DEC1313",
+        "cssDark": "rgba(242, 90, 90, 0.15)",
+        "cssLight": "rgba(236, 19, 19, 0.05)",
+        "token": "--dsw-alias-interactive-bg-hover-danger"
+      },
+      "interactiveBgHoverSolid": {
+        "argbDark": "0xFF353638",
+        "argbLight": "0xFFF1F3F5",
+        "cssDark": "#353638",
+        "cssLight": "#f1f3f5",
+        "token": "--dsw-alias-interactive-bg-hover-solid"
+      },
+      "labelCaption": {
+        "argbDark": "0xFF81858C",
+        "argbLight": "0xFFADB2B8",
+        "cssDark": "#81858c",
+        "cssLight": "#adb2b8",
+        "token": "--dsw-alias-label-caption"
+      },
+      "labelInverted": {
+        "argbDark": "0xFF353638",
+        "argbLight": "0xFFFFFFFF",
+        "cssDark": "#353638",
+        "cssLight": "#ffffff",
+        "token": "--dsw-alias-label-primary-inverted"
       },
       "labelLink": {
         "argbDark": "0xFF7AAAFF",
@@ -1707,6 +1840,13 @@
         "cssLight": "#0f1115",
         "token": "--dsw-alias-label-primary"
       },
+      "labelPrimaryBluish": {
+        "argbDark": "0xFFF9FAFB",
+        "argbLight": "0xFF0E3074",
+        "cssDark": "#f9fafb",
+        "cssLight": "#0e3074",
+        "token": "--dsw-alias-label-primary-bluish"
+      },
       "labelPrimaryForeground": {
         "argbDark": "0xFF0F1115",
         "argbLight": "0xFFFFFFFF",
@@ -1728,6 +1868,13 @@
         "cssLight": "#81858c",
         "token": "--dsw-alias-label-tertiary"
       },
+      "markdownTagBg": {
+        "argbDark": "0xFF2C2C2E",
+        "argbLight": "0xFFF1F3F5",
+        "cssDark": "#2c2c2e",
+        "cssLight": "#f1f3f5",
+        "token": "--dsw-alias-markdown-tag"
+      },
       "menuGroupHeaderFill": {
         "argbDark": "0xF0303136",
         "argbLight": "0xF0F8F9FA",
@@ -1741,6 +1888,13 @@
         "cssDark": "rgba(48, 49, 54, 0.64)",
         "cssLight": "rgba(252, 253, 254, 0.7)",
         "token": "--dsw-menu-surface-fill"
+      },
+      "selectorBg": {
+        "argbDark": "0xFF353638",
+        "argbLight": "0xFFF5F6F7",
+        "cssDark": "#353638",
+        "cssLight": "#f5f6f7",
+        "token": "--dsw-specific-selector"
       },
       "settingsCardFill": {
         "argbDark": "0xFF2C2C2E",
@@ -1756,6 +1910,69 @@
         "cssLight": "rgba(0, 0, 0, 0.16)",
         "token": "--dsw-alias-settings-card-stroke"
       },
+      "shikiComment": {
+        "argbDark": "0xFFADB5BD",
+        "argbLight": "0xFF868E96",
+        "cssDark": "#adb5bd",
+        "cssLight": "#868e96",
+        "token": "--shiki-token-comment"
+      },
+      "shikiConstant": {
+        "argbDark": "0xFF4DABF7",
+        "argbLight": "0xFF1C7ED6",
+        "cssDark": "#4dabf7",
+        "cssLight": "#1c7ed6",
+        "token": "--shiki-token-constant"
+      },
+      "shikiFunction": {
+        "argbDark": "0xFFB197FC",
+        "argbLight": "0xFF6741D9",
+        "cssDark": "#b197fc",
+        "cssLight": "#6741d9",
+        "token": "--shiki-token-function"
+      },
+      "shikiKeyword": {
+        "argbDark": "0xFFFAA2C1",
+        "argbLight": "0xFFD6336C",
+        "cssDark": "#faa2c1",
+        "cssLight": "#d6336c",
+        "token": "--shiki-token-keyword"
+      },
+      "shikiLink": {
+        "argbDark": "0xFF74C0FC",
+        "argbLight": "0xFF1971C2",
+        "cssDark": "#74c0fc",
+        "cssLight": "#1971c2",
+        "token": "--shiki-token-link"
+      },
+      "shikiParameter": {
+        "argbDark": "0xFFFFA94D",
+        "argbLight": "0xFFE8590C",
+        "cssDark": "#ffa94d",
+        "cssLight": "#e8590c",
+        "token": "--shiki-token-parameter"
+      },
+      "shikiPunctuation": {
+        "argbDark": "0xFFCED4DA",
+        "argbLight": "0xFF495057",
+        "cssDark": "#ced4da",
+        "cssLight": "#495057",
+        "token": "--shiki-token-punctuation"
+      },
+      "shikiString": {
+        "argbDark": "0xFF69DB7C",
+        "argbLight": "0xFF2F9E44",
+        "cssDark": "#69db7c",
+        "cssLight": "#2f9e44",
+        "token": "--shiki-token-string"
+      },
+      "shikiStringExpression": {
+        "argbDark": "0xFF8CE99A",
+        "argbLight": "0xFF2B8A3E",
+        "cssDark": "#8ce99a",
+        "cssLight": "#2b8a3e",
+        "token": "--shiki-token-string-expression"
+      },
       "sidebarFill": {
         "argbDark": "0xFF1B1B1C",
         "argbLight": "0xFFF9FAFB",
@@ -1769,6 +1986,13 @@
         "cssDark": "#7aaaff",
         "cssLight": "#4176e6",
         "token": "--dsw-alias-state-business-primary"
+      },
+      "stateBusinessTertiary": {
+        "argbDark": "0xFF34415B",
+        "argbLight": "0xFFE4EDFD",
+        "cssDark": "#34415b",
+        "cssLight": "#e4edfd",
+        "token": "--dsw-alias-state-business-tertiary"
       },
       "stateDonePrimary": {
         "argbDark": "0xFFA78BFA",
@@ -1805,6 +2029,27 @@
         "cssLight": "#f59e0b",
         "token": "--dsw-alias-state-warn-primary"
       },
+      "stateWarningSecondary": {
+        "argbDark": "0xFFF7AD31",
+        "argbLight": "0xFFF7AD31",
+        "cssDark": "#f7ad31",
+        "cssLight": "#f7ad31",
+        "token": "--dsw-alias-state-warn-secondary"
+      },
+      "stateWarningSurface": {
+        "argbDark": "0xFF27241F",
+        "argbLight": "0xFFFEF5E7",
+        "cssDark": "#27241f",
+        "cssLight": "#fef5e7",
+        "token": "--dsw-alias-state-warn-tertiary"
+      },
+      "switchThumb": {
+        "argbDark": "0xFFADB2B8",
+        "argbLight": "0xFFFFFFFF",
+        "cssDark": "#adb2b8",
+        "cssLight": "#ffffff",
+        "token": "--dsw-alias-switch-thumb"
+      },
       "toastBg": {
         "argbDark": "0xFF43454A",
         "argbLight": "0xFF353638",
@@ -1818,6 +2063,13 @@
         "cssDark": "#ffffff",
         "cssLight": "#ffffff",
         "token": "--dsw-alias-toast-label"
+      },
+      "userBubbleBg": {
+        "argbDark": "0xFF2C2C2E",
+        "argbLight": "0xFFEDF3FE",
+        "cssDark": "#2c2c2e",
+        "cssLight": "#edf3fe",
+        "token": "--dsw-specific-bubble"
       }
     },
     "focusRingWidthDp": 2,
@@ -5243,6 +5495,6 @@
     "version": "0.4.0-rc.1"
   },
   "checksums": {
-    "canonicalBodySha256": "8569f2baefd4d704e6496c8b2cdd9b5a76279698639b49238ea431e980bce06b"
+    "canonicalBodySha256": "50c5d3454a403095d44886673185f86064ca297c3ddeaeeb87922f390ef9c843"
   }
 }

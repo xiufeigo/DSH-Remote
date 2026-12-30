@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.d1studio.dshremote.glassspike.GlassMode
 
 class DshThemeTest {
 	@Test
@@ -25,6 +26,20 @@ class DshThemeTest {
 		assertTrue(dark.isDark)
 		assertEquals(Color(DshOfficial04Tokens.Light.bgBase), light.bgBase)
 		assertEquals(Color(DshOfficial04Tokens.Dark.bgBase), dark.bgBase)
+		assertEquals(Color(DshOfficial04Tokens.Light.userBubbleBg), light.userBubbleBg)
+		assertEquals(Color(DshOfficial04Tokens.Dark.userBubbleBg), dark.userBubbleBg)
+		assertEquals(Color(DshOfficial04Tokens.Light.buttonInfoFill), light.buttonInfoFill)
+		assertEquals(Color(DshOfficial04Tokens.Dark.buttonInfoFill), dark.buttonInfoFill)
+		assertEquals(Color(DshOfficial04Tokens.Light.diffAddedBg), light.diffAddedBg)
+		assertEquals(Color(DshOfficial04Tokens.Dark.diffAddedBg), dark.diffAddedBg)
+		assertEquals(Color(DshOfficial04Tokens.Light.brandPrimary), light.brandPrimary)
+		assertEquals(Color(DshOfficial04Tokens.Dark.brandPrimary), dark.brandPrimary)
+		assertEquals(Color(DshOfficial04Tokens.Light.bgMask1), light.bgMask1)
+		assertEquals(Color(DshOfficial04Tokens.Dark.bgMask1), dark.bgMask1)
+		assertEquals(Color(DshOfficial04Tokens.Light.labelInverted), light.labelInverted)
+		assertEquals(Color(DshOfficial04Tokens.Dark.labelInverted), dark.labelInverted)
+		assertEquals(Color(DshOfficial04Tokens.Light.shikiKeyword), light.shikiKeyword)
+		assertEquals(Color(DshOfficial04Tokens.Dark.shikiKeyword), dark.shikiKeyword)
 		assertNotEquals(light.bgBase, dark.bgBase)
 		assertNotEquals(light.labelPrimary, dark.labelPrimary)
 		assertEquals(Color(DshOfficial04Tokens.Light.borderL1), light.menuStroke)
@@ -43,31 +58,116 @@ class DshThemeTest {
 	}
 
 	@Test
-	fun `hairline rounds down to whole physical pixels with minimum 1px`() {
+	fun `spacing and typography helpers expose paired official tokens`() {
+		val spacing = DshSpacingScale()
+		val typography = DshTypographyScale()
+		assertEquals(4.dp, spacing.xs)
+		assertEquals(8.dp, spacing.md)
+		assertEquals(16.dp, spacing.xl)
+		val body = typography.body14()
+		assertEquals(14f, body.fontSize.value, 0.001f)
+		assertEquals(22f, body.lineHeight.value, 0.001f)
+		val display = typography.display24()
+		assertEquals(24f, display.fontSize.value, 0.001f)
+		assertEquals(32f, display.lineHeight.value, 0.001f)
+	}
+
+	@Test
+	fun `hairline rounds down to whole physical pixels with minimum 1px including tablet dpr 2_2`() {
 		assertEquals(1, DshHairline.physicalPx(1.0f))
 		assertEquals(1, DshHairline.physicalPx(1.5f))
 		assertEquals(1, DshHairline.physicalPx(2.0f))
+		assertEquals(1, DshHairline.physicalPx(2.2f))
 		assertEquals(1, DshHairline.physicalPx(2.625f))
 		assertEquals(1, DshHairline.physicalPx(3.0f))
 		assertEquals(1, DshHairline.physicalPx(3.5f))
 		assertEquals(2, DshHairline.physicalPx(4.0f))
+		assertEquals(1f / 2.2f, DshHairline.widthDp(2.2f).value, 0.0001f)
 		assertEquals(0.5f, DshHairline.widthDp(2.0f).value, 0.0001f)
 		assertEquals(0.5f, DshHairline.widthDp(4.0f).value, 0.0001f)
 		assertEquals(1f / 3f, DshHairline.widthDp(3.0f).value, 0.0001f)
 	}
 
 	@Test
-	fun `specialization toggle switches SV-01 and SV-05 back to official 0_4 defaults`() {
+	fun `specialization toggle switches SV-01 SV-05 and SV-06 back to official 0_4 defaults`() {
 		val specialized = dshSpecializationTokens(enabled = true)
 		val pureOfficial = dshSpecializationTokens(enabled = false)
 		assertTrue(specialized.enabled)
 		assertTrue(specialized.tabletFrameEnabled)
 		assertEquals(14.dp, specialized.tabletCardRadius)
 		assertEquals(14.dp, specialized.settingsCardRadius)
+		assertEquals(32.dp, specialized.serverPickerControlHeight)
 		assertFalse(pureOfficial.enabled)
 		assertFalse(pureOfficial.tabletFrameEnabled)
 		assertEquals(0.dp, pureOfficial.tabletCardRadius)
 		assertEquals(20.dp, pureOfficial.settingsCardRadius)
+		assertEquals(36.dp, pureOfficial.serverPickerControlHeight)
 		assertTrue(pureOfficial.tabletCardBorderUsesHairline)
+	}
+
+	@Test
+	fun `glass dimensions and mode resolution keep G0 default and degrade cleanly`() {
+		val dims = DshDimensions()
+		assertEquals(280.dp, dims.tabletLeftSidebarDefaultWidth)
+		assertEquals(56.dp, dims.tabletLeftRailWidth)
+		assertEquals(34.dp, dims.floatingScrollToBottomSize)
+		assertEquals(GlassMode.G0, GlassMode.G0.resolve(hasBackdrop = false, sdkInt = 37))
+		assertEquals(GlassMode.G0, GlassMode.G2.resolve(hasBackdrop = false, sdkInt = 37))
+		assertEquals(GlassMode.G0, GlassMode.G2.resolve(hasBackdrop = true, sdkInt = 32))
+		assertEquals(GlassMode.G2, GlassMode.G2.resolve(hasBackdrop = true, sdkInt = 33))
+		assertEquals(GlassMode.G1, GlassMode.G1.resolve(hasBackdrop = true, sdkInt = 31))
+	}
+
+	@Test
+	fun `computeDshTabletColumns matches official 0_4 ratio and center minimum`() {
+		// Landscape tablet (1454dp inner width)
+		val landscapeDefault = computeDshTabletColumns(
+			viewportDp = 1454f,
+			leftCollapsed = false,
+			preferredLeftDp = 280f,
+			rightOpen = true,
+			preferredRightDp = null,
+		)
+		assertEquals(280f, landscapeDefault.leftDp, 0.5f)
+		assertEquals(1454f * 0.45f, landscapeDefault.rightDp, 0.5f)
+		assertTrue(landscapeDefault.centerDp >= DshTabletColumnConstants.CENTER_MIN_DP)
+		assertFalse(landscapeDefault.leftEffectiveCollapsed)
+
+		// Dragging right panel past limit stays capped by center >= 400dp and <= 70%
+		val landscapeClamped = computeDshTabletColumns(
+			viewportDp = 1454f,
+			leftCollapsed = false,
+			preferredLeftDp = 280f,
+			rightOpen = true,
+			preferredRightDp = 1200f,
+		)
+		assertEquals(758f, landscapeClamped.rightDp, 0.5f) // 1454 - 280 - 16 - 400
+		assertEquals(400f, landscapeClamped.centerDp, 0.5f)
+
+		// Portrait tablet (970dp inner width) auto-collapses left sidebar to 56dp rail when rightbar opens
+		val portrait = computeDshTabletColumns(
+			viewportDp = 970f,
+			leftCollapsed = false,
+			preferredLeftDp = 280f,
+			rightOpen = true,
+			preferredRightDp = null,
+		)
+		assertTrue(portrait.leftEffectiveCollapsed)
+		assertEquals(DshTabletColumnConstants.SIDEBAR_COLLAPSED_DP, portrait.leftDp, 0.5f)
+		assertTrue(portrait.centerDp >= DshTabletColumnConstants.CENTER_MIN_DP)
+		assertTrue(portrait.rightDp >= DshTabletColumnConstants.RIGHTBAR_MIN_DP)
+
+		// Expanded fullscreen right panel hides center column
+		val expanded = computeDshTabletColumns(
+			viewportDp = 1454f,
+			leftCollapsed = false,
+			preferredLeftDp = 280f,
+			rightOpen = true,
+			preferredRightDp = 500f,
+			rightExpanded = true,
+		)
+		assertTrue(expanded.rightExpanded)
+		assertEquals(0f, expanded.centerDp, 0.5f)
+		assertEquals(1454f - 280f - 8f, expanded.rightDp, 0.5f)
 	}
 }
