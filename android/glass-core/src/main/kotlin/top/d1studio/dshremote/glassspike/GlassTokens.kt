@@ -10,12 +10,12 @@ object GlassTokens {
 	val TintColor: Color = Color(0xFFFFFFFF)
 	const val TintAlpha: Float = 0.16f
 
-	val BlurRadius = 22.dp
+	val BlurRadius = 24.dp
 	val CornerRadius = 24.dp
-	val EdgeWidth = 22.dp
-	val Refraction = 14.dp
-	const val Dispersion: Float = 0.12f
-	const val Highlight: Float = 0.55f
+	val EdgeWidth = 20.dp
+	val Refraction = 12.dp
+	const val Dispersion: Float = 0.07f
+	const val Highlight: Float = 0.45f
 
 	val SceneBackground: Color = Color(0xFF0B0D12)
 	val Foreground: Color = Color(0xFFF4F7FB)

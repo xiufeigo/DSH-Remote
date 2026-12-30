@@ -183,12 +183,14 @@ private class GlassLensNode(
 		val lensLayer = layer
 		val backdrop = state
 		if (lensLayer == null || backdrop == null || shaderFailed) {
+			drawRect(color = baseColor)
 			drawContent()
 			return
 		}
 		val width = nodeSize.width.roundToInt()
 		val height = nodeSize.height.roundToInt()
 		if (width <= 0 || height <= 0 || !positionOnScreen.isSpecified) {
+			drawRect(color = baseColor)
 			drawContent()
 			return
 		}
@@ -197,13 +199,15 @@ private class GlassLensNode(
 		val area = findSourceArea(backdrop)
 		val areaLayer = area?.contentLayer
 		if (area == null || areaLayer == null || areaLayer.isReleased) {
-			// Honest fallback: caller already drew the solid fallback surface underneath.
+			// Honest fallback: paint opaque base color before foreground content.
+			drawRect(color = baseColor)
 			drawContent()
 			return
 		}
 
 		val effect = ensureEffect(width, height)
 		if (effect == null) {
+			drawRect(color = baseColor)
 			drawContent()
 			return
 		}

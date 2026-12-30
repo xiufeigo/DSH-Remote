@@ -67,10 +67,11 @@ fun GlassSurface(
 	val refractionPx = with(density) { refraction.toPx() }
 
 	val lensLayer = rememberGraphicsLayer()
+	val opaqueBase = solidColor.copy(alpha = 1f)
 	val hazeState = backdrop?.haze
-	val hazeStyle = remember(tintColor, tintAlpha, blurRadius) {
+	val hazeStyle = remember(opaqueBase, tintColor, tintAlpha, blurRadius) {
 		HazeStyle(
-			backgroundColor = Color.Transparent,
+			backgroundColor = opaqueBase,
 			tints = listOf(HazeTint(tintColor.copy(alpha = tintAlpha), BlendMode.SrcOver)),
 			blurRadius = blurRadius,
 			noiseFactor = 0f,
@@ -85,7 +86,7 @@ fun GlassSurface(
 		GlassMode.G1 -> if (hazeState != null) {
 			modifier
 				.clip(shape)
-				.background(fallbackColor, shape)
+				.background(opaqueBase, shape)
 				.hazeEffect(state = hazeState, style = hazeStyle)
 		} else {
 			modifier.clip(shape).background(solidColor, shape)
@@ -94,7 +95,6 @@ fun GlassSurface(
 		GlassMode.G2 -> if (hazeState != null) {
 			modifier
 				.clip(shape)
-				.background(fallbackColor, shape)
 				.glassLens(
 					state = hazeState,
 					layer = lensLayer,
@@ -106,7 +106,7 @@ fun GlassSurface(
 					tintColor = tintColor,
 					tintAlpha = tintAlpha,
 					blurRadiusPx = blurRadiusPx,
-					baseColor = fallbackColor,
+					baseColor = opaqueBase,
 					highlightPhase = highlightPhase,
 				)
 		} else {

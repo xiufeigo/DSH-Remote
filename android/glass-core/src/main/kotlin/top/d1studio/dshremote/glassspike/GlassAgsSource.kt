@@ -39,47 +39,61 @@ object GlassAgsSource {
 			return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
 		}
 
+		float2 sdRoundBoxGrad(float2 p, float2 b, float r) {
+			float2 q = abs(p) - b + float2(r);
+			float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+			if (q.x > 0.0 && q.y > 0.0) {
+				return s * normalize(q + float2(0.0001));
+			}
+			return (q.x > q.y) ? float2(s.x, 0.0) : float2(0.0, s.y);
+		}
+
+		float3 sampleUnpremul(float2 uv, float2 maxUv) {
+			float2 clamped = clamp(uv, float2(0.5), maxUv);
+			half4 c = content.eval(clamped);
+			float a = float(c.a);
+			if (a <= 0.001) return tintColor;
+			return clamp(float3(c.rgb) / a, float3(0.0), float3(1.0));
+		}
+
 		half4 main(float2 coord) {
 			float2 halfSize = size * 0.5;
+			float r = clamp(cornerRadius, 0.0, min(halfSize.x, halfSize.y));
 			float2 p = coord - halfSize;
-			float d = sdRoundBox(p, halfSize, max(cornerRadius, 0.0));
+			float d = sdRoundBox(p, halfSize, r);
+			float2 n = sdRoundBoxGrad(p, halfSize, r);
+			float2 maxUv = max(size - float2(0.5), float2(0.5));
 
 			float safeEdge = max(edgeWidth, 1.0);
-			float edgeBand = clamp(1.0 + d / safeEdge, 0.0, 1.0);
-			edgeBand = edgeBand * edgeBand * (3.0 - 2.0 * edgeBand);
+			float inset = clamp(-d / safeEdge, 0.0, 1.0);
+			// Quarter-circle convex glass bezel slope: concentrated smoothly near the curved rim.
+			float bezel = pow(1.0 - inset, 2.35);
 
-			float2 q = abs(p) - halfSize + float2(max(cornerRadius, 0.0));
-			float2 nRaw = sign(p) * max(q, float2(0.0));
-			float nLen = length(nRaw);
-			float2 n = nLen > 0.0001 ? (nRaw / nLen) : normalize(p + float2(0.0001));
+			float2 sampleCoord = coord - n * (refraction * bezel);
+			float3 rgb = sampleUnpremul(sampleCoord, maxUv);
 
-			// Shift samples toward the interior near the rim: the backdrop appears bent
-			// through the glass edge without reading outside the captured layer.
-			float2 sampleCoord = coord - n * (refraction * edgeBand);
-			half4 base = content.eval(sampleCoord);
-			float3 rgb = float3(base.rgb);
-
-			if (edgeBand > 0.001 && dispersion > 0.0001) {
-				float2 disp = n * (refraction * edgeBand * dispersion);
-				half4 rSample = content.eval(sampleCoord + disp);
-				half4 bSample = content.eval(sampleCoord - disp);
-				rgb.r = float(rSample.r);
-				rgb.b = float(bSample.b);
+			if (bezel > 0.002 && refraction > 0.05 && dispersion > 0.0001) {
+				float2 disp = n * (refraction * bezel * dispersion);
+				rgb.r = sampleUnpremul(sampleCoord + disp, maxUv).r;
+				rgb.b = sampleUnpremul(sampleCoord - disp, maxUv).b;
 			}
 
-			float rimWidth = max(safeEdge * 0.6, 1.0);
-			float rim = smoothstep(-rimWidth, 0.0, d);
-			float2 lightDir = float2(cos(highlightPhase), sin(highlightPhase));
-			float facing = max(dot(n, lightDir), 0.0);
-			float specular = rim * (0.25 + 0.75 * pow(facing, 4.0));
-			float sweep = 0.5 + 0.5 * sin((coord.x * 0.018 + coord.y * 0.011) - highlightPhase * 2.0);
-			float sheen = pow(sweep, 6.0) * 0.22;
-			float glow = (specular + sheen) * max(highlight, 0.0);
+			// Milky crystal body with clearer optical rim so refracted background colors shine at the curved edge.
+			float baseTint = clamp(tintAlpha, 0.0, 1.0);
+			float localTint = (refraction > 0.05) ? (baseTint * (1.0 - 0.28 * bezel)) : baseTint;
+			rgb = mix(rgb, tintColor, localTint);
 
-			float tAlpha = clamp(tintAlpha, 0.0, 1.0);
-			rgb = mix(rgb, float3(tintColor), tAlpha);
+			// Dual Fresnel inner specular rim (overhead top-left studio light + soft bottom-right bounce, zero harsh body stripes).
+			float rimThickness = max(safeEdge * 0.30, 1.5);
+			float rim = pow(clamp(1.0 + d / rimThickness, 0.0, 1.0), 2.1);
+			float2 lightDir = normalize(float2(-0.46 + 0.16 * cos(highlightPhase), -0.88 + 0.10 * sin(highlightPhase)));
+			float primarySpec = pow(max(dot(n, lightDir), 0.0), 2.8);
+			float bounceSpec = pow(max(dot(n, -lightDir), 0.0), 3.6) * 0.38;
+			float fresnel = rim * (0.16 + 0.64 * primarySpec + bounceSpec);
+			float topCrown = clamp((-p.y / max(halfSize.y, 1.0)), 0.0, 1.0) * 0.04;
+			float glow = (fresnel + topCrown) * max(highlight, 0.0);
+
 			rgb = clamp(rgb + float3(glow), float3(0.0), float3(1.0));
-
 			return half4(half3(rgb), 1.0);
 		}
 	""".trimIndent()

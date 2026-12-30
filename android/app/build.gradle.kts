@@ -221,6 +221,10 @@ android {
 		getByName("main") {
 			jniLibs.srcDir(rootProject.layout.projectDirectory.dir("jniLibs"))
 		}
+		getByName("debug") {
+			// GlassDemoActivity is debug/spike-only; keep it out of :glass-core so release DEX has zero demo symbols.
+			kotlin.srcDir(rootProject.layout.projectDirectory.dir("glass-spike/src/main/kotlin"))
+		}
 	}
 
 	packaging {
