@@ -1936,7 +1936,7 @@ function parseSessionControlProjection(value: Record<string, unknown>): Pick<Nat
 	const asOfSeq = safeSequence(value["asOfSeq"]) ? value["asOfSeq"] : undefined;
 	const model = isRecord(values["modelSelection"]) ? values["modelSelection"] : undefined;
 	const lastUsedModel = model === undefined ? undefined : parseModelSelection(model["lastUsed"]);
-	const pendingModel = model === undefined ? undefined : parseModelSelection(model["pending"]);
+	const pendingModel = model === undefined ? undefined : parseModelSelection(model["next"] ?? model["pending"]);
 	const permissions = values["permissions"];
 	const currentPermission = isRecord(permissions) ? boundedString(permissions["currentValue"], MAX_SESSION_TITLE_LENGTH) : undefined;
 	return {

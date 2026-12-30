@@ -84,6 +84,7 @@ import {
 	safeNext,
 } from "./views.ts";
 import { parseProxyV2, proxyClientIpOf, setProxyClientIp } from "./proxyproto.ts";
+import { REMOTE_BROWSER_STATUS_PATH, RemoteBrowserService } from "./remote-browser.ts";
 import { handleGatewayUpgrade } from "./ws.ts";
 
 /**
@@ -147,6 +148,8 @@ export class GatewayServer {
 	private peerVisitorKey = "";
 	/** Native BFF v1 实验服务（只在 nativeApi.enabled=true 时可达）。 */
 	private readonly nativeApi: NativeApiService;
+	/** PC 桌面网关内置真·远程浏览器服务（edge 不启用，直接隧道转发至桌面端）。 */
+	private readonly remoteBrowser: RemoteBrowserService;
 
 	constructor(options: GatewayServerOptions) {
 		this.store = options.store;
@@ -164,6 +167,11 @@ export class GatewayServer {
 			timeoutMs: nativeApiTimeoutMs(options.config),
 			writesEnabled: nativeApiWritesEnabled(options.config),
 			log: (line) => this.log(line),
+		});
+		this.remoteBrowser = new RemoteBrowserService({
+			resolveBlockedPorts: () => [this.actualPort, this.upstreamAddress().port],
+			log: (line) => this.log(line),
+			env: this.env,
 		});
 		this.limiter = new RateLimiter(
 			options.config.rateLimitPerMinute,
@@ -374,6 +382,7 @@ export class GatewayServer {
 				instanceId: this.instanceId,
 				resolveUpstream: () => this.upstreamForProxy(),
 				peerCookieRequired: edgeNeedsPeerDeviceCookie(this.config),
+				remoteBrowser: this.config.role !== "edge" ? this.remoteBrowser : undefined,
 			}).catch(() => socket.destroy());
 		});
 		server.on("secureConnection", (tlsSocket) => {
@@ -603,6 +612,7 @@ export class GatewayServer {
 
 	private async cleanup(): Promise<void> {
 		this.finishStartupWait?.();
+		await this.remoteBrowser.close();
 		if (this.frp !== undefined) await this.frp.stop();
 		if (this.visitor !== undefined) await this.visitor.stop();
 		if (this.frps !== undefined) await this.frps.stop();
@@ -796,6 +806,20 @@ export class GatewayServer {
 			// —— 宿主机目录选择器接口（desktop 本地执行；edge 透传给对端桌面网关）——
 			if (this.config.role !== "edge" && pathname.startsWith(`${INTERNAL_PREFIX}fs/`)) {
 				await this.handleFsRequest(req, res, url);
+				return;
+			}
+
+			// —— 宿主机真·远程浏览器状态探针（desktop 本地响应；edge 透传给对端桌面网关）——
+			if (this.config.role !== "edge" && pathname === REMOTE_BROWSER_STATUS_PATH && req.method === "GET") {
+				res.writeHead(200, {
+					"content-type": "application/json; charset=utf-8",
+					"cache-control": "no-store",
+					"x-content-type-options": "nosniff",
+				}).end(JSON.stringify({
+					ok: true,
+					available: this.remoteBrowser.isAvailable(),
+					browser: this.remoteBrowser.browserName(),
+				}));
 				return;
 			}
 

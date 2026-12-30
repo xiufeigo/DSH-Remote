@@ -8,6 +8,7 @@ import type { Duplex } from "node:stream";
 import { INTERNAL_PREFIX, checkRequest, sameOriginAsHost } from "./auth.ts";
 import { wsPingIntervalMs, type GatewayConfig } from "./config.ts";
 import { proxyUpgrade, type Upstream } from "./proxy.ts";
+import { REMOTE_BROWSER_WS_PATH, type RemoteBrowserService } from "./remote-browser.ts";
 import type { Store } from "./store.ts";
 
 export interface UpgradeDeps {
@@ -23,6 +24,8 @@ export interface UpgradeDeps {
 	resolveUpstream: () => Upstream | Promise<Upstream>;
 	/** edge 反代电脑端时，没有对端设备 Cookie 就不要把升级请求打过去。 */
 	peerCookieRequired?: boolean;
+	/** PC 桌面网关内置真·远程浏览器服务（role !== "edge"）。 */
+	remoteBrowser?: RemoteBrowserService;
 }
 
 export async function handleGatewayUpgrade(
@@ -56,6 +59,11 @@ export async function handleGatewayUpgrade(
 	if (head.length > 4096) {
 		// P3-10：礼貌回 413 再关（与上方 401 拒绝同风格），不再裸 destroy 让客户端只见 RST
 		socket.end("HTTP/1.1 413 Payload Too Large\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
+		return;
+	}
+	const pathname = url.split("?")[0];
+	if (deps.config.role !== "edge" && pathname === REMOTE_BROWSER_WS_PATH && deps.remoteBrowser !== undefined) {
+		deps.remoteBrowser.handleUpgrade(req, socket, head);
 		return;
 	}
 	const upstream = await deps.resolveUpstream();
