@@ -80,6 +80,85 @@ function readMarker(raw, profile, patch, links) {
 	return marker;
 }
 
+function inspectBundleManifest(dir, name, marker) {
+	const manifestPath = join(dir, "package.json");
+	const manifestText = readText(manifestPath);
+	if (manifestText === undefined) return undefined;
+	const bom = manifestText.startsWith("\uFEFF") ? "\uFEFF" : "";
+	let manifest;
+	try {
+		manifest = JSON.parse(manifestText.slice(bom.length));
+	} catch {
+		throw new Error(`profile ${name} 的 package.json 损坏`);
+	}
+	if (manifest === null || typeof manifest !== "object" || Array.isArray(manifest)) {
+		throw new Error(`profile ${name} 的 package.json 损坏`);
+	}
+	const bundles = manifest.dsh?.profile?.bundles;
+	if (!Array.isArray(bundles)) return undefined;
+	if (manifest.dependencies !== undefined
+		&& (manifest.dependencies === null || typeof manifest.dependencies !== "object" || Array.isArray(manifest.dependencies))) {
+		throw new Error(`profile ${name} 的 package.json 损坏`);
+	}
+	const targetDir = join(REPO, "packages", "plugin");
+	const targetSpec = `link:${targetDir.replaceAll("\\", "/")}`;
+	const hasDep = manifest.dependencies !== undefined && Object.hasOwn(manifest.dependencies, PLUGIN);
+	if (hasDep) {
+		const existingSpec = manifest.dependencies[PLUGIN];
+		if (existingSpec !== targetSpec) {
+			const previousDir = marker?.repoRoot && join(marker.repoRoot, "packages", "plugin");
+			const existingDir = typeof existingSpec === "string" && existingSpec.startsWith("link:")
+				? resolve(dir, existingSpec.slice(5))
+				: undefined;
+			const owned = existingDir !== undefined
+				&& (samePath(existingDir, targetDir) || (previousDir && samePath(existingDir, previousDir)));
+			if (!owned) {
+				throw new Error(`来源不明的 package.json 依赖项，已保留：${manifestPath} → ${String(existingSpec)}`);
+			}
+		}
+	}
+	const body = manifestText.slice(bom.length);
+	const eol = body.match(/\r?\n/)?.[0] ?? "\n";
+	const indentMatch = body.match(/\r?\n([ \t]+)"/);
+	const indent = indentMatch ? (indentMatch[1].startsWith("\t") ? "\t" : indentMatch[1].length) : 2;
+	const trailingNewline = body.endsWith("\n") ? eol : "";
+	const format = (value) => `${bom}${JSON.stringify(value, null, indent).replaceAll("\n", eol)}${trailingNewline}`;
+
+	const hasBundle = bundles.includes(PLUGIN);
+	const present = hasBundle || hasDep;
+	const installed = manifest.dependencies?.[PLUGIN] === targetSpec && hasBundle
+		? manifestText
+		: format({
+			...manifest,
+			dependencies: { ...(manifest.dependencies ?? {}), [PLUGIN]: targetSpec },
+			dsh: {
+				...manifest.dsh,
+				profile: {
+					...manifest.dsh.profile,
+					bundles: hasBundle ? bundles : [...bundles, PLUGIN],
+				},
+			},
+		});
+	let uninstalled = manifestText;
+	if (hasDep || hasBundle) {
+		const nextDeps = manifest.dependencies === undefined ? undefined : { ...manifest.dependencies };
+		if (nextDeps !== undefined) delete nextDeps[PLUGIN];
+		const next = {
+			...manifest,
+			...(nextDeps === undefined ? {} : { dependencies: nextDeps }),
+			dsh: {
+				...manifest.dsh,
+				profile: {
+					...manifest.dsh.profile,
+					bundles: bundles.filter((item) => item !== PLUGIN),
+				},
+			},
+		};
+		uninstalled = format(next);
+	}
+	return { path: manifestPath, text: manifestText, present, installed, uninstalled };
+}
+
 function inspectProfile(profiles, name) {
 	const dir = join(profiles, name);
 	const modules = join(dir, "node_modules");
@@ -95,11 +174,12 @@ function inspectProfile(profiles, name) {
 	const markerPath = join(dir, ".dsh-remote-plugin.json");
 	const markerText = readText(markerPath);
 	const marker = readMarker(markerText, name, patchPath, links);
+	const bundleManifest = inspectBundleManifest(dir, name, marker);
 	const patchText = readText(patchPath);
 	const patch = inspectPatch(patchText ?? "", PLUGIN);
 	// 旧安装无标记，或者升级丢失了标记时，也不能清掉它仍在使用的共享链接。
-	const installed = !!marker || patch.present || !!inspect(links.profilePlugin);
-	return { name, dir, links, patchPath, patchText, patch, markerPath, markerText, marker, installed };
+	const installed = !!marker || patch.present || !!bundleManifest?.present || !!inspect(links.profilePlugin);
+	return { name, dir, links, patchPath, patchText, patch, bundleManifest, markerPath, markerText, marker, installed };
 }
 
 function selectProfile(home, explicit) {
@@ -233,9 +313,21 @@ export function runLifecycle(action, detectHostVersion) {
 		console.log(`▶ ${PLUGIN} ${uninstall ? "卸载" : repair ? "修复" : "安装"}${dry ? "（dry-run）" : ""}`);
 		console.log(`  profile: ${selected.dir}`);
 		const changes = planLinks(selected, shared, uninstall);
-		const patch = uninstall ? selected.patch.uninstalled : selected.patch.installed;
-		if (patch !== (selected.patchText ?? "")) {
-			changes.push(fileChange(selected.patchPath, selected.patchText, patch, true));
+		if (selected.bundleManifest !== undefined) {
+			const nextManifest = uninstall ? selected.bundleManifest.uninstalled : selected.bundleManifest.installed;
+			if (nextManifest !== selected.bundleManifest.text) {
+				changes.push(fileChange(selected.bundleManifest.path, selected.bundleManifest.text, nextManifest));
+			}
+			// 0.4.x+ bundle 模式下由包内 cordis.patch.yml 挂载，清理用户层重复 insert 避免 unaddressable。
+			const patch = selected.patch.uninstalled;
+			if (selected.patchText !== undefined && patch !== selected.patchText) {
+				changes.push(fileChange(selected.patchPath, selected.patchText, patch, true));
+			}
+		} else {
+			const patch = uninstall ? selected.patch.uninstalled : selected.patch.installed;
+			if (patch !== (selected.patchText ?? "")) {
+				changes.push(fileChange(selected.patchPath, selected.patchText, patch, true));
+			}
 		}
 		const marker = uninstall ? undefined : markerFor(selected, detectHostVersion(home), repair);
 		if (marker !== selected.markerText) changes.push(fileChange(selected.markerPath, selected.markerText, marker));

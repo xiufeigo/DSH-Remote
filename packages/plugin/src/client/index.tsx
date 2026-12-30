@@ -250,8 +250,8 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
  * 渲染在 <ul> 里（语义根 <li>），0.2.x 的 settings.plugins.tab 渲染在
  * div.panel 里（语义根 <div>）——见 apply() 的双槽位注册。
  */
-export function DshRemoteSettingsCard({ as = 'li' }: { as?: 'li' | 'div' } = {}) {
-  const [open, setOpen] = useState(false)
+export function DshRemoteSettingsCard({ as = 'li', defaultOpen = false }: { as?: 'li' | 'div'; defaultOpen?: boolean } = {}) {
+  const [open, setOpen] = useState(defaultOpen)
   const [form, setForm] = useState<any>(null)
   const [status, setStatus] = useState<any>(null)
   // WEB-03：统一忙碌锁，覆盖全部操作按钮（保存 与 重启网关）；
@@ -562,6 +562,16 @@ function DshRemoteSettingsTab() {
   return <DshRemoteSettingsCard as="div" />
 }
 
+/** 0.4.x+ 插件管理详情页（插件 → 已安装 → dsh-remote-plugin → 设置）：直接展开渲染。 */
+function DshRemoteBundleConfig() {
+  return <DshRemoteSettingsCard as="div" defaultOpen />
+}
+
+/** 0.4.x+ 全局设置页（设置 → DSH Remote）：直接展开渲染。 */
+function DshRemoteSettingsSection() {
+  return <DshRemoteSettingsCard as="div" defaultOpen />
+}
+
 /** 必需服务：槽位注册器。移动端适配由 Android App 注入完成（见 android 壳），插件不再参与。 */
 export const inject = ['slots']
 export const name = 'dsh-remote-plugin'
@@ -607,5 +617,40 @@ export function apply(ctx: ClientContext): void {
     })
   } catch (error) {
     console.error('dsh-remote: settings tab inject failed', error)
+  }
+  // 0.4.x+ 宿主（含 0.4.1-alpha.1）：settings.plugin.item 与 settings.plugins.tab
+  // 均已移除，改由 ui-plugin-manager 的 plugins.bundle.config（按包名 key 挂在
+  // 「插件 → 已安装 → dsh-remote-plugin → 设置」）与 ui-settings 的 settings.section
+  // （挂在「设置 → DSH Remote」）。官方 PluginManagerPage 在 ledger.bundles 命中时
+  // 会抑制同包 settings.section，不会在详情页重复渲染。
+  try {
+    ctx.slots.inject('plugins.bundle.config', () => {
+      try {
+        return ctx.slots.register(
+          { name: 'plugins.bundle.config', key: 'dsh-remote-plugin' },
+          DshRemoteBundleConfig as never,
+        )
+      } catch (error) {
+        console.error('dsh-remote: bundle config register failed', error)
+        return () => {}
+      }
+    })
+  } catch (error) {
+    console.error('dsh-remote: bundle config inject failed', error)
+  }
+  try {
+    ctx.slots.inject('settings.section', () => {
+      try {
+        return ctx.slots.register(
+          { name: 'settings.section', id: 'dsh-remote', order: 90, label: 'DSH Remote' },
+          DshRemoteSettingsSection as never,
+        )
+      } catch (error) {
+        console.error('dsh-remote: settings section register failed', error)
+        return () => {}
+      }
+    })
+  } catch (error) {
+    console.error('dsh-remote: settings section inject failed', error)
   }
 }

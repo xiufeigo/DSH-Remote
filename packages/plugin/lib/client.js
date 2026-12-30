@@ -243,8 +243,8 @@ function Row({ label, hint, children }) {
 * 渲染在 <ul> 里（语义根 <li>），0.2.x 的 settings.plugins.tab 渲染在
 * div.panel 里（语义根 <div>）——见 apply() 的双槽位注册。
 */
-function DshRemoteSettingsCard({ as = "li" } = {}) {
-	const [open, setOpen] = (0, react.useState)(false);
+function DshRemoteSettingsCard({ as = "li", defaultOpen = false } = {}) {
+	const [open, setOpen] = (0, react.useState)(defaultOpen);
 	const [form, setForm] = (0, react.useState)(null);
 	const [status, setStatus] = (0, react.useState)(null);
 	const [busy, setBusy] = (0, react.useState)(null);
@@ -689,6 +689,20 @@ function DshRemoteSettingsCard({ as = "li" } = {}) {
 function DshRemoteSettingsTab() {
 	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(DshRemoteSettingsCard, { as: "div" });
 }
+/** 0.4.x+ 插件管理详情页（插件 → 已安装 → dsh-remote-plugin → 设置）：直接展开渲染。 */
+function DshRemoteBundleConfig() {
+	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(DshRemoteSettingsCard, {
+		as: "div",
+		defaultOpen: true
+	});
+}
+/** 0.4.x+ 全局设置页（设置 → DSH Remote）：直接展开渲染。 */
+function DshRemoteSettingsSection() {
+	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(DshRemoteSettingsCard, {
+		as: "div",
+		defaultOpen: true
+	});
+}
 /** 必需服务：槽位注册器。移动端适配由 Android App 注入完成（见 android 壳），插件不再参与。 */
 const inject = ["slots"];
 const name = "dsh-remote-plugin";
@@ -729,6 +743,38 @@ function apply(ctx) {
 		});
 	} catch (error) {
 		console.error("dsh-remote: settings tab inject failed", error);
+	}
+	try {
+		ctx.slots.inject("plugins.bundle.config", () => {
+			try {
+				return ctx.slots.register({
+					name: "plugins.bundle.config",
+					key: "dsh-remote-plugin"
+				}, DshRemoteBundleConfig);
+			} catch (error) {
+				console.error("dsh-remote: bundle config register failed", error);
+				return () => {};
+			}
+		});
+	} catch (error) {
+		console.error("dsh-remote: bundle config inject failed", error);
+	}
+	try {
+		ctx.slots.inject("settings.section", () => {
+			try {
+				return ctx.slots.register({
+					name: "settings.section",
+					id: "dsh-remote",
+					order: 90,
+					label: "DSH Remote"
+				}, DshRemoteSettingsSection);
+			} catch (error) {
+				console.error("dsh-remote: settings section register failed", error);
+				return () => {};
+			}
+		});
+	} catch (error) {
+		console.error("dsh-remote: settings section inject failed", error);
 	}
 }
 //#endregion

@@ -825,7 +825,14 @@ var plugin_default = {
 			}
 		} else if (settings !== undefined && typeof settings.configure === "function") {
 			try {
-				settings.configure({ auto: true });
+				if (typeof ctx.effect === "function") {
+					ctx.effect(() => {
+						const dispose = settings.configure({ auto: true });
+						return typeof dispose === "function" ? dispose : undefined;
+					}, "dsh-remote: settings policy");
+				} else {
+					settings.configure({ auto: true });
+				}
 			} catch (error) {
 				console.warn(`${TAG} settings.configure 失败（0.2+ 宿主设置页自动表单降级，不影响网关与设置卡）：${String(error.message ?? error)}`);
 			}
