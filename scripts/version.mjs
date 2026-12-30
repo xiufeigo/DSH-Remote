@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // DSH-Remote 版本号工具。规则详见 docs/versioning.md。
-//   show                             显示当前版本、基线、发版号、APK versionCode
-//   check [--tag v<完整版本号>]       校验待构建版本，输出 APK 版本 JSON
-//   next [--base 0.2.3-rc.1]         只打印下一个版本号，不改文件
-//   bump [--base 0.2.3-rc.1]         递增发版号，切换基线时从 1 开始
+//   show                                   显示当前版本、日期/旧基线、发布次数、APK versionCode、harness 基线
+//   check [--tag v<完整版本号>]             校验待构建版本，输出 APK 版本 JSON
+//   next [--date YYYYMMDD] [--dsh <基线>]  只打印下一个版本号，不改文件
+//   bump [--date YYYYMMDD] [--dsh <基线>]  递增当日发布次数或跨日重置为 .1，可选同步 harness 基线
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,13 +17,54 @@ const pkgFiles = [
 	path.join(root, "packages", "plugin", "package.json"),
 ];
 
-// 仅接收可无歧义排序的上游阶段。所有段都用规范十进制，拒绝 01 等同码别名。
-const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?\.(\d+)$/;
+// 新版本格式：{YYYYMMDD}.{发布次数}（如 20261230.1）。
+const DATE_VERSION_RE = /^(\d{8})\.(\d+)$/;
+// 仅用于读取迁移前的历史标签/基线（0.x.y[-alpha|-beta|-rc.N].R）。
+const LEGACY_VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?\.(\d+)$/;
+const DSH_BASELINE_RE = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 const STAGE = { alpha: 0, beta: 100, rc: 200, stable: 300 };
 
-function parseVersion(version) {
-	const m = typeof version === "string" && VERSION_RE.exec(version);
-	if (!m) throw new Error(`版本 "${version}" 应为 M.m.p[-alpha.N|-beta.N|-rc.N].发版号`);
+function todayDateString() {
+	return new Intl.DateTimeFormat("en-CA", {
+		timeZone: "Asia/Shanghai",
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+	})
+		.format(new Date())
+		.replaceAll("-", "");
+}
+
+function parseDateVersion(version) {
+	const m = typeof version === "string" && DATE_VERSION_RE.exec(version);
+	if (!m) throw new Error(`版本 "${version}" 应为 YYYYMMDD.发布次数（如 20261230.1）`);
+	const [, datePart, count] = m;
+	const yyyy = Number(datePart.slice(0, 4));
+	const mm = Number(datePart.slice(4, 6));
+	const dd = Number(datePart.slice(6, 8));
+	if (yyyy < 2026 || yyyy > 4099) {
+		throw new Error(`版本 "${version}" 的年份必须在 2026..4099 之间（收到 ${yyyy}）`);
+	}
+	const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+	if (dt.getUTCFullYear() !== yyyy || dt.getUTCMonth() + 1 !== mm || dt.getUTCDate() !== dd) {
+		throw new Error(`版本 "${version}" 包含无效日期 "${datePart}"`);
+	}
+	if (count.length > 2 || (count.length > 1 && count.startsWith("0"))) {
+		throw new Error(`版本 "${version}" 的发布次数须 <100 且不带前导零（收到 "${count}"）`);
+	}
+	const release = Number(count);
+	if (!release) throw new Error(`版本 "${version}" 的发布次数必须在 1..99 之间`);
+	const versionCode = (yyyy - 2000) * 1_000_000 + mm * 10_000 + dd * 100 + release;
+	if (versionCode >= 2_100_000_000) {
+		throw new Error(`版本 "${version}" 的 versionCode ${versionCode} 超出 Android 范围`);
+	}
+	const order = 1_000_000_000 + versionCode;
+	return { era: 1, version, datePart, release, order, versionCode };
+}
+
+function parseLegacyVersion(version) {
+	const m = typeof version === "string" && LEGACY_VERSION_RE.exec(version);
+	if (!m) throw new Error(`版本 "${version}" 应为 YYYYMMDD.发布次数（如 20261230.1）`);
 	const [, major, minor, patch, channel = "stable", serial = "0", count] = m;
 	for (const part of [major, minor, patch, serial, count]) {
 		if (part.length > 2 || (part.length > 1 && part.startsWith("0"))) {
@@ -35,25 +76,34 @@ function parseVersion(version) {
 	const dshVersion = version.slice(0, version.lastIndexOf("."));
 	const core = (Number(major) * 100 + Number(minor)) * 100 + Number(patch);
 	const stage = STAGE[channel] + Number(serial);
-	// 每个 M.m.p 分配 301 个阶段，末位为发版号。order 也用于跨新旧编码比较基线。
 	const order = (core * 301 + stage) * 100 + release;
 	let versionCode = order;
-	// 存量 APK 全是 RC。保留至 0.2.2 的 RC 编码，使当前基线能继续逐次 +1。
 	if (core <= 202 && channel === "rc") versionCode = (core * 100 + Number(serial)) * 100 + release;
-	if (version === "0.1.1-rc.2.5") versionCode = 31; // 最早的 Manifest 写死为 31
-	if (versionCode >= 2_100_000_000) throw new Error(`版本 "${version}" 的 versionCode ${versionCode} 超出 Android 范围`);
-	return { version, dshVersion, release, order, versionCode };
+	if (version === "0.1.1-rc.2.5") versionCode = 31;
+	if (versionCode >= 2_100_000_000) {
+		throw new Error(`版本 "${version}" 的 versionCode ${versionCode} 超出 Android 范围`);
+	}
+	return { era: 0, version, dshVersion, release, order, versionCode };
+}
+
+function parseVersion(version, { allowLegacy = true } = {}) {
+	if (typeof version === "string" && DATE_VERSION_RE.test(version)) {
+		return parseDateVersion(version);
+	}
+	if (!allowLegacy) {
+		throw new Error(`版本 "${version}" 应为 YYYYMMDD.发布次数（如 20261230.1）`);
+	}
+	return parseLegacyVersion(version);
 }
 
 function requireUpgrade(candidate, previous) {
-	// 旧基线的正式版按新编码计算时也可能比已发布 RC 的 code 大，须同时检查两者。
-	if (candidate.order <= previous.order || candidate.versionCode <= previous.versionCode) {
+	if (candidate.era < previous.era || candidate.order <= previous.order || candidate.versionCode <= previous.versionCode) {
 		throw new Error(`版本与 versionCode 必须严格递增，无法从 ${previous.version} (${previous.versionCode}) 升级到 ${candidate.version} (${candidate.versionCode})`);
 	}
 }
 
 function checkHistory(candidate, allowRebuild) {
-	// 没有 .git 的源码包、缺少标签的浅克隆也不能低于迁移时已发布的最高值。
+	// 没有 .git 的源码包、缺少标签的浅克隆也不能低于迁移前已发布的基线值。
 	const versions = new Set(["0.2.2-rc.1.4"]);
 	if (existsSync(path.join(root, ".git"))) {
 		const tags = execFileSync("git", ["tag", "--list", "v[0-9]*"], { cwd: root, encoding: "utf8" });
@@ -62,9 +112,8 @@ function checkHistory(candidate, allowRebuild) {
 		}
 	}
 	for (const version of versions) {
-		// 构建可重打最高版本（包括触发 release 的标签本身），bump 不得复用已有号。
 		if (allowRebuild && version === candidate.version) continue;
-		requireUpgrade(candidate, parseVersion(version));
+		requireUpgrade(candidate, parseVersion(version, { allowLegacy: true }));
 	}
 }
 
@@ -75,30 +124,49 @@ function readState() {
 		return { file, pkg: JSON.parse(text), eol: text.includes("\r\n") ? "\r\n" : "\n" };
 	});
 	const { version, dshVersion } = files[0].pkg;
-	const current = parseVersion(version);
-	// 兼容没有 dshVersion 的旧文件，显式声明时必须与完整版本精确匹配。
-	if (dshVersion !== undefined && dshVersion !== current.dshVersion) {
-		throw new Error(`dshVersion "${dshVersion}" 与 version "${version}" 的基线不一致`);
+	const current = parseVersion(version, { allowLegacy: true });
+	if (dshVersion !== undefined && !DSH_BASELINE_RE.test(dshVersion)) {
+		throw new Error(`dshVersion "${dshVersion}" 格式无效，应为 M.m.p[-alpha.N|-beta.N|-rc.N]`);
+	}
+	if (current.era === 0 && dshVersion !== undefined && dshVersion !== current.dshVersion) {
+		throw new Error(`dshVersion "${dshVersion}" 与旧版本 "${version}" 的基线不一致`);
 	}
 	for (const { file, pkg } of files.slice(1)) {
 		if (pkg.version !== version) throw new Error(`${path.relative(root, file)} 的版本与根版本 ${version} 不一致`);
 	}
-	return { files, current };
+	return { files, current, dshVersion };
 }
 
-function writeAll(files, { version, dshVersion }) {
+function writeAll(files, { version }, nextDshVersion) {
 	for (const { file, pkg, eol } of files) {
 		pkg.version = version;
-		if (file === pkgFiles[0]) pkg.dshVersion = dshVersion;
+		if (file === pkgFiles[0] && nextDshVersion !== undefined) pkg.dshVersion = nextDshVersion;
 		writeFileSync(file, JSON.stringify(pkg, null, 2).replaceAll("\n", eol) + eol);
 	}
 }
 
-// OPS-07：bump 后自动同步 docs/versioning.md「当前状态」快照表，
-// 避免状态表与根 package.json 漂移。定位不到对应行时降级为手动义务提示。
+function parseNextBumpArgs(args, usage) {
+	let date;
+	let dsh;
+	for (let i = 0; i < args.length; i += 1) {
+		const flag = args[i];
+		const value = args[i + 1];
+		if (flag === "--date" && value !== undefined && date === undefined) {
+			date = value;
+			i += 1;
+		} else if (flag === "--dsh" && value !== undefined && dsh === undefined) {
+			dsh = value;
+			i += 1;
+		} else {
+			throw new Error(usage);
+		}
+	}
+	return { date, dsh };
+}
+
 const VERSIONING_DOC = path.join(root, "docs", "versioning.md");
 
-function syncVersioningDoc({ version, dshVersion, release }) {
+function syncVersioningDoc(next, nextDshVersion) {
 	let text;
 	try {
 		text = readFileSync(VERSIONING_DOC, "utf8");
@@ -106,24 +174,23 @@ function syncVersioningDoc({ version, dshVersion, release }) {
 		console.warn(`⚠ 无法读取 ${path.relative(root, VERSIONING_DOC)}，跳过状态表自动同步`);
 		return;
 	}
-	// 注意：行尾用 [ \t]* 而非 \s*——\s 会吞掉换行，空行相邻时会破坏文档结构
 	const rows = [
 		{
 			label: "deepseek-harness 基线",
 			re: /^\|[ \t]*deepseek-harness 基线[ \t]*\|.*\|[ \t]*$/m,
-			to: `| deepseek-harness 基线 | \`${dshVersion}\` |`,
+			to: `| deepseek-harness 基线 | \`${nextDshVersion}\` |`,
 		},
 		{
 			label: "当前已发布版本",
 			re: /^\|[ \t]*当前已发布版本[ \t]*\|.*\|[ \t]*$/m,
-			to: `| 当前已发布版本 | \`${version}\`（tag \`v${version}\`） |`,
+			to: `| 当前已发布版本 | \`${next.version}\`（tag \`v${next.version}\`） |`,
 		},
 		{
 			label: "下一次发布",
 			re: /^\|[ \t]*下一次发布[ \t]*\|.*\|[ \t]*$/m,
-			to: release === 99
-				? "| 下一次发布 | 发版号已到 `.99`，请用 `--base` 切换到更新的基线 |"
-				: `| 下一次发布 | \`${dshVersion}.${release + 1}\` |`,
+			to: next.release === 99
+				? "| 下一次发布 | 当日发布次数已到 `.99`，下次发布从次日 `.1` 开始 |"
+				: `| 下一次发布 | 同日再发为 \`${next.datePart}.${next.release + 1}\`，跨日则为 \`<新日期>.1\` |`,
 		},
 	];
 	let updated = text;
@@ -141,12 +208,13 @@ function syncVersioningDoc({ version, dshVersion, release }) {
 }
 
 function main([cmd = "show", ...rest]) {
-	const { files, current } = readState();
-	const usage = "用法：show / check [--tag v<版本号>] / next 或 bump [--base <基线>]";
+	const { files, current, dshVersion } = readState();
+	const usage = "用法：show / check [--tag v<版本号>] / next 或 bump [--date YYYYMMDD] [--dsh <基线>]";
 	switch (cmd) {
 		case "show": {
 			if (rest.length) throw new Error(usage);
-			console.log(`${current.version}  （harness 基线 ${current.dshVersion}，发版号 ${current.release}，versionCode ${current.versionCode}）`);
+			const origin = current.era === 1 ? `日期 ${current.datePart}` : `旧基线 ${current.dshVersion}`;
+			console.log(`${current.version}  （${origin}，发布次数 ${current.release}，versionCode ${current.versionCode}，harness 基线 ${dshVersion ?? "-"}）`);
 			break;
 		}
 		case "check": {
@@ -159,23 +227,33 @@ function main([cmd = "show", ...rest]) {
 		}
 		case "next":
 		case "bump": {
-			if (rest.length && (rest.length !== 2 || rest[0] !== "--base")) throw new Error(usage);
-			const base = rest[1];
-			if (base === current.dshVersion) throw new Error(`基线本来就是 ${base}，直接递增发版号即可`);
-			if (base === undefined && current.release === 99) {
-				throw new Error("当前基线的发版号已到 .99，请用 --base 切换到更新的基线");
+			const opts = parseNextBumpArgs(rest, usage);
+			const targetDate = opts.date ?? todayDateString();
+			// 先校验日期格式与合法日历日期
+			parseVersion(`${targetDate}.1`, { allowLegacy: false });
+			const candidateStr = current.era === 1 && current.datePart === targetDate
+				? (() => {
+					if (current.release >= 99) {
+						throw new Error(`当日 (${targetDate}) 发布次数已到 .99 上限，请等待次日或通过 --date 指定新日期`);
+					}
+					return `${targetDate}.${current.release + 1}`;
+				})()
+				: `${targetDate}.1`;
+			const nextDshVersion = opts.dsh ?? dshVersion ?? "0.4.1-alpha.1";
+			if (!DSH_BASELINE_RE.test(nextDshVersion)) {
+				throw new Error(`dshVersion "${nextDshVersion}" 格式无效，应为 M.m.p[-alpha.N|-beta.N|-rc.N]`);
 			}
-			const next = parseVersion(base === undefined ? `${current.dshVersion}.${current.release + 1}` : `${base}.1`);
+			const next = parseVersion(candidateStr, { allowLegacy: false });
 			requireUpgrade(next, current);
 			checkHistory(next, false);
 			if (cmd === "next") {
 				console.log(next.version);
 				break;
 			}
-			writeAll(files, next);
-			console.log(`✓ ${current.version} → ${next.version}（versionCode ${current.versionCode} → ${next.versionCode}）`);
+			writeAll(files, next, nextDshVersion);
+			console.log(`✓ ${current.version} → ${next.version}（versionCode ${current.versionCode} → ${next.versionCode}，harness 基线 ${nextDshVersion}）`);
 			for (const f of pkgFiles) console.log(`  已更新 ${path.relative(root, f)}`);
-			syncVersioningDoc(next);
+			syncVersioningDoc(next, nextDshVersion);
 			const tag = `v${next.version}`;
 			console.log(`
 下一步发布：

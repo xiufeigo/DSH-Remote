@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-function fixture(t, version = "0.2.2-rc.1.4", dshVersion = version.slice(0, version.lastIndexOf("."))) {
+function fixture(t, version = "0.4.0-rc.1.1", dshVersion = "0.4.0-rc.1") {
 	const cwd = mkdtempSync(join(tmpdir(), "dshr-version-"));
 	t.after(() => rmSync(cwd, { recursive: true }));
 	for (const dir of ["scripts", "docs", "packages/gateway", "packages/plugin"]) mkdirSync(join(cwd, dir), { recursive: true });
@@ -48,95 +48,76 @@ function fixture(t, version = "0.2.2-rc.1.4", dshVersion = version.slice(0, vers
 	return { ok, reject, tags, packages, doc: () => read(doc), check: (...argv) => JSON.parse(ok("check", ...argv)) };
 }
 
-test("存量 APK 保留历史 versionCode，当前 RC 可继续递增", (t) => {
-	for (const [version, code] of [
-		["0.1.1-rc.2.5", 31],
-		["0.1.1-rc.2.6", 1010206],
-		["0.1.5-rc.1.5", 1050105],
-		["0.2.0-rc.2.27", 2000227],
+test("历史 0.x 版本兼容读取，并单向升级到日期版本号 20261230.1（保留 CRLF）", (t) => {
+	for (const [version, dsh, code] of [
+		["0.1.1-rc.2.5", "0.1.1-rc.2", 31],
+		["0.2.2-rc.1.4", "0.2.2-rc.1", 2020104],
+		["0.4.0-rc.1.1", "0.4.0-rc.1", 12060101],
 	]) {
-		assert.match(fixture(t, version).ok("show"), new RegExp(`versionCode ${code}\\b`));
+		assert.match(fixture(t, version, dsh).ok("show"), new RegExp(`versionCode ${code}\\b`));
 	}
 	const f = fixture(t);
-	assert.deepEqual(f.check("--tag", "v0.2.2-rc.1.4"), { version: "0.2.2-rc.1.4", versionCode: 2020104 });
-	f.reject(/tag .* 不一致/, "check", "--tag", "v0.2.2-rc.1.5");
-	assert.equal(f.ok("next"), "0.2.2-rc.1.5");
-	f.ok("bump");
-	assert.deepEqual(f.check(), { version: "0.2.2-rc.1.5", versionCode: 2020105 });
+	assert.deepEqual(f.check("--tag", "v0.4.0-rc.1.1"), { version: "0.4.0-rc.1.1", versionCode: 12060101 });
+	f.reject(/tag .* 不一致/, "check", "--tag", "v20261230.1");
+	assert.equal(f.ok("next", "--date", "20261230", "--dsh", "0.4.1-alpha.1"), "20261230.1");
+	f.ok("bump", "--date", "20261230", "--dsh", "0.4.1-alpha.1");
+	assert.deepEqual(f.check("--tag", "v20261230.1"), { version: "20261230.1", versionCode: 26123001 });
 	for (const file of f.packages) {
 		const text = readFileSync(file, "utf8");
-		assert.equal(JSON.parse(text).version, "0.2.2-rc.1.5");
+		assert.equal(JSON.parse(text).version, "20261230.1");
 		assert.doesNotMatch(text, /(?<!\r)\n/);
 	}
+	assert.equal(JSON.parse(readFileSync(f.packages[0], "utf8")).dshVersion, "0.4.1-alpha.1");
+	assert.match(f.doc(), /\| deepseek-harness 基线 \| `0\.4\.1-alpha\.1` \|/);
+	assert.match(f.doc(), /\| 当前已发布版本 \| `20261230\.1`（tag `v20261230\.1`） \|/);
+	assert.match(f.doc(), /\| 下一次发布 \| 同日再发为 `20261230\.2`/);
 });
 
-test(".99 拒绝进位和虚假的下一版，仍可从最后一个 RC 升到正式版", (t) => {
-	const f = fixture(t, "0.2.2-rc.99.98");
-	f.ok("bump");
-	assert.equal(f.check().versionCode, 2029999);
-	assert.match(f.doc(), /\| 下一次发布 \| .*--base/);
-	assert.doesNotMatch(f.doc(), /0\.2\.2-rc\.99\.100/);
-	f.reject(/\.99.*--base/, "next");
-	f.reject(/\.99.*--base/, "bump");
-	assert.equal(f.ok("next", "--base", "0.2.2"), "0.2.2.1");
-	f.ok("bump", "--base", "0.2.2");
-	assert.deepEqual(f.check(), { version: "0.2.2.1", versionCode: 6110201 });
-	assert.match(f.doc(), /\| deepseek-harness 基线 \| `0\.2\.2` \|/);
-	assert.match(f.doc(), /\| 下一次发布 \| `0\.2\.2\.2` \|/);
-	f.reject(/严格递增/, "bump", "--base", "0.2.2-rc.99");
-});
+test("同日递增 .1 -> .2 -> .99，拒绝 .100，跨日自动重置为 .1", (t) => {
+	const f = fixture(t, "20261230.1", "0.4.1-alpha.1");
+	assert.equal(f.ok("next", "--date", "20261230"), "20261230.2");
+	f.ok("bump", "--date", "20261230");
+	assert.deepEqual(f.check(), { version: "20261230.2", versionCode: 26123002 });
+	assert.equal(f.ok("next", "--date", "20261231"), "20261231.1");
+	f.ok("bump", "--date", "20261231");
+	assert.deepEqual(f.check(), { version: "20261231.1", versionCode: 26123101 });
 
-test("同一补丁的 alpha、beta、rc、正式版按阶段排序，下一补丁可回到 alpha", (t) => {
-	const f = fixture(t, "0.2.3-alpha.99.99");
-	let previous = f.check().versionCode;
-	for (const base of ["0.2.3-beta.0", "0.2.3-beta.99", "0.2.3-rc.0", "0.2.3-rc.99", "0.2.3", "0.2.4-alpha.0"]) {
-		f.ok("bump", "--base", base);
-		const { version, versionCode } = f.check();
-		assert.equal(version, `${base}.1`);
-		assert.ok(versionCode > previous);
-		previous = versionCode;
-	}
-	f.reject(/严格递增/, "bump", "--base", "0.2.3-rc.99");
-	f.reject(/基线本来就是/, "bump", "--base", "0.2.4-alpha.0");
-});
-
-test("旧基线即使套用新编码得到更大的整数，也不能回退或复用历史发版号", (t) => {
-	const f = fixture(t);
-	for (const base of ["0.2.1", "0.2.1-rc.99", "0.2.2-beta.99", "0.2.2-rc.0"]) {
-		f.reject(/严格递增/, "bump", "--base", base);
-	}
-	const stale = fixture(t, "0.2.2-rc.1.3");
-	stale.reject(/2020104/, "check");
-	stale.reject(/2020104/, "bump");
-	fixture(t, "0.2.1.1").reject(/2020104/, "check");
+	const nearCap = fixture(t, "20261230.98", "0.4.1-alpha.1");
+	nearCap.ok("bump", "--date", "20261230");
+	assert.equal(nearCap.check().versionCode, 26123099);
+	assert.match(nearCap.doc(), /已到 `\.99`/);
+	nearCap.reject(/\.99/, "next", "--date", "20261230");
+	nearCap.reject(/\.99/, "bump", "--date", "20261230");
+	assert.equal(nearCap.ok("next", "--date", "20261231"), "20261231.1");
 });
 
 test("校验所有分支标签，允许重建最高版本，拒绝降级和 bump 撞号", (t) => {
-	const f = fixture(t);
-	f.tags("0.2.2-rc.1.5", "0.1.1-rc.2.5", "0.2.2-rc.1.4");
-	f.reject(/2020105/, "check", "--tag", "v0.2.2-rc.1.4");
-	f.reject(/2020105/, "next");
-	f.reject(/2020105/, "bump");
-	f.ok("bump", "--base", "0.2.2-rc.2");
-	f.tags("0.2.2-rc.2.1");
-	assert.equal(f.check("--tag", "v0.2.2-rc.2.1").versionCode, 2020201);
+	const f = fixture(t, "20261230.1", "0.4.1-alpha.1");
+	f.tags("0.1.1-rc.2.5", "0.4.0-rc.1.1", "20261230.1", "20261230.2");
+	f.reject(/26123002/, "check", "--tag", "v20261230.1");
+	f.reject(/26123002/, "next", "--date", "20261230");
+	f.reject(/26123002/, "bump", "--date", "20261230");
+
+	const highest = fixture(t, "20261230.2", "0.4.1-alpha.1");
+	highest.tags("0.4.0-rc.1.1", "20261230.2");
+	assert.equal(highest.check("--tag", "v20261230.2").versionCode, 26123002);
+	highest.reject(/严格递增/, "bump", "--date", "20261229");
 });
 
-test("逐段限制、Android 总上限、参数和文件一致性都在写入前校验", (t) => {
-	const f = fixture(t);
-	for (const base of ["100.0.0", "0.100.0", "0.3.100", "0.3.0-rc.100", "0.03.0", "0.3.0-rc.01"]) {
-		f.reject(/<100/, "bump", "--base", base);
+test("严格校验日期合法性、发布次数、参数和文件一致性", (t) => {
+	const f = fixture(t, "20261230.1", "0.4.1-alpha.1");
+	for (const badDate of ["20260229", "20260230", "20261301", "20260010", "20261200", "2026123", "20251231", ""]) {
+		f.reject(/应为|无效日期|年份/, "bump", "--date", badDate);
 	}
-	for (const base of ["0.3.0-preview.1", "0.3.0-rc1", "0.3.0-rc.1.2", "0.3.0+meta", ""]) {
-		f.reject(/应为/, "bump", "--base", base);
-	}
-	f.reject(/超出 Android 范围/, "bump", "--base", "7.0.0");
-	f.reject(/用法/, "bump", "--base");
-	f.reject(/用法/, "bump", "--bsae", "0.3.0");
-	fixture(t, "0.3.0.100").reject(/<100/, "bump", "--base", "0.4.0");
-	fixture(t, "0.3.0.0").reject(/1\.\.99/, "check");
-	fixture(t, "0.2.2-rc.1.4", "0.2.1-rc.1").reject(/基线不一致/, "bump");
-	writeFileSync(f.packages[2], '{"version":"0.2.2-rc.1.3"}');
+	f.reject(/用法/, "bump", "--base", "0.4.1");
+	f.reject(/用法/, "bump", "--date");
+	f.reject(/用法/, "bump", "--dte", "20261231");
+	f.reject(/dshVersion/, "bump", "--date", "20261231", "--dsh", "bad-ver");
+	fixture(t, "20261230.0", "0.4.1-alpha.1").reject(/1\.\.99/, "check");
+	fixture(t, "20261230.01", "0.4.1-alpha.1").reject(/前导零/, "check");
+	fixture(t, "20261230.100", "0.4.1-alpha.1").reject(/<100/, "check");
+	fixture(t, "0.4.0-rc.1.1", "0.3.0-rc.1").reject(/基线不一致/, "bump");
+	writeFileSync(f.packages[2], '{"version":"20261230.2"}');
 	f.reject(/不一致/, "check");
 	f.reject(/不一致/, "bump");
 });
