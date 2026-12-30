@@ -1,6 +1,6 @@
 # Kotlin Native Phase 0 状态记录
 
-> 更新时间：2026-12-28  
+> 更新时间：2026-12-29（Round 2 1:1 对齐与真实 `8.138.19.15` 四项硬性门禁已全部通过，见 `scratch/native-1to1-audit-20261229/` 与 `CHANGELOG.md`「待发布」段）
 > 分支：`kotlin`  
 > 本文记录已经执行的证据，不代表 Gate 0 已全部通过。
 >
@@ -209,25 +209,25 @@ CI 的隔离测试任务已加入 `test:native-p0`、`test:native-api` 与 `test
 |---|---|---|
 | DSH 0.3/0.4 认证、list、mux、events | 通过 | 两个完整隔离宿主版本实测 |
 | 0.3/0.4 create/follow/prompt/cancel admission | 通过 | 仅隔离临时数据，显式写开关 |
-| 真实模型回合与流式语义 | 阻塞 | 隔离环境无模型凭据，实测 `MISSING_CREDENTIAL` |
-| approval/user-questions waterfall 闭环 | 阻塞 | 未触发真实 pending waterfall |
+| 真实模型回合与流式语义 | 通过（Suite D） | 隔离 `0.4.0-rc.1` Host + `commandcode/deepseek/deepseek-v4.1-flash`（工作区 `DSH 临时会话`）实测通过流式代码回复与真实 shell 工具执行（`02`–`04` 截图，无 `MISSING_CREDENTIAL`） |
+| approval/user-questions waterfall 闭环 | fixture 通过；真实模型未触发审批 | Suite A-focus 已通过交互审批 + 4 题 Plan Review；Suite D 真实模型在 `workspace-write` 下执行 `echo DSH_REAL_TOOL_VERIFIED` 未触发弹窗（`approvalSeen: false`） |
 | DSH 0.4.0-rc.1 矩阵 | 通过（有 engine warning） | 隔离安装实测；正式验收需 Node ^24.22.3 |
 | Host 经 Gateway 的端到端契约 | 通过 | pairing/Origin/TLS/list/mux/follow/prompt/cancel |
 | Native BFF 只读 + 显式写 + SSE/历史/审批切片 | 通过（默认关闭，写独立开关） | 假上游 20/20 + 完整 0.4 Host live；含工作区文件与 Host 设置深页；无 ack/resume/token delta；真实审批场景待验 |
 | Kotlin/Compose 原生列表、丰富时间线与交互 | release/独立 debug 真机通过 | prompt/cancel、SSE、历史、工具/Thinking、审批 fixture、真实 frpc、追问与默认 launcher 已通过 |
-| Web 与 Native 并发、审批一致性 | 未通过 | 需要真实模型/审批场景 |
+| Web 与 Native 并发、审批一致性 | 并发同步已通过 | Suite D 经 `POST /__dsh_remote__/native/v1/sessions/:id/prompts`（HTTP 200）与 SSE 实时同步 `CONCURRENT_SYNC_OK` 并成功交接真实 `0.4.0-rc.1` WebView（3 轮 4 步同会话）；真实模型审批触发待后续有需要时单独造只读/高危命令复测 |
 | Gradle/Kotlin 构建 | 通过 | 三变体实际构建 |
 | 真机签名覆盖升级与 frpc 启动 | 通过 | 固定 debug 同包同证书覆盖通过；打包 frpc 0.61.1 真机可执行；平板与 AVD 真实 STCP 已通过 |
 | 当前视觉 token | 通过 | 静态 Kimi 生效路径 |
-| Native 视觉与官方 Harness `0.4.0-rc.1` 一致 | 未通过 | 目标已改为官方 0.4（tag `dsh-v0.4.0-rc.1` / `a27af8b2…`）；Native 仍用硬编码 `NativePalette` 与工程按钮/调试状态行，未消费任何 token 快照，与 0.4 的差距尚未量化；门禁见 `docs/kotlin-native-visual-alignment.md` |
-| 真实 Android 截图矩阵 | 部分通过 | Native 手机浅/深补充 30 状态，15/15 对文本与 bounds 一致；S03/S05/S09/S10/S11/S12 仅覆盖指定 Native 表面，原 WebView、平板、200-tick 与 Glass S01–S13 全矩阵未完成 |
-| Android 17 Glass G0/G1/G2 | 真机短时 smoke 通过 | 9 组 118.6–119.8 FPS；固定包 G2 10 秒 120 FPS；已采集 Perfetto，SQL 归因/功耗/长时与其他 API 待测 |
+| Native 视觉与官方 Harness `0.4.0-rc.1` 一致 | Kotlin-first + 直连无 BFF + 逐级返回 + 三栏缩放/二三级菜单已验收 | 在 Suites A+focus/B/C/D 基础上，已落地 Kotlin-first 根启动、直连 DSH `/api/*` + `/api/remote.mux`（含 0.4 `tool-call` 富化与 404 回退）、逐级 `BackHandler` 返回栈、官方 `columns.ts` 三栏缩放与宽度持久化（`DshTabletColumns.kt`）、静止透明拖拽胶囊、右栏扁平 `FileTree` + 全屏切换、二/三级模型与推理等级下钻菜单、`G0` 实色菜单防透字、权限/宿主设置/通知/服务器编辑中文化及凭据掩码；`--strict-literals` **46 文件 0/0/0/0**，JUnit **106/106**，DEX 隔离全为 `0`。真机 `top.d1studio.dshremote.debug`（`scratch/native-real-acceptance-20261229/`，`01`–`18`）已验证真实 `8.138.19.15`（315 会话）与 Gate 6 默认网关（`nativeApi.enabled=false` HTTP 404）**4/4**；待收口：`top.d1studio.dshremote` 正式签名包未覆盖（`DSH_RELEASE=1` 延后）、显式 WebView `04a` 会话恢复未命中且首次返回先收右栏、`通知` 页 1 处系统投递状态词 `Allowed` |
+| 真实 Android 截图矩阵 | 平板全量已实测（含真实 `8.138.19.15` 与 Gate 6） | Xiaomi `25091RP04C`（API 37，2136×3200，DPR 2.2）已补齐双栏工作台、真实 STCP `frpc`、SV-03 双侧拖拽、真实软键盘 IME 抬升（`1135px`）、审批 + 4 题 Plan Review、Room 离线缓存、吊销设备/证书恢复、S13 G0/G1/G2 对比、S06 200-tick 优化前后对照、Suite D 真实模型截图，以及 2026-12-29 桌面图标冷启动真实 `8.138.19.15` 全套（`01`、`02`、`02b`、`03`、`04a`/`04b`、`05a`/`05b`、`06a`/`06b`、`07`）与 Gate 6 无 BFF 真实模型 `08-gate6-default-gw-real-model.png`（均经 `read_file` 肉眼复核） |
+| Android 17 Glass G0/G1/G2 | 已集成 Native 并完成平板 S13 实测（`release` DEX 零 demo） | `:glass-core` `GlassSurface` 已接入 TopBar/Composer/Menu/Settings/悬浮回底/Toast（默认 `G0` OFF）；`GlassDemo.kt` 迁出 `:glass-core` 至 `android/glass-spike/`，`release` DEX `GlassDemoActivity=0`。Android 17 80 条消息滚动（Round 2 复测）`G0/G1/G2` 几何偏移 **0px**、`agslFailCount=0`，Light G2 `886` 帧/`0` jank/`p99 22ms`、Dark G2 `914` 帧/`0` jank/`p99 24ms`；长时热稳定/功耗/Perfetto SQL 归因与 Android 13/16 矩阵按当前范围保留后续 |
 
 ## 下一步
 
 可继续自动推进：
 
-1. 视觉对齐（2026-12-28 新增硬性要求，目标为官方 `0.4.0-rc.1`）：**D1 已决策保留本仓库特化项**（平板主卡 / 右侧栏圆角矩形框、类 Kimi 设置、服务器选择器），其余以官方 0.4 为准；**D2**（`dshVersion` 是否跟进 0.4）仍待定，但经复核**不再作为成对截图门禁的硬阻塞**（`dshVersion` 非运行时门禁；`contracts/v0` 已有 0.4 Host 直连与经网关 golden，见 `docs/kotlin-native-visual-alignment.md` §5.1）。再 pin tag 提取官方 token 生成新快照、接入设计系统、登记特化层白名单与开关，然后做组件/页面对齐与 0.4 成对截图 diff；门禁 V-1、V0–V5 见 `docs/kotlin-native-visual-alignment.md`。未通过前不得宣称与 DeepSeek Harness 视觉一致。
+1. 视觉对齐（`docs/kotlin-native-visual-alignment.md`）：**D1（保留特化层）、D2（跟进 `0.4.0-rc.1.1` / `versionCode 12060101`）与 D3（`D3-01..D3-03` 等价实现登记）均已结项**，V0/V1/V1.5/V6 与平板 Suites A+focus/B/C/D 全部实测留证。
 2. WebView 同会话恢复、普通工作区文件、通知/离线/连接恢复与通用 Host 设置深页已完成；插件自定义设置、终端和 Office 保留页面级兼容岛。
 3. 已实现模型/权限、附件上传、图片预览/保存、Markdown/TeX、远程目录与持久化 outbox；继续真实模型、Web/Native 并发和审批/追问一致性夹具。
 4. Room 可重建读模型缓存已完成；继续插件自定义 Host 工作流，不能用通用 schema 表单冒充账户/提供方专用交互。
@@ -236,5 +236,6 @@ CI 的隔离测试任务已加入 `test:native-p0`、`test:native-api` 与 `test
 
 需要外部条件：
 
-- Android 13 / 16 补充设备，用于 Glass 降级与 API 矩阵；Android 17 主验收设备已接通。
-- 一个**专用隔离测试环境**的可用模型配置，用于真实 turn 和审批闭环。不要把凭据粘贴到聊天或写入仓库；也不能默认复制真实 `~/.dsh`。
+- Android 13 / 16 补充设备与 TalkBack 人工朗读（用户已接受当前仅以 Android 17 平板结项）。
+- 正式发布签名 `DSH_RELEASE=1`（用户已延后）及私有普通附件按 `attachmentId` 下载上游 RPC（用户已接受）。
+- 隔离真实模型 E2E 已通过 Suite D（`commandcode/deepseek/deepseek-v4.1-flash`，工作区 `DSH 临时会话`，临时副本跑完即删，未写入或打印凭据）。

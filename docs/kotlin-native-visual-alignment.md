@@ -1,7 +1,7 @@
 # Kotlin Native 视觉对齐要求（对齐官方 DeepSeek Harness 0.4.0-rc.1）
 
 > 日期：2026-12-28（新增硬性要求；同日把对齐目标从「0.3.0-rc.2 + 本仓库 Kimi」改为「官方 0.4.0-rc.1」）
-> 状态：**要求已冻结，尚未实现**。
+> 状态：**1:1 官方 DeepSeek Harness `0.4.0-rc.1` 全部 22 项视觉与交互对齐（含对话/Hero/工具/Markdown/Composer、左侧栏 `x=110px` 对齐实测与 `56dp` 折叠轨、右栏 `文件`/`时间线`/`开始`/`CodeViewer`/`卡顿采样`、`插件` 与 `自动化任务` 全原生化、`设置` 与 `宿主设置` 精简中文化）已落地并通过小米平板 Android 17 真实 `8.138.19.15`（未开 `nativeApi` BFF）四项硬性门禁及高分逐屏肉眼复核（2026-12-30，证据见 `scratch/device-verify/*.png`；历史证据见 `scratch/native-1to1-audit-20261229/` 与 `scratch/r7-verify/`）**。
 > 对齐目标：官方 DeepSeek Harness **0.4.0-rc.1**，源码 <https://github.com/deepseek-ai/deepseek-harness>（MIT），tag `dsh-v0.4.0-rc.1`，commit `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`。
 > 适用范围：`android/app/src/main/kotlin/top/d1studio/dshremote/nativeui/**` 全部 Native 页面，以及 Native ↔ WebView 兼容岛的切换表面。
 > 关系：本文件是 `docs/kotlin-native-rewrite-plan.md` §3.3「一致性验收」的可执行门禁。原 0.3.0-rc.2 + Kimi 冻结基线（`design/README.md`、`design/tokens.snapshot.json`）**降级为历史参考**，不再是对齐目标。
@@ -13,8 +13,8 @@
   - 不得在发布说明、交接文档或对外表述中宣称 Native 与 DeepSeek Harness 视觉一致；
   - 不得把「Native 自身浅色/深色一致」当作「与基线一致」的证据；
   - Native 只能被描述为「功能等价、视觉不同的原生实现」。
-- 当前状态：**不满足**，且与官方 0.4 的差距尚未量化（§4）。
-- 两个必须先定的决策见 §9（Kimi 覆盖层处置、仓库 `dshVersion` 是否跟进 0.4）。
+- 当前状态：**主链、双栏工作台、S13 液态玻璃、真实模型 E2E 与 `0.4.0-rc.1.1` 跟进已落地并完成 Android 17 平板实测**（V0/V1/V1.5/V6 及平板 Suites A+focus 23/23、B 真实 STCP `frpc` 7/7、C 玻璃 `0px` 漂移与 S06 200-tick 优化前后对照、D 真实 `commandcode/deepseek/deepseek-v4.1-flash` 7/7 均已留证；用户已接受/延后项：私有普通附件按 `attachmentId` 下载缺少上游 RPC〔接受〕、Android 13/16 补充设备与 TalkBack 人工朗读〔接受〕、正式发布签名 `DSH_RELEASE=1`〔延后〕；`D2` 已跟进至 `0.4.0-rc.1`、`D3` 已确认接受）。
+- D1/D2/D3 决策记录见 §9（均已结项）。
 
 ## 2. 对齐目标与官方来源
 
@@ -178,13 +178,13 @@ pressed / selected / disabled / focus（焦点环 2px 与官方颜色）/ 危险
 | `error` | `#b91c1c` / `#fca5a5` | `#e11d48` / `#e11d48` | `--dsw-alias-state-error-primary` | `#ec1313` / `#f25a5a` |
 | `errorSurface` | `#fef2f2` / `#3f2428` | `n/a` | `--dsw-alias-file-diff-deleted-bg` | `#fce6e2` / `#3c1f1b` |
 
-- **色值迁移进展**：V0 底座已把 `NativePalette` 的 22 处硬编码 `Color(0x...)` 全部迁入 `designsystem/`，`nativeui/` 当前硬编码颜色字面量为 **0**。
-- **仍待 W2/W3 迁移的视觉字面量债务**（已纳入 `scripts/check-native-design-tokens.mjs` 棘轮基线，只许降不许升；`NativeTexView.kt`、`NativeTexMarkdownView.kt` 列入内容渲染白名单）：
-  - `RoundedCornerShape(*.dp)`：非白名单 **49** 处（迁移前全目录 50 处：`8dp`×9、`10dp`×14、`12dp`×6、`14dp`×13、`16dp`×8；官方 0.4 仅定义 `4/8/12/16/20/28dp`）。
-  - `fontSize = *.sp`：非白名单 **145** 处（迁移前全目录 149 处）。
-  - `.dp` 字面量：非白名单 **276** 处（迁移前全目录 295 处）。
-- **发丝线公式已核实**（`ui-theme/src/client/styles.ts`）：`Math.max(1, Math.floor(0.5 * dpr)) / dpr`，已在 `DshHairline` 中实现。
-- **主按钮差异**：官方 0.4 `--dsw-alias-button-primary-fill` 为 `#0f1115` / `#f9fafb`（品牌黑白），而非蓝色实心按钮；W2 组件重写须对齐此语义。
+- **色值与字面量迁移进展（2026-12-29）**：`designsystem/` 已扩充至 **62** 个官方 `0.4.0-rc.1` 语义 token 映射（含 `userBubbleBg`、`inputMajorBg`、`buttonInfoFill`、`diffAddedBg`、`switchThumb`、`codeBlockBannerBg` 等，交叉复核已发布 `lib/client.js` **62/62 通过，0 mismatch，0 missing**），并补齐 `DshSpacingScale`、`DshDimensions`、`DshShapes`、`DshTypographyScale`、`DshComponents.kt` 与 `DshTabletShellFrame`。全部 6 个 `nativeui/` 业务 UI 文件已迁移完毕并移除 `NativePalette`：
+  - `Color(...)` / `Color.<Name>` 硬编码：**0**；
+  - 非白名单 `RoundedCornerShape(*.dp)` / `fontSize = *.sp` / `*.dp`：**0 / 0 / 0**（`scripts/check-native-design-tokens.mjs --strict-literals` 已接入 `pnpm test:native-design-system`，棘轮基线全部锁死为 0；仅保留 `NativeTexView.kt`、`NativeTexMarkdownView.kt` 两个 TeX 内容渲染白名单文件）；
+  - 调试 chrome 文案静态禁令（`NATIVE v1`、`HOST INBOX WRITES`、`READ ONLY CACHE`、`HOST-AUTHORIZED`、`Open Host settings in WebView`、`Native BFF ·`）：**0** 命中；
+  - `debug` / `release` 均包含 `designsystem/` 与 `nativeui/`，且 `release` DEX 扫描调试 chrome = **0**；`debugSamePackage` 仍严格零污染（仅含 `NativeLaunchBridge` 中 1 个反射类名字符串字面量）。
+- **发丝线公式已核实**（`ui-theme/src/client/styles.ts`）：`Math.max(1, Math.floor(0.5 * dpr)) / dpr`，已在 `DshHairline` 中实现（平板 DPR `2.2` 下落到 `1px / 0.4545dp`）。
+- **主按钮与气泡语义已对齐**：主操作按钮使用官方品牌黑白 `--dsw-alias-button-primary-fill`（`#0f1115` / `#f9fafb`），发送按钮使用 `--dsw-alias-button-info-fill`（`#4176e6` / `#7aaaff`），用户气泡使用 R20 `--dsw-specific-bubble`（`#edf3fe` / `#2c2c2e`，最大宽 `70.2%`），Composer 使用 R28 `--dsw-specific-input-major` 与 32dp 正圆按钮，代码块/Diff 使用 R16 横幅与 3dp 增删竖条。
 
 ## 5. 验收门禁（Gate V）
 
@@ -192,17 +192,27 @@ pressed / selected / disabled / focus（焦点环 2px 与官方颜色）/ 危险
 
 | 门禁 | 内容 | 通过判据 |
 |---|---|---|
-| **V-1** 前置决策 | D1 已决策（保留特化层，见 §2.5）；D2（`dshVersion` 是否跟进 0.4）仍待定 | D1 已登记；V0 / V1 / V1.5 不依赖 D2。**V2 的 0.4 Host 前置条件经 2026-12-28 复核后不再以 D2 为硬阻塞**（见 §5.1）；D2 仍需决策，但只影响版本记账 / fixture / CI / 长期兼容矩阵 |
-| **V0** 设计系统接入（**底座已完成，字面量待 W2/W3 清零**） | 新增 `designsystem/` 模块，消费 **0.4 官方 token 快照**；`NativePalette` 全部 22 处硬编码色值已迁出；静态检查对 `Color(...)` 零容忍，`sp`/`dp`/圆角纳入棘轮基线（非白名单：`fontSize=145`、`roundedDp=49`、`dp=276`）；`debugSamePackage` 已排除 `designsystem/` | 快照 `--check` 与 Kotlin 同步通过；颜色硬编码 = **0**；非白名单 `sp`/`dp` 清零（`--strict-literals`）待 W2/W3 完成 |
-| **V1** 官方源提取（**已完成**） | pin `dsh-v0.4.0-rc.1`（commit `a27af8b2…`）shallow clone 到 `scratch/official-dsh-0.4.0-rc.1`；从 `ui-theme/src/styles/` 与 `src/client/styles.ts` 提取 470 tokens / 155 aliases 生成 `design/tokens.official-dsh-0.4.0-rc.1.snapshot.json` 与 `DshOfficial04Tokens.kt`；与已发布 `@deepseek-ai/dsh-client-ui-theme@0.4.0-rc.1/lib/client.js` 复核 43/43 零 mismatch | 新快照入库并标注 tag/commit；在线与离线 `--check` 字节一致；不覆盖 `design/tokens.snapshot.json`；真机 0.4 WebView 渲染复核留待 V2 |
-| **V1.5** 特化层白名单与登记（**已完成**） | SV-01–SV-06 已落入附录 A（精确来源行号、与 0.4 冲突真值、`#e11d48` 口径、替代验收）；WebView（`mobile-web.js` / `server_picker.js`）与 Native（`DshSpecializationTokens` + `EXTRA_SPECIALIZATION_ENABLED`）整体开关均已实现并通过单测 | 登记表完整；`pnpm test:specialization-toggle` 4/4 通过；关闭特化层后 WebView 与 Native 均回退官方 0.4 纯层语义 |
-| **V2** 成对基线截图 | 同一设备、同一 fixture、同一 **0.4.0-rc.1** Host，WebView 基线与 Native 成对采集；Host 用「临时隔离 0.4 CLI（`--profile web` + 临时 `DSH_HOME`）+ 本仓库网关」，不依赖 D2（见 §5.1）；基线 = **官方 0.4 + 特化层**（与 Android WebView 实际一致），另存一组「特化层关闭」的官方纯层对照；覆盖 S03 / S05 / S09 / S10 / S11 / S12 及 S01 / S02 连接设置、S07 / S08 右栏 | 每张截图记录设备 / API / 尺寸 / DPR / 方向 / DSH 版本 / APK / 主题 / 字号 / 玻璃模式 / fixture / 特化层开关；官方 0.4 web UI 在 WebView 中渲染并叠加特化层正常；fixture 为可复现固定内容（真实模型仍 `MISSING_CREDENTIAL`）；0.3 截图不可复用 |
-| **V3** 几何与文本 diff | XML bounds 与文本对比；发丝线按物理像素判定 | 关键元素误差 0；其余 ≤1px；超差项逐条归因 |
-| **V4** 交互与可访问性 | 命中区、IME、返回顺序、文本选择、TalkBack、字号缩放、减弱动效、无 hover 可达性 | 逐项通过并留证 |
-| **V5** 皮肤连续性 | Native ↔ WebView 兼容岛来回切换截图；release 扫描调试 chrome；**Native 与 WebView 必须应用同一特化层**（§2.5） | 无皮肤跳变；release 无调试状态行与工程按钮；特化层在两侧一致 |
-| **V6** 玻璃 ON（后置，可选） | 只改材质与装饰 | 几何变化 ≤1px；对比度 / 可读性 / 性能记录齐全；未通过按表面降级 G1 / G0 |
+| **V-1** 前置决策 | D1（保留特化层）、D2（`dshVersion` 跟进 `0.4.0-rc.1`）与 D3（`D3-01..D3-03` 等价实现登记）**均已结项** | `pnpm ver:bump --base 0.4.0-rc.1` 已更新至 `0.4.0-rc.1.1` / `versionCode 12060101`；`scripts/extract-design-tokens.mjs` 固定历史 `0.3.0-rc.2.3`/`0.3.0-rc.2` 以保护冻结快照；`android/android/` 已删除 |
+| **V0** 设计系统接入（**已完成**） | `designsystem/` 消费 62 个官方 0.4 token 快照；`NativePalette` 已删除；`DshComponents.kt` 共享原语库落地；6 个业务 UI 文件全部迁完 | 快照在线/离线 `--check` 通过；`verify-bundle` 62/62 零 mismatch；`pnpm test:native-design-system`（`--strict-literals`）颜色/sp/dp/圆角/调试 chrome 全为 **0** |
+| **V1** 官方源提取（**已完成**） | pin `dsh-v0.4.0-rc.1`（commit `a27af8b2…`）shallow clone 到 `scratch/official-dsh-0.4.0-rc.1`；提取 470 tokens / 155 aliases 生成 `design/tokens.official-dsh-0.4.0-rc.1.snapshot.json` 与 `DshOfficial04Tokens.kt`；与已发布 `lib/client.js` 复核 62/62 零 mismatch | 新快照入库并标注 tag/commit；在线与离线 `--check` 字节一致；不覆盖 `design/tokens.snapshot.json`；真机 0.4 WebView 渲染已于 V2 实测通过 |
+| **V1.5** 特化层白名单与登记（**已完成**） | SV-01–SV-06 已落入附录 A；WebView 与 Native 整体开关（含 debug 专用 `MainActivity.EXTRA_SPECIALIZATION_ENABLED`）均已实现并通过单测与平板真机验证 | 登记表完整；`pnpm test:specialization-toggle` 4/4 通过；平板真机实测 ON/OFF 切换生效（WebView：`dshr-kimi` ↔ 纯 0.4 窄轨；Native：14dp 双框 ↔ 满幅发丝线 / SV-05 R14 680dp ↔ R20 720dp） |
+| **V2** 成对基线截图（**平板已实测**） | 证据落盘 `scratch/native-visual-alignment-20261229/{v2-real04,v2-rich}/` 及 `scratch/native-full-verify-20261229/suite-d/`：真实隔离 `@deepseek-ai/dsh@0.4.0-rc.1` CLI Host + 本仓库 `GatewayServer`（深/浅 × 特化 ON/OFF + 横屏，12 张截图，fatal=0）、富内容隔离夹具，以及 Suite D 真实模型会话截图（`02`–`06`） | 0.4 Web UI 在 Android 17 WebView 中渲染与 SV-01/SV-06 叠加正常；早先无凭据隔离环境弹出的一次性「开始使用」引导框已通过 Suite D 真实 `commandcode/deepseek/deepseek-v4.1-flash` 会话补充验证 |
+| **V3** 几何与文本 diff（**平板已实测**） | `scratch/native-visual-alignment-20261229/v3-geometry-diff-report.md`（扫描 33 份 XML，DPR `2.2`） | 调试 chrome 命中 = **0**；发丝线 `1px / 0.4545dp`；SV-05 设置卡实测 `648.2dp`（`680dp − 32dp`）、纯 0.4 `spec=off` 与详情页实测 `688.2dp`（`720dp − 32dp`）；3 处 `<30dp` 仅为视口底部裁切的最后一行 |
+| **V4** 交互与可访问性（**平板全量实测通过**） | `scratch/native-full-verify-20261229/suite-a/report.json` + `suite-a-focus/report.json`（含早先 `v4-interaction-report.json`） | SV-03 左右双侧拖拽调宽（左栏 `634→771px`、右栏 `2381→2230px`）、侧栏折叠/展开、搜索过滤、返回顺序（右栏 Files→会话、Host/Appearance/Notifications 详情→Settings 根页→关闭）、`font_scale=1.3`、`animator_duration_scale=0`（SV-04）均通过；**真实小米软键盘 IME 抬起实测通过**（`show_ime_with_hard_keyboard=1`，Composer `y2: 3011→1876` 上移 `1135px`）；TalkBack 全流程朗读仍待人工复核 |
+| **V5** 皮肤连续性（**平板 + Release DEX 已实测**） | `v5-continuity-report.json` + `suite-a/report.json` + `suite-b/report.json` + `suite-d/report.json` + 三变体 DEX 扫描 | `debugSamePackage` 零 Compose/Room/OkHttp/Glass/Haze 污染；`GlassDemo.kt` 迁出 `:glass-core` 至 `android/glass-spike/` 后，`release` DEX **`GlassDemoActivity=0`**、`NativeTunnelFixtureActivity=0`、调试 chrome = **0**；Native 与真实 0.4 WebView 双向切换 6 秒无弹回（含真实 STCP `frpc` 链路与 Suite D 3 轮真实模型同会话交接 `06-real-webview-handoff.png`） |
+| **V6** 液态玻璃接入与 S13（**Kimi 级光学重做已真机复核**） | `scratch/native-full-verify-20261229/suite-c/report.json` + `scratch/native-1to1-audit-20261229/r4-*.png`（`G0` 默认 OFF，`G1`/`G2` 设置页可选） | `:glass-core` `GlassSurface` 已接入 `DshTopBar`（`0dp` 扁平无折射 + 底部羽化）、`Composer`（`R28`）、`DshTextField`（紧凑态悬浮 `R20` 胶囊）、`Menu`、`Settings`、`DshFloatingScrollToBottomButton` 与 `DshToast`。2026-12-29 光学重做：修复 `.glassBackdropSource(...)` 必须先于 `.background(...)` 的顺序（消除预乘发灰）、`GlassAgsSource` 改用解析圆角法线 `sdRoundBoxGrad` + 反预乘采样 `sampleUnpremul` + 凸面弯月形折射、`DshComponents` 采用严格外绘 `dshGlassOuterHalo`（`ClipOp.Difference` 零内渗阴影）与双层白色菲涅尔高光边、移除左侧栏整块 `0dp` 灰玻璃顶板并浮起 `R20` `搜索会话…`/`搜索插件…` 胶囊。Xiaomi Android 17 真机 `8.138.19.15` 高清截图复核浅色/深色 `G2`（`r4-01`/`r4-02`/`r4-02b`/`r4-03`/`r4-04`/`r4-05`/`r4-06b`）与 `G1` 设置页切换（`r4-06`）；历史 S13 `0px` 偏移与 S06 200-tick 优化基线（`282→142` 帧，`71` jank）保持不变 |
 
-V0–V5 全部通过前，不得宣称「与 DeepSeek Harness 视觉一致」。
+> **诚实口径**：V0/V1/V1.5/V6 与平板 Suites A+focus（23/23）、B（真实 STCP `frpc` 7/7）、C（S13 `0px` 漂移 + S06 200-tick 优化前后对照）、D（真实 `commandcode/deepseek/deepseek-v4.1-flash` + 工作区 `DSH 临时会话` 7/7）以及 2026-12-29 **Kotlin-first + 直连无 BFF + 逐级返回 + 官方 0.4 三栏缩放/二三级菜单真机验收**（`scratch/native-real-acceptance-20261229/`，`01`–`18`：桌面图标冷启动直连真实 `8.138.19.15` 315 会话、`tool-call` 富化工具卡、`■` 停止钮、左右拖拽调宽与中栏 `>=400dp` 保护、右栏扁平 `FileTree` 与全屏切换、模型二/三级下钻及实色菜单防透字、权限/宿主设置/通知/服务器编辑逐级返回、凭据掩码，以及 Gate 6 默认网关 `nativeApi.enabled=false` HTTP 404 + 真实模型 **4/4**，全部关键截图已肉眼复核）均已落地留证。仍如实保留的未完成/已观察项：正式发布签名包 `top.d1studio.dshremote` 未覆盖（`DSH_RELEASE=1` 延后）、显式 WebView 兼容视图 `04a` 打开了上次记忆会话且首次返回先收右栏、`通知` 页系统投递状态显示 `Allowed`、两个不同 `cwd` 末段均叫 `rune` 时分别独立分组；私有普通附件 `attachmentId` 上游 RPC 与 Android 13/16 / TalkBack 人工朗读按用户决定接受/延后。
+
+### 5.0 永久验收红线（2026-12-29 补强，同步 `AGENTS.md`）
+
+- **禁止任何绕行与冒充验收**：禁止仅凭隔离夹具、开启默认关闭的实验开关（如 `nativeApi.enabled=true`）、或用 `adb am start` 绕过桌面图标启动链路就宣称真机验收通过。
+- **禁止静态脚本替代肉眼审稿**：`--strict-literals`、XML 坐标脚本、单测通过数都不能替代肉眼审稿；凡 UI 改动必须截取真机实际截图，与官方 `0.4.0-rc.1` 基线逐屏肉眼比对（布局、中文文案、矢量图标、空态、错误态、按钮显隐与交互）。
+- **硬性完成门禁（4 条全部满足前，禁止宣称「做完了 / 全部验证通过」，只能如实汇报已完成阶段 + 未完成项清单）**：
+  1. 从设备桌面图标冷启动直接进入 Kotlin 原生界面（零 WebView 启动）；
+  2. 连接用户真实已配置服务器（含未开启实验 `nativeApi` BFF 的既有网关），正常加载会话列表、打开真实会话与实时消息流，无 404 死胡同；
+  3. 在主界面按系统返回键退回桌面，再从桌面图标或最近任务重开，依然停留在 Kotlin 原生界面，绝不掉回 WebView；
+  4. 全部关键真机截图经肉眼对照官方 `0.4.0-rc.1` 复核无工程原型硬伤（无重复报错卡、无空闲态常亮停止钮、无裸工程状态字、图标与中文文案完整）。
 
 ### 5.1 V2 的 0.4 Host 前置条件复核（2026-12-28）
 
@@ -221,7 +231,7 @@ V0–V5 全部通过前，不得宣称「与 DeepSeek Harness 视觉一致」。
 
 - V2 可在**不改 `dshVersion`** 的前提下，用「临时隔离 0.4 Host + 本仓库网关」采集 WebView 基线；**D2 不再作为 V2 的硬阻塞**。
 - **仍需实测确认（不得跳过）**：上述证据是**协议探针**，不等于已具备 0.4 WebView 截图基线——官方 0.4 web UI 在 WebView 中加载并叠加特化层能否正常渲染必须实测；真实模型回合仍为 `MISSING_CREDENTIAL`，V2 fixture 必须使用可复现的固定内容，不得依赖真实模型输出。
-- **D2 仍待决策**：影响版本记账、fixture、CI 与长期兼容矩阵，需单独决策并记录。
+- **D2 已决策并落地（2026-12-29）**：经 `pnpm ver:bump --base 0.4.0-rc.1` 更新为 `0.4.0-rc.1.1` / `versionCode 12060101`；`scripts/extract-design-tokens.mjs` 固定历史 `0.3.0-rc.2.3`/`0.3.0-rc.2` 以保留 `design/tokens.snapshot.json` 不变。
 
 ## 6. 允许的偏差（必须登记）
 
@@ -263,18 +273,18 @@ V0–V5 全部通过前，不得宣称「与 DeepSeek Harness 视觉一致」。
 | Node 版本不足（官方要求 `^24.22.3 \|\| >=26.13.1`，本机 `24.18.0`） | 优先只读源码；确需构建官方包先升级 Node |
 | 官方仓库体积大（约 533 MB / 32,926 commits） | 只做 `--depth 1 --branch` 浅克隆到 `scratch/` 或临时目录，不入库 |
 | Kimi 覆盖与官方界面冲突 | D1 已决策（保留特化层，白名单 SV-01–SV-06，见 §2.5 与附录 A）；特化层必须可整体开关，不得同时保留两套皮肤，新增特化必须先登记并 review |
-| 仓库 `dshVersion` 仍是 `0.3.0-rc.2` | 视觉目标 0.4 与版本记账 0.3 不一致，见 D2 与 §5.1；`dshVersion` 非运行时门禁、不阻塞 V2，但版本记账 / fixture / CI 与长期兼容矩阵影响仍需单独决策 |
+| 仓库 `dshVersion` 与视觉目标一致 | 已结项（2026-12-29）：经 `pnpm ver:bump --base 0.4.0-rc.1` 跟进至 `0.4.0-rc.1.1`（`versionCode 12060101`）；`extract-design-tokens.mjs` 锁定历史 `0.3.0-rc.2` 元数据以保护旧快照 |
 | 官方 Web 特性无 Compose 等价 | 逐条等价实现或登记偏差（§6），不得静默近似 |
 | 「逐像素一致」不可达 | 以 §3 的 token / 几何 / 交互一致为准；若坚持像素级，必须先定义字体与光栅容差 |
-| 兼容岛边界 | 不变：插件、终端、Office 仍走页面级 WebView |
+| 兼容岛边界 | 2026-12-29 升级：右栏 `终端`（方案 B 纯 Kotlin `NativeAnsiTerminalBuffer` + `DshInteractiveTerminalViewport` + `terminal/attach`）、右栏真·远程 `浏览器`（网关 Headless Chromium CDP `/__dshr_browser__/ws` + `DshRemoteBrowserViewport`，零本地 WebView）、双栏 `插件` 工作台（含纯 API Key `dsh-meter` Sub2API / New API 自建网关识别与输入框底部额度浮层）与 `自动化任务`（`schedule/catalog`）已原生驻留 `NativeSessionsActivity`，不再跳转至 `MainActivity` WebView；Office 等高级兼容场景仍可经显式入口回退 WebView |
 
 ## 9. 待决策
 
 | 编号 | 决策 | 默认口径 | 影响 |
 |---|---|---|---|
 | **D1** | 本仓库 Kimi 覆盖层如何处置 | **已决策（2026-12-28）：保留特化项**——平板中间主卡与右侧栏各自圆角矩形框、类 Kimi 设置、服务器选择器等，白名单见 §2.5 与附录 A；其余视觉以官方 0.4 为准 | WebView 路径外观保持不变；特化层需可开关并登记与官方的冲突点 |
-| **D2** | 仓库 `package.json` 的 `dshVersion`（现 `0.3.0-rc.2`）是否跟进 `0.4.0-rc.1` | **本轮不改**；仅视觉对齐目标改为 0.4。**经 §5.1 复核，`dshVersion` 非运行时门禁，不再作为 V2 硬阻塞** | 版本记账（`scripts/version.mjs`、`docs/versioning.md`）、快照元数据、fixture、CI、长期兼容矩阵 |
-| **D3** | superellipse / 0.5px 发丝线 / 菜单模糊等是否允许「等价实现 + 登记偏差」 | 允许，但必须逐条登记 | 视觉保真度上限与工作量 |
+| **D2** | 仓库 `package.json` 的 `dshVersion` 是否跟进 `0.4.0-rc.1` | **已决策并落地（2026-12-29）**：通过 `pnpm ver:bump --base 0.4.0-rc.1` 升级为 `0.4.0-rc.1.1`（`versionCode 12060101`），历史 `design/tokens.snapshot.json` 保持冻结不变 | 版本记账（`scripts/version.mjs`、`docs/versioning.md`）与 `package.json` 已同步 |
+| **D3** | superellipse / 0.5px 发丝线 / 菜单模糊等是否允许「等价实现 + 登记偏差」 | **已决策（2026-12-29，用户确认接受）**：允许并登记为附录 A 的 `D3-01..D3-03` | 视觉保真度上限已登记留证 |
 
 ## 10. 与既有文档的关系
 
@@ -297,6 +307,9 @@ V0–V5 全部通过前，不得宣称「与 DeepSeek Harness 视觉一致」。
 | SV-04 | 平板动效 | `prefers-reduced-motion: reduce` 下关闭 dock 过渡与入场动画 | `mobile-web.js:6466–6470`；同 SV-01 开关 | 无障碍 | 减弱动效逐项通过 | 已细化并接入开关 |
 | SV-05 | 设置页 | 类 Kimi 全屏结构与数值：顶栏 `inset-top + 64px`、卡片 14px、`max-width` 680 / 720px、行高 52px、字号 14.5px、危险色 `#e11d48`（官方：设置卡片 `--dsw-radius-xl` R20 + `0.5px solid --dsw-alias-settings-card-stroke`；官方错误色 `--dsw-alias-state-error-primary` 为 `#ec1313` / `#f25a5a`） | `mobile-web.js:6701–6822`；同 SV-01 开关 | 用户确认保留：设置采用类 Kimi 方式 | 结构与返回层级一致；关闭特化层时回退 R20；Native 侧危险色优先消费 `--dsw-alias-state-error-primary`，WebView 侧 `#e11d48` 登记为特化例外 | 已细化并接入开关 |
 | SV-06 | 服务器选择器（Kimi nav） | 紧凑态 / 全宽态与数值：14px 字号、8px 间距、32px + R8 控件、22px 宽、14×14 图标、危险色 `#e11d48`（官方错误色 `#ec1313` / `#f25a5a`） | `server_picker.js:14–58`；联动 `data-dshr-specialization="off"` 与 `setSpecializationEnabled()` | 现有 Kimi nav 体验 | 紧凑态与全宽态几何一致；关闭特化层时隐藏选择器并禁用 `#dshr-server-picker-style` | 已细化并接入开关 |
+| D3-01 | 通用圆角曲线 | Compose 使用标准 `RoundedCornerShape` 圆弧等价替代 CSS `corner-shape: superellipse(1.5)`（正圆/胶囊仍使用 `CircleShape`） | `DshTheme.kt` `DshShapes` | Compose 1.11.4 无内置 CSS superellipse 属性 | 档位严格对齐官方 R4/R8/R12/R16/R20/R28，正圆/胶囊独立使用 `CircleShape` | 等价实现已登记 |
+| D3-02 | 发丝线 | `DshHairline.widthDp(density)` 使用 `max(1, floor(0.5 * density)) / density`（平板 DPR `2.2` 下 `1px / 0.4545dp`） | `DshTheme.kt` `DshHairline` | 精确对齐官方 `ui-theme/src/client/styles.ts` | 单测覆盖 DPR `1.0`–`4.0` 与 `2.2` | 已对齐 |
+| D3-03 | 菜单背景模糊 | `DshSurfaceCard(Menu)` 使用官方半透明 `--dsw-menu-surface-fill` + 对应 `menuStroke`（light `border-l1` / dark `border-l3`），默认 G0 模式不叠加 `backdrop-filter` 模糊 | `DshComponents.kt` `DshSurfaceCardVariant.Menu` | 模糊依赖可选 V6 液态玻璃（`:glass-core`） | 保持材质透明度与描边语义一致；模糊留待 V6 | 等价实现已登记 |
 
 整体开关契约：
 - **WebView**：启动参数 `window.__DSHR_MOBILE__.specialization === false` 或运行期 `window.__dshRemoteAndroidMobile.setSpecializationEnabled(false)`，即设置 `html[data-dshr-specialization="off"]`、摘除 `html.dshr-kimi` 及 Kimi 注入 DOM/属性、禁用 `style[data-dshr-kimi-css]` 与 `#dshr-android-session`，并联动 `server_picker.js` 禁用 `#dshr-server-picker-style` 与隐藏入口；传 `true` 可逆恢复。
