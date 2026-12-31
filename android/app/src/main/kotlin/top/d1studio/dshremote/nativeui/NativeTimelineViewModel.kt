@@ -496,7 +496,23 @@ class NativeTimelineViewModel(
 		}
 	}
 
-	fun refresh() {
+	internal fun resumeTimeline(tunnelRestarted: Boolean, backgroundMs: Long) {
+		// The initial cache restore owns the first refresh.
+		if (generation == 0L || !mutableState.value.shouldResumeTimeline(tunnelRestarted, backgroundMs)) return
+		refreshTimeline(restartStream = true)
+	}
+
+	fun refresh() = refreshTimeline(restartStream = !state.value.liveConnected || state.value.snapshot == null)
+
+	private fun refreshTimeline(restartStream: Boolean) {
+		// A retry during backoff must start a new live subscription. A one-shot
+		// snapshot would leave the composer waiting on the old socket.
+		if (restartStream) {
+			flushPendingReplace(saveCache = true)
+			eventsJob?.cancel()
+			eventsJob = null
+			mutableState.update { it.copy(liveConnected = false) }
+		}
 		val currentGeneration = ++generation
 		refreshJob?.cancel()
 		refreshJob = viewModelScope.launch {
@@ -575,8 +591,7 @@ class NativeTimelineViewModel(
 		if (eventsJob?.isActive == true) return
 		eventsJob = viewModelScope.launch {
 			var failures = 0
-			while (true) {
-				var streamError: NativeApiException? = null
+			while (isActive) {
 				mutableState.update {
 					it.copy(
 						pendingApproval = null,
@@ -589,8 +604,7 @@ class NativeTimelineViewModel(
 					)
 				}
 				try {
-					mutableState.update { it.copy(liveError = null) }
-					api.streamEvents(sessionId).collect { event ->
+					api.streamEvents(sessionId).collectTimeline { event ->
 						notificationController?.onEvent(event)
 						when (event) {
 							is NativeTimelineBootstrapEvent -> {
@@ -775,37 +789,18 @@ class NativeTimelineViewModel(
 								}
 							}
 							is NativeControlsInvalidate -> refreshControls()
-							is NativeTimelineStreamError -> {
-								flushPendingReplace(saveCache = true)
-								streamError = NativeApiException(event.code, null, "实时连接中断 (${event.code})")
-								mutableState.update { it.copy(liveConnected = false, liveError = event.code, pendingApproval = null, pendingQuestion = null, questionDrafts = emptyMap()) }
-							}
+							is NativeTimelineStreamError -> throw NativeApiException(event.code, null, "实时连接中断")
 						}
 					}
-					throw streamError ?: NativeApiException("stream-ended", null, "实时连接已断开")
+					throw NativeApiException("stream-ended", null, "实时连接已断开")
 				} catch (error: CancellationException) {
-					clearPendingReplace()
 					throw error
 				} catch (error: Exception) {
+					if (!isActive) return@launch
 					flushPendingReplace(saveCache = true)
-					val apiError = error as? NativeApiException
-					val connectionIssue = nativeConnectionIssue(apiError?.code)
-					mutableState.update {
-						it.copy(
-							liveConnected = false,
-							liveError = apiError?.code ?: "stream-reconnecting",
-							pendingApproval = null,
-							pendingQuestion = null,
-							questionDrafts = emptyMap(),
-							controlsStale = true,
-							controlsPanel = null,
-							pendingDangerPermission = null,
-							dangerConfirmed = false,
-							errorCode = if (connectionIssue?.stopsAutomaticReconnect == true) apiError?.code else it.errorCode,
-							errorMessage = if (connectionIssue?.stopsAutomaticReconnect == true) apiError?.message else it.errorMessage,
-						)
-					}
-					if (connectionIssue?.stopsAutomaticReconnect == true) return@launch
+					val code = (error as? NativeApiException)?.code ?: "stream-reconnecting"
+					mutableState.update { it.afterStreamFailure(code) }
+					if (nativeConnectionIssue(code)?.stopsAutomaticReconnect == true) return@launch
 				}
 				failures = (failures + 1).coerceAtMost(5)
 				delay((500L * (1L shl failures)).coerceAtMost(10_000L))

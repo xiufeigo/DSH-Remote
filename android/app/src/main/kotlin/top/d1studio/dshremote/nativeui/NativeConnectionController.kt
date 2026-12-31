@@ -10,11 +10,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import top.d1studio.dshremote.CertPin
@@ -74,6 +76,8 @@ class NativeConnectionController(context: Context) {
 	private val prefs: SharedPreferences = appContext.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
 	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 	private var activeJob: Job? = null
+	private var recoveryJob: Job? = null
+	private var tunnelStopGeneration: Int? = null
 	private var pendingImport: VisitorConfig? = null
 
 	private val _state = MutableStateFlow<NativeConnectionUiState>(NativeConnectionUiState.NeedsServerSetup)
@@ -180,7 +184,7 @@ class NativeConnectionController(context: Context) {
 		val root = parsed.newBuilder().encodedPath("/").query(null).fragment(null).build()
 		rememberLast(NativeExistingSessionResolver.KIND_DIRECT, node.id)
 		prefs.edit().putString(ProfileStore.KEY_DIRECT_ACTIVE, node.id).apply()
-		TunnelService.setSessionAttached(appContext, false)
+		releaseTunnelAttachment()
 		val target = NativeActiveTarget(
 			kind = NativeExistingSessionResolver.KIND_DIRECT,
 			id = node.id,
@@ -195,6 +199,8 @@ class NativeConnectionController(context: Context) {
 
 	fun connectProfile(profile: ProfileStore.Profile) {
 		activeJob?.cancel()
+		recoveryJob?.cancel()
+		tunnelStopGeneration = TunnelService.userStopGeneration()
 		val name = profile.name.ifBlank { profile.serverAddr }
 		_state.value = NativeConnectionUiState.Connecting(name, "正在准备加密隧道…")
 		ProfileStore.setActiveId(prefs, profile.id)
@@ -231,7 +237,8 @@ class NativeConnectionController(context: Context) {
 				)
 				return@launch
 			}
-			TunnelService.setSessionAttached(appContext, true)
+			if (tunnelStopGeneration != TunnelService.userStopGeneration()) return@launch
+			TunnelService.setNativeSessionAttached(true)
 			val baseUrl = "https://127.0.0.1:$assignedPort/".toHttpUrlOrNull()!!
 			val storedPin = prefs.getString(CertPin.profileKey(profile.id), null)
 				?: seedFp.takeIf { it.length == 64 }
@@ -450,7 +457,7 @@ class NativeConnectionController(context: Context) {
 	}
 
 	fun stopActiveTunnel() {
-		TunnelService.setSessionAttached(appContext, false)
+		releaseTunnelAttachment()
 		try {
 			appContext.stopService(Intent(appContext, TunnelService::class.java))
 		} catch (_: Exception) {
@@ -458,6 +465,57 @@ class NativeConnectionController(context: Context) {
 	}
 
 	fun isTunnelRunning(): Boolean = TunnelService.isRunning()
+
+	private fun releaseTunnelAttachment() {
+		recoveryJob?.cancel()
+		tunnelStopGeneration = null
+		TunnelService.setNativeSessionAttached(false)
+	}
+
+	/**
+	 * A surviving Activity can still be Ready after Android has reclaimed its visitor.
+	 * Repair the same listener in place, retaining the pinned client, session and draft.
+	 * No login, profile switch or trust change is allowed on this path.
+	 */
+	internal fun recoverForeground(onReady: (tunnelRestarted: Boolean) -> Unit) {
+		val ready = _state.value as? NativeConnectionUiState.Ready ?: return
+		val target = ready.target
+		recoveryJob?.cancel()
+		if (ready.isFixture || target == null || target.kind != NativeExistingSessionResolver.KIND_TUNNEL) {
+			onReady(false)
+			return
+		}
+		fun stillCurrent(): Boolean = _state.value === ready &&
+			tunnelStopGeneration == TunnelService.userStopGeneration() &&
+			ProfileStore.getActiveId(prefs) == target.profileId
+		if (!stillCurrent()) return
+		recoveryJob = scope.launch {
+			val listening = TunnelService.isRunning() && withContext(Dispatchers.IO) {
+				isLoopbackOpen(target.rawPort)
+			}
+			if (!stillCurrent()) return@launch
+			if (!listening) {
+				val profile = ProfileStore.get(prefs, target.profileId) ?: return@launch
+				if (!profile.isValid || profile.bindPort != target.rawPort || ProfileStore.tunnelUnavailable(profile)) return@launch
+				startTunnelService()
+				// Unlike cold start, never replace the visible workspace with Connecting.
+				withTimeoutOrNull(TunnelReady.TUNNEL_READY_TIMEOUT_MS.toLong()) {
+					var attempts = 0
+					while (stillCurrent()) {
+						if (TunnelService.isRunning() && withContext(Dispatchers.IO) { isLoopbackOpen(target.rawPort) }) break
+						delay(TunnelReady.nextDelayMs(++attempts).toLong())
+					}
+				}
+			}
+			if (!stillCurrent()) return@launch
+			if (TunnelService.isRunning()) TunnelService.setNativeSessionAttached(true)
+			onReady(!listening)
+		}
+	}
+
+	internal fun cancelForegroundRecovery() {
+		recoveryJob?.cancel()
+	}
 
 	fun clearServerPin(kind: String, id: String, rawUrl: String?) {
 		val key = if (kind == NativeExistingSessionResolver.KIND_TUNNEL) {
@@ -577,6 +635,6 @@ class NativeConnectionController(context: Context) {
 	fun dispose() {
 		activeJob?.cancel()
 		scope.cancel()
-		TunnelService.setSessionAttached(appContext, false)
+		releaseTunnelAttachment()
 	}
 }

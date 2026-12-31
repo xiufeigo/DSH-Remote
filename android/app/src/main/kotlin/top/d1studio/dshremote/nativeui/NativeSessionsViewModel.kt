@@ -147,6 +147,18 @@ class NativeSessionsViewModel(
 		}
 	}
 
+	internal fun resumeSessions(tunnelRestarted: Boolean) {
+		val current = state.value
+		if (nativeConnectionIssue(current.errorCode)?.stopsAutomaticReconnect == true) return
+		if (tunnelRestarted) {
+			workspaceStreamJob?.cancel()
+			sessionEventsJob?.cancel()
+			workspaceStreamJob = null
+			sessionEventsJob = null
+		}
+		if (tunnelRestarted || current.errorCode != null || current.showingCachedReadModel) refresh()
+	}
+
 	fun refresh() {
 		val currentGeneration = ++generation
 		refreshJob?.cancel()

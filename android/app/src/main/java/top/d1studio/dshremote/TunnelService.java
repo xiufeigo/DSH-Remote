@@ -98,6 +98,22 @@ public class TunnelService extends Service {
 	 * <p>{@code volatile}：写在主线程（Activity 的 UI 状态机），读在 Service 的主线程回调里。
 	 */
 	private static volatile boolean sessionAttached;
+	// The WebView launcher can finish *after* Native has attached. Each owner
+	// may only release its own hold, regardless of the Activity teardown order.
+	private static volatile boolean nativeSessionAttached;
+	private static volatile int userStopGeneration;
+
+	public static int userStopGeneration() {
+		return userStopGeneration;
+	}
+
+	/** Native starts the real visitor via ACTION_SYNC, never an empty WebView service. */
+	public static void setNativeSessionAttached(boolean attached) {
+		if (nativeSessionAttached == attached) return;
+		nativeSessionAttached = attached;
+		TunnelService svc = instance;
+		if (svc != null) svc.publishForeground();
+	}
 	/** 当前是否正处于前台服务。空闲且无会话时为 false，通知也已撤掉。 */
 	private boolean holdingForeground;
 	private static volatile String sessionTitle = "";
@@ -211,6 +227,7 @@ public class TunnelService extends Service {
 		// 早停同样走 stopSelfHonoringForegroundContract，覆盖尚未
 		// publishForeground 的启动时序（见该方法注释）。
 		if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+			userStopGeneration++;
 			Log.i(TAG, "收到通知断开操作，停止隧道");
 			stopSelfHonoringForegroundContract();
 			return START_NOT_STICKY;
@@ -240,7 +257,7 @@ public class TunnelService extends Service {
 			// 会话页走了、又没有 frpc、也没配过任何隧道 ⇒ 这个壳再无存在意义，干净退出
 			// （否则它会以"空壳"永久占着一条静音通知）。**判据里必须有 hasAnyTunnelProfile**：
 			// 配过隧道时这个服务可能马上要被 syncFleet 接手，先退掉会丢掉它的生命周期。
-			if (!sessionAttached && !sessionRunning
+			if (!sessionAttached && !nativeSessionAttached && !sessionRunning
 				&& frpc == null && pendingFrpc == null && !overlapStarting
 				&& !hasAnyTunnelProfile()) {
 				stopSelfHonoringForegroundContract();
@@ -623,7 +640,7 @@ public class TunnelService extends Service {
 			enterForeground(buildNotification());
 			return;
 		}
-		if (sessionAttached) {
+		if (sessionAttached || nativeSessionAttached) {
 			enterForeground(buildNotification());
 			return;
 		}
@@ -789,6 +806,7 @@ public class TunnelService extends Service {
 			// MainActivity.onResume 的 reassertSessionAttachment() 重新挂上（每条回前台
 			// 路径都会经过它，且幂等）。
 			sessionAttached = false;
+			nativeSessionAttached = false;
 		}
 		fleetGeneration += 1;
 		if (networkCallback != null) {

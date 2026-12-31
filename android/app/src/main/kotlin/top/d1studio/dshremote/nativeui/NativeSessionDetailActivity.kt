@@ -3,6 +3,7 @@ package top.d1studio.dshremote.nativeui
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -23,6 +24,7 @@ import top.d1studio.dshremote.glassspike.GlassMode
 import java.io.File
 
 class NativeSessionDetailActivity : ComponentActivity() {
+	private var pausedAt: Long? = null
 	internal var rightShortcuts: NativeRightActions? = null
 
 	override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
@@ -208,9 +210,12 @@ class NativeSessionDetailActivity : ComponentActivity() {
 		if (::appearancePreferences.isInitialized) appearancePreferences.snapshot()
 		streamNotificationsAllowed = true
 		nativeViewModel?.onNotificationForeground()
+		pausedAt?.let { nativeViewModel?.resumeTimeline(false, SystemClock.elapsedRealtime() - it) }
+		pausedAt = null
 	}
 
 	override fun onPause() {
+		pausedAt = SystemClock.elapsedRealtime()
 		if (streamNotificationsAllowed) nativeViewModel?.onNotificationBackground()
 		super.onPause()
 	}

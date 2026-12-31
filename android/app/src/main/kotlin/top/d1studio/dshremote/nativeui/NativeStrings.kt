@@ -62,6 +62,7 @@ internal object NativeStrings {
 	val loadingConversationBody get() = t("正在读取最新消息。", "Reading the latest messages from the server.")
 	val sessionListUnavailable get() = t("无法加载会话列表", "Session list unavailable")
 	val conversationUnavailable get() = t("无法加载对话", "Conversation unavailable")
+	val conversationRetrying get() = t("暂时无法连接服务器，正在自动重连。你也可以立即重试。", "Reconnecting to the server. You can also retry now.")
 	val refreshFailed get() = t("刷新失败", "Refresh failed")
 	val noSessions get() = t("暂无会话", "No sessions yet")
 	val noSessionsMatch get() = t("没有匹配的会话", "No matching sessions")

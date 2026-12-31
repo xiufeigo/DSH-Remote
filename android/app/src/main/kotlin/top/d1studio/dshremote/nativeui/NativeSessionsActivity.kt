@@ -3,6 +3,7 @@ package top.d1studio.dshremote.nativeui
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -80,6 +81,7 @@ class NativeSessionsActivity : ComponentActivity() {
 	private var heroSeedDraft by mutableStateOf<String?>(null)
 	private var heroSeedPreset by mutableStateOf<String?>(null)
 	private var streamNotificationsAllowed = true
+	private var pausedAt: Long? = null
 
 	private val settingsLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
 		sessionsViewModel?.refreshAccount()
@@ -480,8 +482,10 @@ class NativeSessionsActivity : ComponentActivity() {
 				Toast.makeText(this@NativeSessionsActivity, "隧道已停止", Toast.LENGTH_SHORT).show()
 			},
 			onRefresh = {
-				currentSessionsVm?.refresh()
-				activeTimelineViewModel?.refresh()
+				connectionController.recoverForeground { restarted ->
+					if (restarted) currentSessionsVm?.resumeSessions(true) else currentSessionsVm?.refresh()
+					activeTimelineViewModel?.refresh()
+				}
 			},
 			onQueryChange = { currentSessionsVm?.onQueryChange(it) },
 			onSetArchiveFilter = { currentSessionsVm?.setArchiveFilter(it) },
@@ -596,7 +600,12 @@ class NativeSessionsActivity : ComponentActivity() {
 			onRefreshQuota = { inlineTimelineVm?.refreshQuotaMeter(force = true) },
 			rightActions = remember(inlineTimelineVm) { inlineTimelineVm?.let(::NativeRightActions) },
 			onSignOutAccount = { currentSessionsVm?.signOutAccount() },
-			onTimelineRefresh = { inlineTimelineVm?.refresh() },
+			onTimelineRefresh = {
+				connectionController.recoverForeground { restarted ->
+					if (restarted) currentSessionsVm?.resumeSessions(true)
+					if (activeTimelineViewModel === inlineTimelineVm) inlineTimelineVm?.refresh()
+				}
+			},
 			onToggleWorkspaceFiles = { inlineTimelineVm?.toggleWorkspaceFiles() },
 			onToggleTimelineDock = { inlineTimelineVm?.toggleTimelineDock() },
 			onLivePluginCatalogHarvested = { json -> currentSessionsVm?.onLivePluginCatalogHarvested(json) },
@@ -792,9 +801,20 @@ class NativeSessionsActivity : ComponentActivity() {
 		activeConfig?.let { serverSnapshot = loadNativeServerSnapshot(this, it.baseUrl.toString()) }
 		streamNotificationsAllowed = true
 		activeTimelineViewModel?.onNotificationForeground()
+		val previousPause = pausedAt ?: return
+		pausedAt = null
+		val backgroundMs = SystemClock.elapsedRealtime() - previousPause
+		if (::connectionController.isInitialized) {
+			connectionController.recoverForeground { restarted ->
+				sessionsViewModel?.resumeSessions(restarted)
+				activeTimelineViewModel?.resumeTimeline(restarted, backgroundMs)
+			}
+		}
 	}
 
 	override fun onPause() {
+		pausedAt = SystemClock.elapsedRealtime()
+		if (::connectionController.isInitialized) connectionController.cancelForegroundRecovery()
 		if (streamNotificationsAllowed) activeTimelineViewModel?.onNotificationBackground()
 		super.onPause()
 	}

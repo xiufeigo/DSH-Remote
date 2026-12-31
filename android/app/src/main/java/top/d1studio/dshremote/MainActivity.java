@@ -795,9 +795,9 @@ public class MainActivity extends Activity {
 		// T78：停掉重连状态轮询（rootLayout 随 Activity 一起销毁）。
 		stopReconnectPolling();
 		bgExecutor.shutdownNow();
-		// T23-B：frpc 就绪回调是静态字段且持有本 Activity，销毁即注销
-		//（正常路径由 waitAndOpen 的 finally 注销，这里兜底重建/异常路径）。
-		FrpcManager.setReadyListener(null);
+		// A launcher that only forwarded to Native never registered a listener.
+		// Do not remove the Native controller's in-flight port readiness callback.
+		if (rootLayout != null) FrpcManager.setReadyListener(null);
 		dismissPendingHttpAuth();
 		// T41-F3（T40 反例 F3 / T37 早就指出）：在途的文件选择回调必须**归还 null**，
 		// 不能只把字段置空。位置选在这里、WebView 拆除**之前**：

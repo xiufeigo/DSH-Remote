@@ -6,7 +6,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -410,9 +410,8 @@ class DshDirectSessionApi(
 			}
 		})
 		try {
-			withTimeout(12_000L) { deferred.await() }
-		} catch (error: NativeApiException) {
-			throw error
+			withTimeoutOrNull(TIMELINE_BOOTSTRAP_TIMEOUT_MS) { deferred.await() }
+				?: throw NativeApiException("timeout", null, "Timeline request timed out")
 		} finally {
 			ws.cancel()
 		}
