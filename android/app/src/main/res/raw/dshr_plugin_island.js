@@ -42,13 +42,37 @@
   var SAFETY_TIMER = null;
   var MOUNT_FALLBACK_TIMER = null;
   var LOOP_TIMER = null;
+  var EXTRA_TIMERS = [];
+  var DISPOSED = false;
+  var TARGET_KEY = '';
+  var THEME_OBSERVER = null;
+  var OBSERVED_ROOT = null;
+  var OBSERVED_BODY = null;
+  var DOM_READY_LISTENER = null;
+  var THEME_APPLYING = false;
+
+  function scheduleExtra(fn, ms) {
+    if (DISPOSED) return null;
+    var id = setTimeout(function () {
+      var idx = EXTRA_TIMERS.indexOf(id);
+      if (idx >= 0) EXTRA_TIMERS.splice(idx, 1);
+      if (!DISPOSED) fn();
+    }, ms);
+    EXTRA_TIMERS.push(id);
+    return id;
+  }
+
+  function cancelPanelTimers() {
+    EXTRA_TIMERS.forEach(function (id) { clearTimeout(id); });
+    EXTRA_TIMERS = [];
+  }
 
   function bridge() {
     return window.DshrPluginBridge || null;
   }
 
   function notifyReady() {
-    if (READY_NOTIFIED) return;
+    if (READY_NOTIFIED || DISPOSED) return;
     READY_NOTIFIED = true;
     if (SAFETY_TIMER) {
       clearTimeout(SAFETY_TIMER);
@@ -94,37 +118,132 @@
     return base.join('\n');
   }
 
+  function targetKeyOf(t) {
+    if (!t) return '';
+    return JSON.stringify([
+      t.mode || 'main',
+      t.panelId || '',
+      t.packageName || '',
+      t.label || '',
+      t.sessionId || '',
+      t.tabKindId || '',
+      t.displayName || '',
+      t.actionId || '',
+      t.slotKind || '',
+    ]);
+  }
+
+  function parseConfig(rawConfig) {
+    try {
+      var parsed = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch (_ignored) {}
+    return null;
+  }
+
   function applyThemeHints(t) {
-    if (!t) return;
-    if (typeof t.dark === 'boolean') {
-      document.documentElement.style.colorScheme = t.dark ? 'dark' : 'light';
-      if (document.body) {
-        if (t.dark) document.body.setAttribute('data-ds-dark-theme', '');
-        else document.body.removeAttribute('data-ds-dark-theme');
+    if (!t || THEME_APPLYING) return;
+    THEME_APPLYING = true;
+    try {
+      if (typeof t.dark === 'boolean') {
+        var scheme = t.dark ? 'dark' : 'light';
+        var root = document.documentElement;
+        if (root) {
+          if (root.style && root.style.colorScheme !== scheme) {
+            root.style.colorScheme = scheme;
+          }
+          if (typeof root.getAttribute === 'function' && root.getAttribute('data-ds-theme-source') !== scheme) {
+            root.setAttribute('data-ds-theme-source', scheme);
+          }
+        }
+        var body = document.body;
+        if (body) {
+          var hasDark = typeof body.hasAttribute === 'function'
+            ? body.hasAttribute('data-ds-dark-theme')
+            : (typeof body.getAttribute === 'function' && body.getAttribute('data-ds-dark-theme') !== null);
+          if (t.dark && !hasDark) body.setAttribute('data-ds-dark-theme', '');
+          else if (!t.dark && hasDark) body.removeAttribute('data-ds-dark-theme');
+        }
       }
+      if (typeof t.fontSize === 'number' && isFinite(t.fontSize) && document.body && document.body.style) {
+        var expected = String(t.fontSize) + 'px';
+        var style = document.body.style;
+        var current = typeof style.getPropertyValue === 'function'
+          ? style.getPropertyValue('--dsh-content-font-size')
+          : '';
+        if (String(current || '').trim() !== expected) {
+          style.setProperty('--dsh-content-font-size', expected);
+        }
+      }
+    } finally {
+      THEME_APPLYING = false;
     }
-    if (typeof t.fontSize === 'number' && document.body) {
-      document.body.style.setProperty('--dsh-content-font-size', String(t.fontSize) + 'px');
+  }
+
+  function onThemeMutations() {
+    if (DISPOSED) return;
+    ensureThemeObserver();
+    applyThemeHints(TARGET);
+  }
+
+  function ensureThemeObserver() {
+    if (DISPOSED || typeof MutationObserver === 'undefined') return;
+    if (!THEME_OBSERVER) {
+      THEME_OBSERVER = new MutationObserver(onThemeMutations);
+    }
+    var root = document.documentElement;
+    if (root && root !== OBSERVED_ROOT) {
+      try {
+        THEME_OBSERVER.observe(root, {
+          attributes: true,
+          attributeFilter: ['style', 'data-ds-theme-source'],
+          childList: true,
+        });
+        OBSERVED_ROOT = root;
+      } catch (_ignored) {}
+    }
+    var body = document.body;
+    if (body && body !== OBSERVED_BODY) {
+      try {
+        THEME_OBSERVER.observe(body, {
+          attributes: true,
+          attributeFilter: ['style', 'data-ds-dark-theme'],
+        });
+        OBSERVED_BODY = body;
+      } catch (_ignored) {}
     }
   }
 
   function installStyle(t) {
+    if (DISPOSED) return;
+    ensureThemeObserver();
     var head = document.head || document.documentElement;
-    if (!head) return;
-    var el = document.getElementById(STYLE_ID);
-    if (!el) {
-      el = document.createElement('style');
-      el.id = STYLE_ID;
-      el.setAttribute('data-dshr-island', '1');
-      head.appendChild(el);
+    if (head) {
+      var el = document.getElementById(STYLE_ID);
+      if (!el) {
+        el = document.createElement('style');
+        el.id = STYLE_ID;
+        el.setAttribute('data-dshr-island', '1');
+        head.appendChild(el);
+      }
+      var css = cssForTarget(t);
+      if (el.textContent !== css) el.textContent = css;
     }
-    el.textContent = cssForTarget(t);
     applyThemeHints(t);
     var root = document.getElementById('root');
     if (root && !READY_NOTIFIED) {
       root.style.opacity = '0';
       root.style.transition = 'opacity 140ms ease';
     }
+  }
+
+  function applyAppearance(parsed) {
+    if (!parsed || DISPOSED) return;
+    if (typeof parsed.dark === 'boolean') TARGET.dark = parsed.dark;
+    if (typeof parsed.fontSize === 'number' && isFinite(parsed.fontSize)) TARGET.fontSize = parsed.fontSize;
+    window.__DSHR_ISLAND_TARGET__ = TARGET;
+    ensureThemeObserver();
+    applyThemeHints(TARGET);
   }
 
   function seedSessionIfNeeded(t) {
@@ -226,6 +345,7 @@
   }
 
   function harvestCatalog() {
+    if (DISPOSED) return;
     var ctx = getCtx();
     var slots = getSlots(ctx);
     if (!ctx || !slots) return;
@@ -368,6 +488,7 @@
   }
 
   function tryActivateTarget() {
+    if (DISPOSED) return true;
     var root = document.getElementById('root');
     if (root && root.childElementCount > 0 && !READY_NOTIFIED && !MOUNT_FALLBACK_TIMER) {
       MOUNT_FALLBACK_TIMER = setTimeout(notifyReady, 5000);
@@ -397,7 +518,7 @@
             clearInert(layout);
             PANEL_ACTIVATED = true;
             scheduleHarvest();
-            setTimeout(notifyReady, 80);
+            scheduleExtra(notifyReady, 80);
             return true;
           } catch (_ignored) {}
         }
@@ -411,7 +532,7 @@
             clearInert(layout);
             PANEL_ACTIVATED = true;
             scheduleHarvest();
-            setTimeout(notifyReady, 80);
+            scheduleExtra(notifyReady, 80);
             return true;
           }
         }
@@ -442,7 +563,7 @@
         clearInert(layout);
         PANEL_ACTIVATED = true;
         scheduleHarvest();
-        setTimeout(notifyReady, 160);
+        scheduleExtra(notifyReady, 160);
         return true;
       } catch (_ignored) {
         return false;
@@ -468,7 +589,7 @@
           if (clickedPlugin) {
             CONFIG_CLICKED = true;
             if (TARGET.slotKind === 'plugins.detail.actions') {
-              setTimeout(function () {
+              scheduleExtra(function () {
                 var allBtns = document.querySelectorAll('button');
                 for (var j = 0; j < allBtns.length; j++) {
                   var label = (allBtns[j].textContent || '').trim();
@@ -480,7 +601,7 @@
                 notifyReady();
               }, 260);
             } else {
-              setTimeout(notifyReady, 180);
+              scheduleExtra(notifyReady, 180);
             }
             scheduleHarvest();
             return true;
@@ -497,6 +618,7 @@
   }
 
   function startActivationLoop() {
+    if (DISPOSED) return;
     if (LOOP_TIMER) clearInterval(LOOP_TIMER);
     var attempts = 0;
     LOOP_TIMER = setInterval(function () {
@@ -512,14 +634,39 @@
     }, 100);
   }
 
+  function onDomReady() {
+    if (DOM_READY_LISTENER) {
+      try { document.removeEventListener('DOMContentLoaded', DOM_READY_LISTENER); } catch (_ignored) {}
+      DOM_READY_LISTENER = null;
+    }
+    if (DISPOSED) return;
+    installStyle(TARGET);
+  }
+
+  window.__dshrApplyIslandAppearance = function (rawConfig) {
+    if (DISPOSED) return;
+    var parsed = parseConfig(rawConfig);
+    if (!parsed) return;
+    if (TARGET_KEY && targetKeyOf(parsed) !== TARGET_KEY) {
+      window.__dshrConfigureIsland(parsed);
+      return;
+    }
+    applyAppearance(parsed);
+  };
+
   window.__dshrConfigureIsland = function (rawConfig) {
-    try {
-      var parsed = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
-      if (parsed && typeof parsed === 'object') {
-        TARGET = parsed;
-        window.__DSHR_ISLAND_TARGET__ = parsed;
-      }
-    } catch (_ignored) {}
+    if (DISPOSED) return;
+    var parsed = parseConfig(rawConfig);
+    if (!parsed) return;
+    var nextKey = targetKeyOf(parsed);
+    if (nextKey === TARGET_KEY) {
+      applyAppearance(parsed);
+      return;
+    }
+    cancelPanelTimers();
+    TARGET = parsed;
+    window.__DSHR_ISLAND_TARGET__ = parsed;
+    TARGET_KEY = nextKey;
     PANEL_ACTIVATED = false;
     CONFIG_CLICKED = false;
     READY_NOTIFIED = false;
@@ -534,12 +681,44 @@
     startActivationLoop();
   };
 
+  window.__dshrDisposeIsland = function () {
+    if (DISPOSED) return;
+    DISPOSED = true;
+    if (HARVEST_TIMER) {
+      clearTimeout(HARVEST_TIMER);
+      HARVEST_TIMER = null;
+    }
+    if (SAFETY_TIMER) {
+      clearTimeout(SAFETY_TIMER);
+      SAFETY_TIMER = null;
+    }
+    if (MOUNT_FALLBACK_TIMER) {
+      clearTimeout(MOUNT_FALLBACK_TIMER);
+      MOUNT_FALLBACK_TIMER = null;
+    }
+    if (LOOP_TIMER) {
+      clearInterval(LOOP_TIMER);
+      LOOP_TIMER = null;
+    }
+    cancelPanelTimers();
+    if (THEME_OBSERVER) {
+      try { THEME_OBSERVER.disconnect(); } catch (_ignored) {}
+      THEME_OBSERVER = null;
+    }
+    OBSERVED_ROOT = null;
+    OBSERVED_BODY = null;
+    if (DOM_READY_LISTENER) {
+      try { document.removeEventListener('DOMContentLoaded', DOM_READY_LISTENER); } catch (_ignored) {}
+      DOM_READY_LISTENER = null;
+    }
+  };
+
+  TARGET_KEY = targetKeyOf(TARGET);
   seedSessionIfNeeded(TARGET);
   installStyle(TARGET);
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () {
-      installStyle(TARGET);
-    }, { once: true });
+    DOM_READY_LISTENER = onDomReady;
+    document.addEventListener('DOMContentLoaded', DOM_READY_LISTENER, { once: true });
   }
   SAFETY_TIMER = setTimeout(notifyReady, 45000);
   startActivationLoop();

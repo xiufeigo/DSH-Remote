@@ -541,6 +541,7 @@ internal fun NativeWorkspaceShellScreen(
 						onExit = { activeCenterPane = NativeCenterPane.Workspace },
 						onToggleLeftSidebar = toggleSidebarAction,
 						onNewSession = headerNewSessionAction,
+						mobileDrawerOpen = mobileDrawerOpen,
 					)
 				} else {
 					Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

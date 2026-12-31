@@ -103,6 +103,20 @@ private val UNREGISTER_SW_SCRIPT =
 	"self.addEventListener('install',function(){self.skipWaiting();});" +
 		"self.addEventListener('activate',function(e){e.waitUntil(self.registration.unregister());});"
 
+private class IslandWebTag(
+	val reloadEpoch: Int,
+	val target: NativePluginIslandTarget,
+	val themeContext: NativePluginIslandThemeContext,
+	val dark: Boolean,
+	val fontSizeSp: Int,
+)
+
+/** A right tab's title is native chrome; only kind and session reach the page. */
+internal fun NativePluginIslandTarget.sameDestination(other: NativePluginIslandTarget): Boolean =
+	if (this is NativePluginIslandTarget.RightSidebarTab && other is NativePluginIslandTarget.RightSidebarTab) {
+		tabKindId == other.tabKindId && sessionId == other.sessionId
+	} else this == other
+
 private fun buildIslandTargetJson(
 	target: NativePluginIslandTarget,
 	dark: Boolean,
@@ -131,6 +145,18 @@ private fun buildIslandTargetJson(
 			put("slotKind", target.slotKind)
 		}
 	}
+}
+
+private fun buildIslandSyncScript(
+	target: NativePluginIslandTarget,
+	dark: Boolean,
+	fontSizeSp: Int,
+	configure: Boolean,
+): String {
+	val raw = buildIslandTargetJson(target, dark, fontSizeSp)
+	val fn = if (configure) "__dshrConfigureIsland" else "__dshrApplyIslandAppearance"
+	return "(function(){var c=$raw;window.__DSHR_ISLAND_TARGET__=c;" +
+		"if(typeof window.$fn==='function'){window.$fn(c);}})();"
 }
 
 private fun isSameGatewayEndpoint(uri: Uri?, config: NativeConnectionConfig): Boolean {
@@ -197,6 +223,7 @@ internal fun NativePluginWebIsland(
 	onExit: () -> Unit,
 	onToggleLeftSidebar: (() -> Unit)? = null,
 	onNewSession: (() -> Unit)? = null,
+	mobileDrawerOpen: Boolean = false,
 	modifier: Modifier = Modifier,
 ) {
 	val colors = DshTheme.colors
@@ -216,8 +243,10 @@ internal fun NativePluginWebIsland(
 	val currentFontSize by rememberUpdatedState(chatFontSizeSp)
 	val currentBgArgb = colors.bgBase.toArgb()
 
-	var isReady by remember(target) { mutableStateOf(false) }
-	var errorMessage by remember(target) { mutableStateOf<String?>(null) }
+	// The WebView and its bridge survive target changes. Reset these in update
+	// so the original bridge callback always publishes to the current state.
+	var isReady by remember { mutableStateOf(false) }
+	var errorMessage by remember { mutableStateOf<String?>(null) }
 	var reloadEpoch by remember { mutableIntStateOf(0) }
 	var webViewRef by remember { mutableStateOf<WebView?>(null) }
 	var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -250,7 +279,7 @@ internal fun NativePluginWebIsland(
 
 	val pinnedClient = remember(config) { buildIslandPinnedClient(config) }
 
-	BackHandler(enabled = target is NativePluginIslandTarget.MainPanel) {
+	BackHandler(enabled = target is NativePluginIslandTarget.MainPanel && !mobileDrawerOpen) {
 		val wv = webViewRef
 		if (wv != null && wv.canGoBack()) {
 			wv.goBack()
@@ -313,12 +342,15 @@ internal fun NativePluginWebIsland(
 				runCatching { ServiceWorkerController.getInstance().setServiceWorkerClient(null) }
 			}
 			webViewRef?.let { wv ->
+				runCatching { wv.evaluateJavascript("window.__dshrDisposeIsland&&window.__dshrDisposeIsland()", null) }
 				runCatching { wv.removeJavascriptInterface("DshrPluginBridge") }
 				runCatching { wv.stopLoading() }
 				runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+				runCatching { wv.tag = null }
 				runCatching { wv.destroy() }
 			}
 			webViewRef = null
+			mainHandler.removeCallbacksAndMessages(null)
 			pinnedClient.dispatcher.cancelAll()
 			pinnedClient.dispatcher.executorService.execute {
 				runCatching { pinnedClient.connectionPool.evictAll() }
@@ -360,7 +392,8 @@ internal fun NativePluginWebIsland(
 			AndroidView(
 				modifier = Modifier.fillMaxSize(),
 				factory = { ctx ->
-					WebView(ctx).apply {
+					val themeContext = NativePluginIslandThemeContext(ctx, currentDark)
+					WebView(themeContext).apply {
 						setBackgroundColor(currentBgArgb)
 						settings.javaScriptEnabled = true
 						settings.domStorageEnabled = true
@@ -379,7 +412,15 @@ internal fun NativePluginWebIsland(
 							object {
 								@JavascriptInterface
 								fun onIslandReady() {
-									mainHandler.post { isReady = true }
+									mainHandler.post {
+										val active = webViewRef ?: return@post
+										if (!isSameGatewayEndpoint(active.url?.let(Uri::parse), config)) return@post
+										isReady = true
+										active.evaluateJavascript(
+											buildIslandSyncScript(currentTarget, currentDark, currentFontSize, configure = false),
+											null,
+										)
+									}
 								}
 
 								@JavascriptInterface
@@ -492,10 +533,12 @@ internal fun NativePluginWebIsland(
 								val wv = view ?: return
 								val uri = url?.let { runCatching { Uri.parse(it) }.getOrNull() }
 								if (!isSameGatewayEndpoint(uri, config)) return
-								val cfgJson = buildIslandTargetJson(currentTarget, currentDark, currentFontSize).toString()
+								val raw = buildIslandTargetJson(currentTarget, currentDark, currentFontSize)
 								val scriptText = islandScriptBytes.toString(Charsets.UTF_8)
 								wv.evaluateJavascript(
-									"if(!window.__dshrPluginIslandBooted){window.__DSHR_ISLAND_TARGET__=$cfgJson;$scriptText}",
+									"(function(){var c=$raw;window.__DSHR_ISLAND_TARGET__=c;" +
+										"if(!window.__dshrPluginIslandBooted){$scriptText}" +
+										"else if(typeof window.__dshrConfigureIsland==='function'){window.__dshrConfigureIsland(c);}})();",
 									null,
 								)
 							}
@@ -548,26 +591,35 @@ internal fun NativePluginWebIsland(
 							}
 						}
 
-						tag = reloadEpoch to target
+						tag = IslandWebTag(reloadEpoch, target, themeContext, currentDark, currentFontSize)
 						loadUrl(config.baseUrl.toString())
 						webViewRef = this
 					}
 				},
-				update = { webView ->
+				update = update@{ webView ->
+					val prevTag = webView.tag as? IslandWebTag ?: return@update
+					val reload = prevTag.reloadEpoch != reloadEpoch
+					val configure = !prevTag.target.sameDestination(target)
+					val darkChanged = prevTag.dark != currentDark
+					if (darkChanged) {
+						prevTag.themeContext.setDark(currentDark)
+						webView.dispatchConfigurationChanged(prevTag.themeContext.resources.configuration)
+					}
 					webView.setBackgroundColor(currentBgArgb)
-					val prevTag = webView.tag as? Pair<*, *>
-					if (prevTag?.first != reloadEpoch) {
+					if (!reload && !configure && !darkChanged && prevTag.fontSizeSp == currentFontSize) return@update
+					webView.tag = IslandWebTag(reloadEpoch, target, prevTag.themeContext, currentDark, currentFontSize)
+					if (reload || configure) {
 						isReady = false
 						errorMessage = null
+					}
+					if (reload) {
 						syncIslandCookies(config)
-						webView.tag = reloadEpoch to target
 						webView.loadUrl(config.baseUrl.toString())
-					} else if (prevTag.second != target) {
-						isReady = false
-						errorMessage = null
-						val cfgJson = JSONObject.quote(buildIslandTargetJson(target, currentDark, currentFontSize).toString())
-						webView.tag = reloadEpoch to target
-						webView.evaluateJavascript("window.__dshrConfigureIsland && window.__dshrConfigureIsland($cfgJson);", null)
+					} else if (isSameGatewayEndpoint(webView.url?.let(Uri::parse), config)) {
+						webView.evaluateJavascript(
+							buildIslandSyncScript(target, currentDark, currentFontSize, configure),
+							null,
+						)
 					}
 				},
 			)
