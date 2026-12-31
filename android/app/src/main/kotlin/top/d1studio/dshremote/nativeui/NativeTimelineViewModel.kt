@@ -28,6 +28,8 @@ enum class NativeRightTabKind {
 	FILE_PREVIEW,
 	TERMINAL,
 	BROWSER,
+	INSPECTOR,
+	PLUGIN_EXTENSION,
 }
 
 @Immutable
@@ -36,6 +38,9 @@ data class NativeRightSidebarTab(
 	val kind: NativeRightTabKind,
 	val title: String,
 	val filePath: String? = null,
+	val extensionKindId: String? = null,
+	val extensionPackageName: String? = null,
+	val secondary: Boolean = false,
 )
 
 data class NativeOpenFilePreview(
@@ -257,8 +262,10 @@ data class NativeTimelineUiState(
 	val workspaceSearchResult: NativeWorkspaceSearchResult? = null,
 	val workspaceSearchError: String? = null,
 	val isSearchingWorkspaceFiles: Boolean = false,
-	val rightSidebarTabs: List<NativeRightSidebarTab> = emptyList(),
-	val activeRightTabId: String = "",
+	val rightSidebarTabs: List<NativeRightSidebarTab> = listOf(rightGuide),
+	val activeRightTabId: String = RIGHT_TAB_ID_GUIDE,
+	val otherRightTabId: String? = null,
+	val rightSplitFraction: Float = .5f,
 	val workspaceRootPath: String? = null,
 	val workspaceTreeByDir: Map<String, List<NativeWorkspaceFileEntry>> = emptyMap(),
 	val expandedWorkspaceDirs: Set<String> = emptySet(),
@@ -505,6 +512,7 @@ class NativeTimelineViewModel(
 				val capabilities = api.loadCapabilities()
 				if (generation != currentGeneration) return@launch
 				mutableState.update { it.copy(capabilities = capabilities) }
+				loadVisibleFileTree()
 				if (capabilities.sessionEvents) {
 					// Single-WS opening bootstrap delivers snapshot + projections + toolMetas + turn states.
 					if (eventsJob?.isActive == true) {
@@ -1252,40 +1260,30 @@ class NativeTimelineViewModel(
 		schedulePersist()
 	}
 
-	private fun defaultRightTabs(): List<NativeRightSidebarTab> = listOf(
-		NativeRightSidebarTab(id = RIGHT_TAB_ID_TIMELINE, kind = NativeRightTabKind.TIMELINE, title = "时间线"),
-		NativeRightSidebarTab(id = RIGHT_TAB_ID_FILES, kind = NativeRightTabKind.FILES, title = "文件"),
-	)
-
 	fun toggleWorkspaceFiles() {
-		if (mutableState.value.workspaceFilesVisible) closeWorkspaceFiles() else openWorkspaceFiles()
+		if (mutableState.value.workspaceFilesVisible) return closeWorkspaceFiles()
+		mutableState.update { it.copy(workspaceFilesVisible = true) }
+		loadVisibleFileTree()
 	}
 
-	fun openWorkspaceFiles() {
-		if (mutableState.value.capabilities?.workspaceFiles != true) return
-		workspaceFilesBackStack.clear()
-		mutableState.update { cur ->
-			val seeded = if (cur.rightSidebarTabs.isEmpty()) defaultRightTabs() else {
-				if (cur.rightSidebarTabs.any { it.id == RIGHT_TAB_ID_FILES }) cur.rightSidebarTabs
-				else cur.rightSidebarTabs + NativeRightSidebarTab(RIGHT_TAB_ID_FILES, NativeRightTabKind.FILES, "文件")
-			}
-			val nextActive = if (cur.activeRightTabId.isBlank() || seeded.none { it.id == cur.activeRightTabId }) {
-				RIGHT_TAB_ID_FILES
-			} else {
-				cur.activeRightTabId
-			}
-			cur.copy(
-				workspaceFilesVisible = true,
-				workspaceFilesCanGoUp = false,
-				workspaceFilesError = null,
-				workspaceFileNotice = null,
-				rightSidebarTabs = seeded,
-				activeRightTabId = nextActive,
-			)
-		}
-		if (mutableState.value.workspaceRootPath == null || mutableState.value.workspaceFileListing == null) {
-			browseWorkspaceFiles(null)
-		}
+	internal fun restoreRightLayout(layout: NativeRightLayout) {
+		mutableState.update { layout.restore(it) }
+		loadVisibleFileTree()
+	}
+
+	fun setRightSplitFraction(fraction: Float) {
+		mutableState.update { it.copy(rightSplitFraction = fraction.coerceIn(.2f, .8f)) }
+	}
+
+	private fun loadVisibleFileTree() {
+		val state = mutableState.value
+		if (!state.workspaceFilesVisible || state.capabilities?.workspaceFiles != true) return
+		if (state.showingRight(NativeRightTabKind.FILES) &&
+			state.workspaceFileListing == null && !state.isLoadingWorkspaceFiles
+		) browseWorkspaceFiles(null)
+		state.rightSidebarTabs.filter { it.id == state.activeRightTabId || it.id == state.otherRightTabId }
+			.mapNotNull { it.filePath }.filterNot { it in state.filePreviewsByPath }
+			.forEach { loadWorkspacePreview(it, select = false) }
 	}
 
 	fun closeWorkspaceFiles() {
@@ -1295,56 +1293,48 @@ class NativeTimelineViewModel(
 	}
 
 	fun focusRightSidebarTab(tabId: String) {
-		val tab = mutableState.value.rightSidebarTabs.firstOrNull { it.id == tabId } ?: return
-		mutableState.update { cur ->
-			val preview = tab.filePath?.let { cur.filePreviewsByPath[it] }
-			cur.copy(
-				activeRightTabId = tabId,
-				workspaceFilePreviewPath = tab.filePath,
-				workspaceFilePreviewText = preview?.text,
-				isLoadingFilePreview = preview?.isLoading == true,
-				workspaceFilePreviewError = preview?.error,
-			)
-		}
-		if (tab.kind == NativeRightTabKind.FILES && mutableState.value.workspaceRootPath == null) {
-			browseWorkspaceFiles(null)
-		}
+		mutableState.update { it.focusRight(tabId) }
+		loadVisibleFileTree()
 	}
 
-	fun addRightSidebarGuideTab() {
-		mutableState.update { cur ->
-			val existing = cur.rightSidebarTabs.firstOrNull { it.kind == NativeRightTabKind.GUIDE }
-			if (existing != null) {
-				cur.copy(workspaceFilesVisible = true, activeRightTabId = existing.id)
-			} else {
-				val guide = NativeRightSidebarTab(RIGHT_TAB_ID_GUIDE, NativeRightTabKind.GUIDE, "开始")
-				cur.copy(workspaceFilesVisible = true, rightSidebarTabs = cur.rightSidebarTabs + guide, activeRightTabId = guide.id)
-			}
-		}
+	fun toggleRightSplit() {
+		mutableState.update { it.toggleRightSplit() }
+		loadVisibleFileTree()
 	}
 
-	fun openRightSidebarKind(kind: NativeRightTabKind, replaceTabId: String? = null) {
+	fun openRightSidebarKind(kind: NativeRightTabKind, origin: String? = null) {
 		val (id, title) = when (kind) {
 			NativeRightTabKind.GUIDE -> RIGHT_TAB_ID_GUIDE to "开始"
 			NativeRightTabKind.TIMELINE -> RIGHT_TAB_ID_TIMELINE to "时间线"
 			NativeRightTabKind.FILES -> RIGHT_TAB_ID_FILES to "文件"
 			NativeRightTabKind.TERMINAL -> RIGHT_TAB_ID_TERMINAL to "终端"
 			NativeRightTabKind.BROWSER -> RIGHT_TAB_ID_BROWSER to "浏览器"
-			NativeRightTabKind.FILE_PREVIEW -> return
+			NativeRightTabKind.INSPECTOR -> RIGHT_TAB_ID_INSPECTOR to "会话数据诊断"
+			NativeRightTabKind.FILE_PREVIEW, NativeRightTabKind.PLUGIN_EXTENSION -> return
 		}
+		mutableState.update { it.openRight(NativeRightSidebarTab(id, kind, title), origin) }
+		if (kind == NativeRightTabKind.FILES) loadVisibleFileTree()
+	}
+
+	fun openPluginRightSidebarTab(spec: NativePluginRightTabSpec, origin: String? = null) {
+		val id = "ext:${spec.tabKindId}"
 		mutableState.update { cur ->
-			val baseTabs = if (replaceTabId != null) cur.rightSidebarTabs.filterNot { it.id == replaceTabId && it.id != id } else cur.rightSidebarTabs
-			val tabs = if (baseTabs.any { it.id == id }) baseTabs else baseTabs + NativeRightSidebarTab(id, kind, title)
-			cur.copy(workspaceFilesVisible = true, rightSidebarTabs = tabs, activeRightTabId = id)
-		}
-		if (kind == NativeRightTabKind.FILES && mutableState.value.workspaceRootPath == null) {
-			browseWorkspaceFiles(null)
+			cur.openRight(
+				NativeRightSidebarTab(
+					id = id,
+					kind = NativeRightTabKind.PLUGIN_EXTENSION,
+					title = spec.title,
+					extensionKindId = spec.tabKindId,
+					extensionPackageName = spec.packageName,
+				),
+				origin,
+			)
 		}
 	}
 
 	fun toggleTimelineDock() {
 		val cur = mutableState.value
-		val timelineOpen = cur.workspaceFilesVisible && cur.activeRightTabId == RIGHT_TAB_ID_TIMELINE
+		val timelineOpen = cur.showingRight(NativeRightTabKind.TIMELINE)
 		if (timelineOpen) {
 			closeWorkspaceFiles()
 		} else {
@@ -1392,67 +1382,18 @@ class NativeTimelineViewModel(
 	}
 
 	fun closeOtherRightTabs(tabId: String) {
-		mutableState.update { cur ->
-			val keep = cur.rightSidebarTabs.firstOrNull { it.id == tabId } ?: return@update cur
-			val preview = keep.filePath?.let { cur.filePreviewsByPath[it] }
-			cur.copy(
-				rightSidebarTabs = listOf(keep),
-				activeRightTabId = keep.id,
-				filePreviewsByPath = if (keep.filePath != null && preview != null) mapOf(keep.filePath to preview) else emptyMap(),
-				workspaceFilePreviewPath = keep.filePath,
-				workspaceFilePreviewText = preview?.text,
-				isLoadingFilePreview = preview?.isLoading == true,
-				workspaceFilePreviewError = preview?.error,
-			)
-		}
+		mutableState.update { it.closeRight(tabId, CloseRight.OTHERS) }
+		loadVisibleFileTree()
 	}
 
 	fun closeRightTabsToEnd(tabId: String) {
-		mutableState.update { cur ->
-			val idx = cur.rightSidebarTabs.indexOfFirst { it.id == tabId }
-			if (idx < 0) return@update cur
-			val nextTabs = cur.rightSidebarTabs.take(idx + 1)
-			val nextActive = if (nextTabs.any { it.id == cur.activeRightTabId }) cur.activeRightTabId else nextTabs.last().id
-			val activeTab = nextTabs.firstOrNull { it.id == nextActive }
-			val preview = activeTab?.filePath?.let { cur.filePreviewsByPath[it] }
-			cur.copy(
-				rightSidebarTabs = nextTabs,
-				activeRightTabId = nextActive,
-				workspaceFilePreviewPath = activeTab?.filePath,
-				workspaceFilePreviewText = preview?.text,
-				isLoadingFilePreview = preview?.isLoading == true,
-				workspaceFilePreviewError = preview?.error,
-			)
-		}
+		mutableState.update { it.closeRight(tabId, CloseRight.AFTER) }
+		loadVisibleFileTree()
 	}
 
 	fun closeRightSidebarTab(tabId: String) {
-		mutableState.update { cur ->
-			val idx = cur.rightSidebarTabs.indexOfFirst { it.id == tabId }
-			if (idx < 0) return@update cur
-			val closed = cur.rightSidebarTabs[idx]
-			val remaining = cur.rightSidebarTabs.filterNot { it.id == tabId }
-			val collapseSidebar = remaining.isEmpty() || (closed.kind != NativeRightTabKind.GUIDE && remaining.all { it.kind == NativeRightTabKind.GUIDE })
-			val nextTabs = remaining.ifEmpty { listOf(NativeRightSidebarTab(RIGHT_TAB_ID_GUIDE, NativeRightTabKind.GUIDE, "开始")) }
-			val nextActive = if (cur.activeRightTabId == tabId) {
-				nextTabs.getOrNull((idx - 1).coerceAtLeast(0))?.id ?: nextTabs.first().id
-			} else {
-				cur.activeRightTabId
-			}
-			val nextActiveTab = nextTabs.firstOrNull { it.id == nextActive }
-			val nextPreviews = if (closed.filePath != null) cur.filePreviewsByPath - closed.filePath else cur.filePreviewsByPath
-			val preview = nextActiveTab?.filePath?.let { nextPreviews[it] }
-			cur.copy(
-				workspaceFilesVisible = if (collapseSidebar) false else cur.workspaceFilesVisible,
-				rightSidebarTabs = nextTabs,
-				activeRightTabId = nextActive,
-				filePreviewsByPath = nextPreviews,
-				workspaceFilePreviewPath = nextActiveTab?.filePath,
-				workspaceFilePreviewText = preview?.text,
-				isLoadingFilePreview = preview?.isLoading == true,
-				workspaceFilePreviewError = preview?.error,
-			)
-		}
+		mutableState.update { it.closeRight(tabId, CloseRight.SINGLE) }
+		loadVisibleFileTree()
 	}
 
 	fun toggleShowHiddenWorkspaceFiles() {
@@ -1511,14 +1452,7 @@ class NativeTimelineViewModel(
 		}
 	}
 
-	fun prefetchWorkspaceFilesIfNeeded() {
-		val cur = mutableState.value
-		if (cur.capabilities?.workspaceFiles != true) return
-		if (cur.workspaceRootPath != null || cur.workspaceFileListing != null || cur.isLoadingWorkspaceFiles) return
-		browseWorkspaceFiles(null, makeVisible = false)
-	}
-
-	private fun browseWorkspaceFiles(path: String?, makeVisible: Boolean = true) {
+	private fun browseWorkspaceFiles(path: String?) {
 		if (mutableState.value.capabilities?.workspaceFiles != true) return
 		val generation = ++workspaceFilesGeneration
 		workspaceFilesRequestPath = path
@@ -1526,7 +1460,6 @@ class NativeTimelineViewModel(
 		workspaceFilesJob = viewModelScope.launch {
 			mutableState.update {
 				it.copy(
-					workspaceFilesVisible = if (makeVisible) true else it.workspaceFilesVisible,
 					isLoadingWorkspaceFiles = true,
 					workspaceFilesError = null,
 				)
@@ -1606,80 +1539,47 @@ class NativeTimelineViewModel(
 		}
 	}
 
-	fun openWorkspaceFilePreview(path: String) {
+	fun openWorkspaceFilePreview(path: String) = loadWorkspacePreview(path, select = true)
+
+	private fun loadWorkspacePreview(path: String, select: Boolean) {
 		val tabId = "file:$path"
 		val title = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { "文件" }
 		val isImage = isPreviewableImagePath(path)
 		val isPdf = isPreviewablePdfPath(path)
 		val isOffice = isOfficeDocumentPath(path)
+		val pending = NativeOpenFilePreview(path = path, isLoading = true)
 		mutableState.update { cur ->
-			val baseTabs = if (cur.rightSidebarTabs.isEmpty()) defaultRightTabs() else cur.rightSidebarTabs
-			val tabs = if (baseTabs.any { it.id == tabId }) {
-				baseTabs
-			} else {
-				val newTab = NativeRightSidebarTab(id = tabId, kind = NativeRightTabKind.FILE_PREVIEW, title = title, filePath = path)
-				val filesIdx = baseTabs.indexOfFirst { it.id == RIGHT_TAB_ID_FILES }
-				if (filesIdx >= 0) {
-					baseTabs.toMutableList().apply { add(filesIdx, newTab) }
-				} else {
-					baseTabs + newTab
-				}
-			}
-			val existing = cur.filePreviewsByPath[path]
-			val initialPreview = existing ?: NativeOpenFilePreview(path = path, isLoading = true)
-			cur.copy(
-				workspaceFilesVisible = true,
-				rightSidebarTabs = tabs,
-				activeRightTabId = tabId,
-				filePreviewsByPath = cur.filePreviewsByPath + (path to initialPreview),
-				workspaceFilePreviewPath = path,
-				workspaceFilePreviewText = initialPreview.text,
-				isLoadingFilePreview = initialPreview.isLoading,
-				workspaceFilePreviewError = initialPreview.error,
-			)
+			val newTab = NativeRightSidebarTab(id = tabId, kind = NativeRightTabKind.FILE_PREVIEW, title = title, filePath = path)
+			val ready = if (path in cur.filePreviewsByPath) cur
+				else cur.copy(filePreviewsByPath = cur.filePreviewsByPath + (path to pending))
+			if (select) ready.openRight(newTab) else ready.focusRight(ready.activeRightTabId)
 		}
-		if (mutableState.value.filePreviewsByPath[path]?.let { it.text != null || it.imageBytes != null || it.pdfBytes != null } == true) {
-			return
-		}
+		if (mutableState.value.filePreviewsByPath[path] !== pending) return
 		viewModelScope.launch {
-			try {
+			val loaded = try {
 				when {
 					isImage -> {
 						val bytes = readBoundedWorkspaceFileBytes(path, MAX_PREVIEW_IMAGE_BYTES)
-						val loaded = NativeOpenFilePreview(
+						NativeOpenFilePreview(
 							path = path,
 							imageBytes = bytes.takeIf { it.isNotEmpty() },
 							isLoading = false,
 							error = if (bytes.isEmpty()) "图片内容为空或暂不支持预览" else null,
 						)
-						mutableState.update { cur ->
-							cur.copy(
-								filePreviewsByPath = cur.filePreviewsByPath + (path to loaded),
-								isLoadingFilePreview = if (cur.activeRightTabId == tabId) false else cur.isLoadingFilePreview,
-								workspaceFilePreviewError = if (cur.activeRightTabId == tabId) loaded.error else cur.workspaceFilePreviewError,
-							)
-						}
 					}
 					isPdf -> {
 						val bytes = readBoundedWorkspaceFileBytes(path, MAX_PREVIEW_DOC_BYTES)
-						val loaded = NativeOpenFilePreview(
+						NativeOpenFilePreview(
 							path = path,
 							pdfBytes = bytes.takeIf { it.size >= 4 },
 							isLoading = false,
 							error = if (bytes.size < 4) "PDF 内容为空或超出预览上限（16 MB），可下载查看" else null,
 						)
-						mutableState.update { cur ->
-							cur.copy(
-								filePreviewsByPath = cur.filePreviewsByPath + (path to loaded),
-								isLoadingFilePreview = if (cur.activeRightTabId == tabId) false else cur.isLoadingFilePreview,
-								workspaceFilePreviewError = if (cur.activeRightTabId == tabId) loaded.error else cur.workspaceFilePreviewError,
-							)
-						}
 					}
 					isOffice -> {
 						val renderedPdf = api.renderOfficeDocumentPdf(sessionId, path)
 						val ext = path.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
-						val loaded = if (renderedPdf != null && renderedPdf.size >= 4) {
+						if (renderedPdf != null && renderedPdf.size >= 4) {
 							NativeOpenFilePreview(path = path, pdfBytes = renderedPdf, isLoading = false)
 						} else if (ext in setOf("docx", "xlsx", "pptx")) {
 							val rawBytes = readBoundedWorkspaceFileBytes(path, MAX_PREVIEW_DOC_BYTES)
@@ -1707,46 +1607,23 @@ class NativeTimelineViewModel(
 						} else {
 							NativeOpenFilePreview(path = path, isLoading = false, error = "旧版 Office 文档需要服务端启用文档转换，可下载查看")
 						}
-						mutableState.update { cur ->
-							cur.copy(
-								filePreviewsByPath = cur.filePreviewsByPath + (path to loaded),
-								isLoadingFilePreview = if (cur.activeRightTabId == tabId) false else cur.isLoadingFilePreview,
-								workspaceFilePreviewText = if (cur.activeRightTabId == tabId) loaded.text else cur.workspaceFilePreviewText,
-								workspaceFilePreviewError = if (cur.activeRightTabId == tabId) loaded.error else cur.workspaceFilePreviewError,
-							)
-						}
 					}
 					else -> {
 						val text = api.readWorkspaceFileText(sessionId, path, offset = 1, limit = 400)
-						val loaded = NativeOpenFilePreview(
+						NativeOpenFilePreview(
 							path = path,
 							text = text,
 							isLoading = false,
 							error = if (text == null) "暂不支持预览此文件，可下载查看" else null,
 						)
-						mutableState.update { cur ->
-							cur.copy(
-								filePreviewsByPath = cur.filePreviewsByPath + (path to loaded),
-								isLoadingFilePreview = if (cur.activeRightTabId == tabId) false else cur.isLoadingFilePreview,
-								workspaceFilePreviewText = if (cur.activeRightTabId == tabId) text else cur.workspaceFilePreviewText,
-								workspaceFilePreviewError = if (cur.activeRightTabId == tabId) loaded.error else cur.workspaceFilePreviewError,
-							)
-						}
 					}
 				}
 			} catch (error: CancellationException) {
 				throw error
 			} catch (error: Exception) {
-				val errMsg = error.message ?: "读取文件失败"
-				val loaded = NativeOpenFilePreview(path = path, isLoading = false, error = errMsg)
-				mutableState.update { cur ->
-					cur.copy(
-						filePreviewsByPath = cur.filePreviewsByPath + (path to loaded),
-						isLoadingFilePreview = if (cur.activeRightTabId == tabId) false else cur.isLoadingFilePreview,
-						workspaceFilePreviewError = if (cur.activeRightTabId == tabId) errMsg else cur.workspaceFilePreviewError,
-					)
-				}
+				NativeOpenFilePreview(path, error = error.message ?: "读取文件失败")
 			}
+			mutableState.update { it.updateRightPreview(pending, loaded) }
 		}
 	}
 
@@ -1764,33 +1641,29 @@ class NativeTimelineViewModel(
 		return bytesOut.toByteArray()
 	}
 
-	fun loadMoreWorkspaceFilePreview() {
-		val current = mutableState.value
-		val path = current.workspaceFilePreviewPath ?: return
-		val existing = current.filePreviewsByPath[path]?.text ?: current.workspaceFilePreviewText ?: return
-		if (existing.eof || current.isLoadingFilePreview) return
+	fun loadMoreWorkspaceFilePreview(path: String) {
+		val preview = mutableState.value.filePreviewsByPath[path] ?: return
+		val existing = preview.text ?: return
+		if (existing.eof || preview.isLoading) return
 		val nextOffset = existing.offset + existing.lines
+		val pending = preview.copy(isLoading = true, error = null)
+		mutableState.update { it.updateRightPreview(preview, pending) }
 		viewModelScope.launch {
-			mutableState.update { it.copy(isLoadingFilePreview = true) }
-			val page = api.readWorkspaceFileText(sessionId, path, offset = nextOffset, limit = 400)
-			if (page != null) {
+			val result = try {
+				val page = api.readWorkspaceFileText(sessionId, path, offset = nextOffset, limit = 400)
+					?: error("无法读取下一页")
 				val mergedText = if (existing.text.isEmpty()) page.text else existing.text + "\n" + page.text
-				val merged = page.copy(
+				preview.copy(error = null, text = page.copy(
 					offset = existing.offset,
 					text = mergedText,
 					lines = existing.lines + page.lines,
-				)
-				mutableState.update { cur ->
-					val prev = cur.filePreviewsByPath[path] ?: NativeOpenFilePreview(path)
-					cur.copy(
-						isLoadingFilePreview = false,
-						workspaceFilePreviewText = if (cur.workspaceFilePreviewPath == path) merged else cur.workspaceFilePreviewText,
-						filePreviewsByPath = cur.filePreviewsByPath + (path to prev.copy(text = merged, isLoading = false)),
-					)
-				}
-			} else {
-				mutableState.update { it.copy(isLoadingFilePreview = false) }
+				))
+			} catch (error: CancellationException) {
+				throw error
+			} catch (error: Exception) {
+				preview.copy(error = error.message ?: "无法读取下一页")
 			}
+			mutableState.update { it.updateRightPreview(pending, result) }
 		}
 	}
 

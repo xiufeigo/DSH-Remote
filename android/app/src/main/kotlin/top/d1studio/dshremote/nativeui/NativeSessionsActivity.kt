@@ -37,6 +37,13 @@ import java.io.File
  * server picker, tunnel startup, TLS cert verification, gateway login/pairing, and root Back.
  */
 class NativeSessionsActivity : ComponentActivity() {
+	internal var rightShortcuts: NativeRightActions? = null
+
+	override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+		if (!settingsModalOpen && !serverPickerOpen && !showServerManager && rightShortcuts?.handleShortcut(event) == true) return true
+		return super.dispatchKeyEvent(event)
+	}
+
 	private lateinit var appearancePreferences: NativeAppearancePreferences
 	private lateinit var notificationPreferences: NativeNotificationPreferences
 	private var notificationSettings by mutableStateOf(NativeNotificationSettings())
@@ -67,6 +74,7 @@ class NativeSessionsActivity : ComponentActivity() {
 	private var activeSessionId by mutableStateOf<String?>(null)
 	private var activeSessionTitle by mutableStateOf("")
 	private var activeTimelineStore: ViewModelStore? = null
+	private val rightLayouts = NativeRightLayoutCache()
 	private var activeTimelineViewModel by mutableStateOf<NativeTimelineViewModel?>(null)
 	private var pendingHeroPrompt: String? = null
 	private var heroSeedDraft by mutableStateOf<String?>(null)
@@ -267,7 +275,7 @@ class NativeSessionsActivity : ComponentActivity() {
 					}
 					currentTimelineState?.workspaceFilesVisible == true && inlineTimelineVm != null -> {
 						if (currentTimelineState.workspaceFilePreviewPath != null) inlineTimelineVm.closeWorkspaceFilePreview()
-						else if (currentTimelineState.workspaceFilesCanGoUp) inlineTimelineVm.workspaceFilesUp()
+						else if (currentTimelineState.activeRightTabId == RIGHT_TAB_ID_FILES && currentTimelineState.workspaceFilesCanGoUp) inlineTimelineVm.workspaceFilesUp()
 						else inlineTimelineVm.closeWorkspaceFiles()
 					}
 					currentTimelineState?.controlsPanel != null && inlineTimelineVm != null -> {
@@ -584,32 +592,11 @@ class NativeSessionsActivity : ComponentActivity() {
 				heroSeedPreset = preset
 			},
 			onRefreshQuota = { inlineTimelineVm?.refreshQuotaMeter(force = true) },
-			onListTerminals = { inlineTimelineVm?.listTerminals().orEmpty() },
-			onListTerminalShells = { inlineTimelineVm?.listTerminalShells().orEmpty() },
-			onCreateTerminal = { id, cols, rows, shellPath ->
-				val vm = inlineTimelineVm ?: throw NativeApiException("no-session", null, "请先打开一个会话")
-				vm.createTerminal(id, cols, rows, shellPath)
-			},
-			onCloseTerminal = { id -> inlineTimelineVm?.closeTerminal(id) ?: false },
-			onAttachTerminal = { id -> inlineTimelineVm?.attachTerminal(id) },
+			rightActions = remember(inlineTimelineVm) { inlineTimelineVm?.let(::NativeRightActions) },
 			onSignOutAccount = { currentSessionsVm?.signOutAccount() },
 			onTimelineRefresh = { inlineTimelineVm?.refresh() },
 			onToggleWorkspaceFiles = { inlineTimelineVm?.toggleWorkspaceFiles() },
-			onPrefetchWorkspaceFiles = { inlineTimelineVm?.prefetchWorkspaceFilesIfNeeded() },
-			onWorkspaceFilesRetry = { inlineTimelineVm?.retryWorkspaceFiles() },
-			onWorkspaceFilesUp = { inlineTimelineVm?.workspaceFilesUp() },
-			onOpenWorkspaceDirectory = { inlineTimelineVm?.openWorkspaceDirectory(it) },
-			onToggleWorkspaceTreeDirectory = { inlineTimelineVm?.toggleWorkspaceTreeDirectory(it) },
-			onToggleHiddenWorkspaceFiles = { inlineTimelineVm?.toggleShowHiddenWorkspaceFiles() },
-			onFocusRightSidebarTab = { inlineTimelineVm?.focusRightSidebarTab(it) },
-			onCloseRightSidebarTab = { inlineTimelineVm?.closeRightSidebarTab(it) },
-			onCloseOtherRightTabs = { inlineTimelineVm?.closeOtherRightTabs(it) },
-			onCloseRightTabsToEnd = { inlineTimelineVm?.closeRightTabsToEnd(it) },
-			onBrowserTitleChange = { inlineTimelineVm?.updateBrowserTabTitle(it) },
-			onRefreshStallCaptures = { inlineTimelineVm?.refreshStallCaptures() },
 			onToggleTimelineDock = { inlineTimelineVm?.toggleTimelineDock() },
-			onAddRightSidebarGuideTab = { inlineTimelineVm?.addRightSidebarGuideTab() },
-			onOpenRightSidebarKind = { kind, replaceId -> inlineTimelineVm?.openRightSidebarKind(kind, replaceId) },
 			onLivePluginCatalogHarvested = { json -> currentSessionsVm?.onLivePluginCatalogHarvested(json) },
 			onNavigateFromPluginToSession = { sid ->
 				currentSessionsVm?.refresh()
@@ -620,9 +607,6 @@ class NativeSessionsActivity : ComponentActivity() {
 				}
 			},
 			onOpenWorkspaceFilePreview = { inlineTimelineVm?.openWorkspaceFilePreview(it) },
-			onReloadWorkspaceFilePreview = { inlineTimelineVm?.reloadWorkspaceFilePreview(it) },
-			onCloseWorkspaceFilePreview = { inlineTimelineVm?.closeWorkspaceFilePreview() },
-			onLoadMoreWorkspaceFilePreview = { inlineTimelineVm?.loadMoreWorkspaceFilePreview() },
 			onSearchWorkspaceFiles = { inlineTimelineVm?.searchWorkspaceFiles(it) },
 			onSaveWorkspaceFile = ::saveWorkspaceFile,
 			onDraftChange = { inlineTimelineVm?.updateDraft(it) },
@@ -824,12 +808,20 @@ class NativeSessionsActivity : ComponentActivity() {
 		super.onDestroy()
 	}
 
+	private fun rememberRightLayout() {
+		val session = activeSessionId ?: return
+		val server = sessionsConfigKey ?: return
+		val timeline = activeTimelineViewModel?.state?.value ?: return
+		rightLayouts.save(server, session, timeline)
+	}
+
 	private fun openInlineSession(sessionId: String, title: String, initialRunning: Boolean = false) {
 		val config = activeConfig ?: return
 		if (activeSessionId == sessionId && activeTimelineViewModel != null) {
 			activeSessionTitle = title
 			return
 		}
+		rememberRightLayout()
 		activeTimelineStore?.clear()
 		val store = ViewModelStore()
 		val vm = ViewModelProvider(
@@ -842,6 +834,7 @@ class NativeSessionsActivity : ComponentActivity() {
 				initialRunning = initialRunning,
 			),
 		).get(NativeTimelineViewModel::class.java)
+		rightLayouts.get(config.storageNamespace(), sessionId)?.let(vm::restoreRightLayout)
 		activeTimelineStore = store
 		activeTimelineViewModel = vm
 		activeSessionId = sessionId
@@ -851,6 +844,7 @@ class NativeSessionsActivity : ComponentActivity() {
 	}
 
 	private fun clearInlineSession() {
+		rememberRightLayout()
 		activeTimelineViewModel?.onNotificationForeground()
 		activeTimelineStore?.clear()
 		activeTimelineStore = null

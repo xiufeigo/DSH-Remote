@@ -143,37 +143,14 @@ internal fun NativeWorkspaceShellScreen(
 	onConsumeHeroSeed: () -> Unit = {},
 	onSeedHeroDraft: (prompt: String, preset: String?) -> Unit = { _, _ -> },
 	onRefreshQuota: () -> Unit = {},
-	onListTerminals: suspend () -> List<NativeTerminalInfo> = { emptyList() },
-	onListTerminalShells: suspend () -> List<NativeTerminalShell> = { emptyList() },
-	onCreateTerminal: suspend (String, Int, Int, String?) -> NativeTerminalInfo = { _, _, _, _ ->
-		throw NativeApiException("capability-unavailable", 503, "Remote terminal unavailable")
-	},
-	onCloseTerminal: suspend (String) -> Boolean = { false },
-	onAttachTerminal: (String) -> NativeTerminalConnection? = { null },
+	rightActions: NativeRightActions?,
 	onSignOutAccount: () -> Unit,
 	onTimelineRefresh: () -> Unit,
 	onToggleWorkspaceFiles: () -> Unit,
-	onPrefetchWorkspaceFiles: () -> Unit = {},
-	onWorkspaceFilesRetry: () -> Unit,
-	onWorkspaceFilesUp: () -> Unit,
-	onOpenWorkspaceDirectory: (NativeWorkspaceFileEntry) -> Unit,
-	onToggleWorkspaceTreeDirectory: (NativeWorkspaceFileEntry) -> Unit = {},
-	onToggleHiddenWorkspaceFiles: () -> Unit = {},
-	onFocusRightSidebarTab: (String) -> Unit = {},
-	onCloseRightSidebarTab: (String) -> Unit = {},
-	onCloseOtherRightTabs: (String) -> Unit = {},
-	onCloseRightTabsToEnd: (String) -> Unit = {},
-	onBrowserTitleChange: (String) -> Unit = {},
-	onRefreshStallCaptures: () -> Unit = {},
 	onToggleTimelineDock: () -> Unit = {},
-	onAddRightSidebarGuideTab: () -> Unit = {},
-	onOpenRightSidebarKind: (NativeRightTabKind, String?) -> Unit = { _, _ -> },
 	onLivePluginCatalogHarvested: (String) -> Unit = {},
 	onNavigateFromPluginToSession: (String) -> Unit = {},
 	onOpenWorkspaceFilePreview: (String) -> Unit,
-	onReloadWorkspaceFilePreview: (String) -> Unit = {},
-	onCloseWorkspaceFilePreview: () -> Unit,
-	onLoadMoreWorkspaceFilePreview: () -> Unit,
 	onSearchWorkspaceFiles: (String) -> Unit,
 	onSaveWorkspaceFile: (NativeWorkspaceFileEntry) -> Unit,
 	onDraftChange: (String) -> Unit,
@@ -321,17 +298,20 @@ internal fun NativeWorkspaceShellScreen(
 			currentOnSeedHeroDraft(prompt, "cordis")
 		}
 	}
-	val onRightJumpToSeq = remember { { seq: Long -> jumpToSeq = seq } }
+	val onRightJumpToSeq = { seq: Long ->
+		rightPanelExpanded = false
+		if (currentScreenWidthDp < 768 && isRightPanelOpen) currentOnToggleWorkspaceFiles()
+		jumpToSeq = seq
+	}
 	val onConvJumpConsumed = remember { { jumpToSeq = null } }
 	val onConvBrowsePlugins = remember { { activeCenterPane = NativeCenterPane.PLUGINS } }
 	val onConvCreatePluginDraft = remember { { prompt: String -> currentOnSeedHeroDraft(prompt, "cordis") } }
 	LaunchedEffect(isRightPanelOpen) {
 		if (isRightPanelOpen) rightPanelMounted = true
 	}
-	LaunchedEffect(activeSessionId, resolvedTimelineState?.capabilities?.workspaceFiles) {
-		if (activeSessionId != null && resolvedTimelineState?.capabilities?.workspaceFiles == true) {
+	LaunchedEffect(activeSessionId) {
+		if (activeSessionId != null) {
 			kotlinx.coroutines.delay(220)
-			onPrefetchWorkspaceFiles()
 			rightPanelMounted = true
 		}
 	}
@@ -399,50 +379,43 @@ internal fun NativeWorkspaceShellScreen(
 	}
 
 	val rightPanelContent: (@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)? =
-		if ((rightPanelMounted || isRightPanelOpen) && contentTimelineState != null && activeCenterPane == NativeCenterPane.WORKSPACE) {
+		if ((rightPanelMounted || isRightPanelOpen) && contentTimelineState != null && rightActions != null && activeCenterPane == NativeCenterPane.WORKSPACE) {
 			{
 				NativeWorkspaceFilesOverlay(
 					state = contentTimelineState,
 					onClose = onCloseRightPanel,
-					onRetry = onWorkspaceFilesRetry,
-					onToggleTreeDirectory = onToggleWorkspaceTreeDirectory,
-					onToggleHiddenFiles = onToggleHiddenWorkspaceFiles,
+					actions = rightActions,
 					onOpenFilePreview = onOpenWorkspaceFilePreview,
-					onReloadFilePreview = onReloadWorkspaceFilePreview,
-					onLoadMorePreview = onLoadMoreWorkspaceFilePreview,
 					onSearchFiles = onSearchWorkspaceFiles,
-					onFocusTab = onFocusRightSidebarTab,
-					onCloseTab = onCloseRightSidebarTab,
-					onCloseOtherTabs = onCloseOtherRightTabs,
-					onCloseTabsToEnd = onCloseRightTabsToEnd,
-					onAddGuideTab = onAddRightSidebarGuideTab,
-					onOpenKindTab = onOpenRightSidebarKind,
+					onLoadOlder = onLoadOlder,
+					pluginRightTabs = state.pluginUiCatalog.rightTabs,
+					onNavigateFromPluginToSession = { sid ->
+						activeCenterPane = NativeCenterPane.WORKSPACE
+						onNavigateFromPluginToSession(sid)
+					},
+					onLivePluginCatalogHarvested = onLivePluginCatalogHarvested,
+					chatFontSizeSp = appearance.chatFontSizeSp,
 					onBrowsePlugins = onRightBrowsePlugins,
 					onCreatePluginDraft = onRightCreatePluginDraft,
-					onBrowserTitleChange = onBrowserTitleChange,
-					onRefreshStallCaptures = onRefreshStallCaptures,
 					onSave = onSaveWorkspaceFile,
 					onJumpToSeq = onRightJumpToSeq,
-					onReconcile = onReconcile,
-					onNewAttempt = onNewAttempt,
 					sessionId = activeSessionId,
 					gatewayOrigin = gatewayOrigin,
 					connectionConfig = connectionConfig,
-					onListTerminals = onListTerminals,
-					onListTerminalShells = onListTerminalShells,
-					onCreateTerminal = onCreateTerminal,
-					onCloseTerminal = onCloseTerminal,
-					onAttachTerminal = onAttachTerminal,
 					codeFontSizeSp = appearance.codeFontSizeSp,
 					terminalFontSizeSp = appearance.terminalFontSizeSp,
 					expanded = rightPanelExpanded,
 					onToggleExpand = onToggleRightExpand,
+					onToggleLeftSidebar = onOpenCollapsedLeftSidebar,
+					onNewSession = onHeaderNewSession,
+					isOpen = isRightPanelOpen,
 				)
 			}
 		} else {
 			null
 		}
 
+	BindRightToolShortcuts(activeSessionId != null && activeCenterPane == NativeCenterPane.WORKSPACE && !mobileDrawerOpen, rightActions)
 	DshTabletShellFrame(
 		leftSidebarCollapsedProvider = leftSidebarCollapsedProvider,
 		stabilizeCenterMinWidth = if (activeCenterPane == NativeCenterPane.WORKSPACE) {
@@ -686,6 +659,9 @@ internal fun NativeWorkspaceShellScreen(
 @Composable
 internal fun NativeTimelineScreen(
 	fallbackTitle: String,
+	sessionId: String,
+	connectionConfig: NativeConnectionConfig,
+	rightActions: NativeRightActions,
 	queueActions: NativeQueueActions,
 	state: NativeTimelineUiState,
 	appearance: NativeAppearanceSettings = NativeAppearanceSettings(),
@@ -693,25 +669,8 @@ internal fun NativeTimelineScreen(
 	onRefresh: () -> Unit,
 	onOpenWebView: () -> Unit,
 	onToggleWorkspaceFiles: () -> Unit,
-	onPrefetchWorkspaceFiles: () -> Unit = {},
-	onWorkspaceFilesRetry: () -> Unit,
-	onWorkspaceFilesUp: () -> Unit,
-	onOpenWorkspaceDirectory: (NativeWorkspaceFileEntry) -> Unit,
-	onToggleWorkspaceTreeDirectory: (NativeWorkspaceFileEntry) -> Unit = {},
-	onToggleHiddenWorkspaceFiles: () -> Unit = {},
-	onFocusRightSidebarTab: (String) -> Unit = {},
-	onCloseRightSidebarTab: (String) -> Unit = {},
-	onCloseOtherRightTabs: (String) -> Unit = {},
-	onCloseRightTabsToEnd: (String) -> Unit = {},
-	onBrowserTitleChange: (String) -> Unit = {},
-	onRefreshStallCaptures: () -> Unit = {},
 	onToggleTimelineDock: () -> Unit = {},
-	onAddRightSidebarGuideTab: () -> Unit = {},
-	onOpenRightSidebarKind: (NativeRightTabKind, String?) -> Unit = { _, _ -> },
 	onOpenWorkspaceFilePreview: (String) -> Unit = {},
-	onReloadWorkspaceFilePreview: (String) -> Unit = {},
-	onCloseWorkspaceFilePreview: () -> Unit = {},
-	onLoadMoreWorkspaceFilePreview: () -> Unit = {},
 	onSearchWorkspaceFiles: (String) -> Unit = {},
 	onSaveWorkspaceFile: (NativeWorkspaceFileEntry) -> Unit,
 	onDraftChange: (String) -> Unit,
@@ -741,46 +700,40 @@ internal fun NativeTimelineScreen(
 ) {
 	var jumpToSeq by remember { mutableStateOf<Long?>(null) }
 	var rightPanelMounted by remember { mutableStateOf(state.workspaceFilesVisible) }
+	var expanded by remember(state.workspaceFilesVisible) { mutableStateOf(false) }
+	BackHandler(enabled = expanded) { expanded = false }
 	val rightOpenState = rememberUpdatedState(state.workspaceFilesVisible)
 	val rightbarOpenProvider = remember { { rightOpenState.value } }
 	val contentState = remember(state) { state.copy(workspaceFilesVisible = false) }
 	LaunchedEffect(state.workspaceFilesVisible) {
 		if (state.workspaceFilesVisible) rightPanelMounted = true
 	}
-	LaunchedEffect(state.capabilities?.workspaceFiles) {
-		if (state.capabilities?.workspaceFiles == true) {
-			kotlinx.coroutines.delay(220)
-			onPrefetchWorkspaceFiles()
-			rightPanelMounted = true
-		}
+	LaunchedEffect(Unit) {
+		kotlinx.coroutines.delay(220)
+		rightPanelMounted = true
 	}
+	BindRightToolShortcuts(true, rightActions)
 	DshTabletShellFrame(
+		rightPanelExpanded = expanded,
 		rightPanel = if (rightPanelMounted || state.workspaceFilesVisible) {
 			{
 				NativeWorkspaceFilesOverlay(
 					state = contentState,
 					onClose = onToggleWorkspaceFiles,
-					onRetry = onWorkspaceFilesRetry,
-					onToggleTreeDirectory = onToggleWorkspaceTreeDirectory,
-					onToggleHiddenFiles = onToggleHiddenWorkspaceFiles,
+					actions = rightActions,
 					onOpenFilePreview = onOpenWorkspaceFilePreview,
-					onReloadFilePreview = onReloadWorkspaceFilePreview,
-					onLoadMorePreview = onLoadMoreWorkspaceFilePreview,
 					onSearchFiles = onSearchWorkspaceFiles,
-					onFocusTab = onFocusRightSidebarTab,
-					onCloseTab = onCloseRightSidebarTab,
-					onCloseOtherTabs = onCloseOtherRightTabs,
-					onCloseTabsToEnd = onCloseRightTabsToEnd,
-					onAddGuideTab = onAddRightSidebarGuideTab,
-					onOpenKindTab = onOpenRightSidebarKind,
-					onBrowserTitleChange = onBrowserTitleChange,
-					onRefreshStallCaptures = onRefreshStallCaptures,
+					onLoadOlder = onLoadOlder,
+					sessionId = sessionId,
+					expanded = expanded,
+					onToggleExpand = { expanded = !expanded },
+					connectionConfig = connectionConfig,
+					gatewayOrigin = connectionConfig.baseUrl.toString(),
 					onSave = onSaveWorkspaceFile,
-					onJumpToSeq = { seq -> jumpToSeq = seq },
-					onReconcile = onReconcile,
-					onNewAttempt = onNewAttempt,
+					onJumpToSeq = { seq -> expanded = false; jumpToSeq = seq },
 					codeFontSizeSp = appearance.codeFontSizeSp,
 					terminalFontSizeSp = appearance.terminalFontSizeSp,
+					isOpen = state.workspaceFilesVisible,
 				)
 			}
 		} else {

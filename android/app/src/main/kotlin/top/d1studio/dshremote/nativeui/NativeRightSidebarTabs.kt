@@ -75,6 +75,7 @@ import java.util.UUID
 @Composable
 internal fun NativeTerminalTabPane(
 	sessionId: String?,
+	launches: RightTerminalLaunches,
 	codeFontSizeSp: Int,
 	onListTerminals: suspend () -> List<NativeTerminalInfo>,
 	onListShells: suspend () -> List<NativeTerminalShell>,
@@ -94,6 +95,7 @@ internal fun NativeTerminalTabPane(
 	val terminals = remember(sessionId) { mutableStateListOf<NativeTerminalInfo>() }
 	var shells by remember(sessionId) { mutableStateOf<List<NativeTerminalShell>>(emptyList()) }
 	var activeId by remember(sessionId) { mutableStateOf<String?>(null) }
+	LaunchedEffect(activeId) { if (activeId != null) launches.selectedId = activeId }
 	var loading by remember(sessionId) { mutableStateOf(true) }
 	var errorMsg by remember(sessionId) { mutableStateOf<String?>(null) }
 	var closing by remember(sessionId) { mutableStateOf<String?>(null) }
@@ -135,7 +137,8 @@ internal fun NativeTerminalTabPane(
 		}
 	}
 
-	LaunchedEffect(sessionId) {
+	val pending = launches.pending
+	LaunchedEffect(sessionId, launches.revision) {
 		if (sessionId == null) {
 			loading = false
 			errorMsg = "请先打开一个会话"
@@ -149,19 +152,22 @@ internal fun NativeTerminalTabPane(
 			shells = discoveredShells
 			terminals.clear()
 			terminals.addAll(existing)
-			if (existing.isNotEmpty()) {
-				activeId = existing.first().id
+			if (pending == null && existing.isNotEmpty()) {
+				activeId = existing.firstOrNull { it.id == launches.selectedId }?.id ?: existing.first().id
 				loading = false
 			} else {
-				val defaultShell = discoveredShells.firstOrNull()?.path
-				val info = onCreateTerminal(UUID.randomUUID().toString(), measuredCols, measuredRows, defaultShell)
+				val info = onCreateTerminal(UUID.randomUUID().toString(), measuredCols, measuredRows, pending?.shellPath)
 				terminals += info
 				activeId = info.id
 				loading = false
 			}
+		} catch (cancel: kotlinx.coroutines.CancellationException) {
+			throw cancel
 		} catch (error: Exception) {
 			loading = false
 			errorMsg = error.message?.takeIf { it.isNotBlank() } ?: "当前主机暂不支持远程终端"
+		} finally {
+			if (pending === launches.pending) launches.pending = null
 		}
 	}
 
@@ -526,7 +532,7 @@ private fun effectivePort(uri: Uri): Int = when {
 @Composable
 internal fun NativeBrowserTabPane(
 	gatewayOrigin: String?,
-	connectionConfig: NativeConnectionConfig?,
+	client: NativeRemoteBrowserClient?,
 	recentUrls: List<String> = emptyList(),
 	onTitleChange: (String) -> Unit = {},
 	modifier: Modifier = Modifier,
@@ -538,22 +544,13 @@ internal fun NativeBrowserTabPane(
 	val typography = DshTheme.typography
 	val context = LocalContext.current
 
-	val client = remember(connectionConfig) {
-		connectionConfig?.let { NativeRemoteBrowserClient(it) }
-	}
 	val browserState = client?.state?.collectAsState()?.value
 
 	var addressDraft by remember { mutableStateOf("") }
 	var validationError by remember { mutableStateOf<String?>(null) }
-	var hasRequestedNavigation by remember { mutableStateOf(false) }
+	var hasRequestedNavigation by remember(client) { mutableStateOf(!browserState?.currentUrl.isNullOrBlank()) }
 	var keyboardFocusSignal by remember { mutableIntStateOf(0) }
 
-	LaunchedEffect(client) {
-		client?.connect()
-	}
-	DisposableEffect(client) {
-		onDispose { client?.close() }
-	}
 	LaunchedEffect(browserState?.currentUrl) {
 		val remoteUrl = browserState?.currentUrl.orEmpty()
 		if (remoteUrl.isNotBlank()) addressDraft = remoteUrl

@@ -16,6 +16,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +39,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -49,7 +54,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +77,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import top.d1studio.dshremote.designsystem.DshAnchoredPopover
@@ -88,6 +91,7 @@ import top.d1studio.dshremote.designsystem.DshChevronDownIcon
 import top.d1studio.dshremote.designsystem.DshCloseFillIcon
 import top.d1studio.dshremote.designsystem.DshCloseIcon
 import top.d1studio.dshremote.designsystem.DshCollapseExpandIcon
+import top.d1studio.dshremote.designsystem.DshCollapsedSidebarLeadingControls
 import top.d1studio.dshremote.designsystem.DshCompassIcon
 import top.d1studio.dshremote.designsystem.DshCopyIcon
 import top.d1studio.dshremote.designsystem.DshDownloadIcon
@@ -98,14 +102,14 @@ import top.d1studio.dshremote.designsystem.DshFolderIcon
 import top.d1studio.dshremote.designsystem.DshFolderOpenIcon
 import top.d1studio.dshremote.designsystem.DshGaugeIcon
 import top.d1studio.dshremote.designsystem.DshGlobeIcon
-import top.d1studio.dshremote.designsystem.DshGuideBrowserArtwork
-import top.d1studio.dshremote.designsystem.DshGuideFilesArtwork
-import top.d1studio.dshremote.designsystem.DshGuideTerminalArtwork
+import top.d1studio.dshremote.designsystem.DshCubeIcon
+import top.d1studio.dshremote.designsystem.DshSplitPaneIcon
+import top.d1studio.dshremote.designsystem.DshTimelineIcon
 import top.d1studio.dshremote.designsystem.DshHairlineDivider
 import top.d1studio.dshremote.designsystem.DshIconButton
 import top.d1studio.dshremote.designsystem.DshMenuDivider
 import top.d1studio.dshremote.designsystem.DshMenuRow
-import top.d1studio.dshremote.designsystem.DshPlusIcon
+import top.d1studio.dshremote.designsystem.DshPluginPinwheelIcon
 import top.d1studio.dshremote.designsystem.DshRefreshIcon
 import top.d1studio.dshremote.designsystem.DshRightSidebarCollapseIcon
 import top.d1studio.dshremote.designsystem.DshSearchIcon
@@ -116,7 +120,9 @@ import top.d1studio.dshremote.designsystem.DshSurfaceCardVariant
 import top.d1studio.dshremote.designsystem.DshTextField
 import top.d1studio.dshremote.designsystem.DshTheme
 import top.d1studio.dshremote.designsystem.LocalDshGlassBackdrop
+import top.d1studio.dshremote.designsystem.LocalDshLeftSidebarEffectiveCollapsed
 import top.d1studio.dshremote.designsystem.dshHairlineWidth
+import top.d1studio.dshremote.designsystem.dshResizeViewport
 import top.d1studio.dshremote.glassspike.glassBackdropSource
 import top.d1studio.dshremote.glassspike.rememberGlassBackdropState
 import java.text.SimpleDateFormat
@@ -134,7 +140,7 @@ private enum class FileViewerMode(val label: String) {
 }
 
 /**
- * 1:1 Official DeepSeek Harness 0.4.0-rc.1 Right Sidebar (`ui-sidebar-right` + `ui-dockkit` + `ui-sidebar-files` + `timeline`):
+ * Native right sidebar with a permanent first guide tab in each pane.
  * - `38dp` bottom-aligned dockkit strip with quiet sole guide tab, long-press close menu, overlaid `DshCloseFillIcon`.
  * - `开始` guide pane with official compass tint, `380dp` cards, and shell picker on `新建终端`.
  * - `文件` pane with `[🗂️ | ⌄]` OpenTargetButton, regular-leaf `PathLabel`, toggleable search with match highlight,
@@ -148,42 +154,29 @@ private enum class FileViewerMode(val label: String) {
 internal fun NativeWorkspaceFilesOverlay(
 	state: NativeTimelineUiState,
 	onClose: () -> Unit,
-	onRetry: () -> Unit,
-	onToggleTreeDirectory: (NativeWorkspaceFileEntry) -> Unit = {},
-	onToggleHiddenFiles: () -> Unit = {},
+	actions: NativeRightActions,
 	onOpenFilePreview: (String) -> Unit = {},
-	onReloadFilePreview: (String) -> Unit = {},
-	onLoadMorePreview: () -> Unit = {},
 	onSearchFiles: (String) -> Unit = {},
-	onFocusTab: (String) -> Unit = {},
-	onCloseTab: (String) -> Unit = {},
-	onCloseOtherTabs: (String) -> Unit = {},
-	onCloseTabsToEnd: (String) -> Unit = {},
-	onAddGuideTab: () -> Unit = {},
-	onOpenKindTab: (NativeRightTabKind, String?) -> Unit = { _, _ -> },
-	onBrowsePlugins: () -> Unit = {},
-	onCreatePluginDraft: (String) -> Unit = {},
-	onBrowserTitleChange: (String) -> Unit = {},
-	onRefreshStallCaptures: () -> Unit = {},
+	onLoadOlder: () -> Unit = {},
+	pluginRightTabs: List<NativePluginRightTabSpec> = emptyList(),
+	onNavigateFromPluginToSession: (String) -> Unit = {},
+	onLivePluginCatalogHarvested: (String) -> Unit = {},
+	chatFontSizeSp: Int = 14,
+	onBrowsePlugins: (() -> Unit)? = null,
+	onCreatePluginDraft: ((String) -> Unit)? = null,
 	onSave: (NativeWorkspaceFileEntry) -> Unit,
-	onReconcile: () -> Unit = {},
-	onNewAttempt: () -> Unit = {},
 	onJumpToSeq: (Long) -> Unit = {},
 	sessionId: String? = null,
 	gatewayOrigin: String? = null,
 	connectionConfig: NativeConnectionConfig? = null,
-	onListTerminals: suspend () -> List<NativeTerminalInfo> = { emptyList() },
-	onListTerminalShells: suspend () -> List<NativeTerminalShell> = { emptyList() },
-	onCreateTerminal: suspend (id: String, cols: Int, rows: Int, shellPath: String?) -> NativeTerminalInfo = { _, _, _, _ ->
-		throw NativeApiException("capability-unavailable", 503, "Remote terminal unavailable")
-	},
-	onCloseTerminal: suspend (id: String) -> Boolean = { false },
-	onAttachTerminal: (terminalId: String) -> NativeTerminalConnection? = { null },
 	codeFontSizeSp: Int = 11,
 	terminalFontSizeSp: Int = 12,
 	modifier: Modifier = Modifier,
 	expanded: Boolean = false,
 	onToggleExpand: () -> Unit = {},
+	onToggleLeftSidebar: (() -> Unit)? = null,
+	onNewSession: (() -> Unit)? = null,
+	isOpen: Boolean = true,
 ) {
 	val colors = DshTheme.colors
 	val spacing = DshTheme.spacing
@@ -191,22 +184,28 @@ internal fun NativeWorkspaceFilesOverlay(
 	val shapes = DshTheme.shapes
 	val typography = DshTheme.typography
 	val context = LocalContext.current
-	val scope = rememberCoroutineScope()
-	val rightBackdrop = rememberGlassBackdropState()
-
-	val tabs = remember(state.rightSidebarTabs) {
-		state.rightSidebarTabs.ifEmpty {
-			listOf(
-				NativeRightSidebarTab(RIGHT_TAB_ID_TIMELINE, NativeRightTabKind.TIMELINE, "时间线"),
-				NativeRightSidebarTab(RIGHT_TAB_ID_FILES, NativeRightTabKind.FILES, "文件"),
-			)
-		}
+	val split = state.otherRightTabId != null
+	val browserOpen = state.rightSidebarTabs.any { it.kind == NativeRightTabKind.BROWSER }
+	val browser = remember(sessionId, connectionConfig, browserOpen) {
+		if (browserOpen && connectionConfig != null) NativeRemoteBrowserClient(connectionConfig) else null
 	}
-	val activeTab = tabs.firstOrNull { it.id == state.activeRightTabId }
-		?: tabs.firstOrNull { it.kind == NativeRightTabKind.FILES }
-		?: tabs.first()
-	val hasGuideTab = tabs.any { it.kind == NativeRightTabKind.GUIDE }
+	DisposableEffect(browser) {
+		browser?.connect()
+		onDispose { browser?.close() }
+	}
+	NativeRightPanes(split, modifier, sessionId, state.rightSplitFraction, actions.resize) { secondary, showSplit ->
+	val rightBackdrop = rememberGlassBackdropState()
+	val tabs = remember(state.rightSidebarTabs, secondary) { state.rightSidebarTabs.filter { it.secondary == secondary } }
+	val activeTab = state.selectedRightTab(secondary)
 	val isSoleGuideTab = tabs.size == 1 && activeTab.kind == NativeRightTabKind.GUIDE
+	val lastPane = !split || secondary
+	fun focusPane() {
+		if (state.activeRightTabId != activeTab.id) actions.focus(activeTab.id)
+	}
+	fun openPreview(path: String) {
+		focusPane()
+		onOpenFilePreview(path)
+	}
 
 	var filesSearchOpen by remember(sessionId) { mutableStateOf(false) }
 	var openTargetMenuOpen by remember { mutableStateOf(false) }
@@ -222,7 +221,7 @@ internal fun NativeWorkspaceFilesOverlay(
 			}
 		}
 	}
-	BackHandler(enabled = filesSearchOpen && activeTab.kind == NativeRightTabKind.FILES) {
+	BackHandler(enabled = isOpen && filesSearchOpen && activeTab.kind == NativeRightTabKind.FILES) {
 		if (state.workspaceSearchQuery.isNotEmpty()) onSearchFiles("")
 		filesSearchOpen = false
 	}
@@ -253,15 +252,6 @@ internal fun NativeWorkspaceFilesOverlay(
 		else state.workspaceTreeByDir.values.any { list -> list.any { it.name.startsWith(".") } }
 	}
 
-	val recentUrls = remember(state.snapshot?.messages) {
-		val urlRegex = Regex("""https?://[^\s<>"')\]`]+""")
-		state.snapshot?.messages.orEmpty()
-			.asReversed()
-			.flatMap { m -> urlRegex.findAll(m.text).map { it.value }.toList() }
-			.distinct()
-			.take(4)
-	}
-
 	fun copyToClipboard(label: String, value: String, toast: String = "已复制") {
 		val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 		cm.setPrimaryClip(ClipData.newPlainText(label, value))
@@ -269,7 +259,12 @@ internal fun NativeWorkspaceFilesOverlay(
 	}
 
 	CompositionLocalProvider(LocalDshGlassBackdrop provides rightBackdrop) {
-		Box(modifier = modifier.fillMaxSize().background(colors.bgBase)) {
+		Box(modifier = Modifier.fillMaxSize().background(colors.bgBase).pointerInput(split, actions, activeTab.id) {
+			if (split) awaitEachGesture {
+				awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+				actions.focus(activeTab.id)
+			}
+		}) {
 			Column(modifier = Modifier.fillMaxSize()) {
 				// Official 38dp bottom-aligned Dockkit strip.
 				Row(
@@ -284,13 +279,40 @@ internal fun NativeWorkspaceFilesOverlay(
 						),
 					verticalAlignment = Alignment.CenterVertically,
 				) {
+					if (!secondary && expanded && LocalDshLeftSidebarEffectiveCollapsed.current && onToggleLeftSidebar != null) {
+						DshCollapsedSidebarLeadingControls(
+							openSidebarDesc = NativeStrings.openSidebar,
+							onOpenSidebar = onToggleLeftSidebar,
+							newSessionDesc = NativeStrings.newSession,
+							onNewSession = onNewSession,
+						)
+						Spacer(Modifier.width(spacing.sm))
+					}
+					val guide = tabs.first()
+					DockStripTabChip(
+						tab = guide,
+						selected = activeTab.id == guide.id,
+						quiet = isSoleGuideTab,
+						onSelect = { actions.focus(guide.id) },
+						onLongPress = { if (tabs.size > 1) tabMenuId = guide.id },
+						onClose = {},
+					)
+					DshAnchoredPopover(
+						expanded = tabMenuId == guide.id,
+						onDismissRequest = { tabMenuId = null },
+						width = dims.popoverNarrowWidth,
+					) {
+						DshMenuRow("关闭右侧标签页", onClick = { tabMenuId = null; actions.closeAfter(guide.id) })
+					}
 					Row(
 						modifier = Modifier
 							.weight(1f)
+							.dshResizeViewport()
 							.horizontalScroll(rememberScrollState()),
 						verticalAlignment = Alignment.CenterVertically,
 					) {
 						tabs.forEachIndexed { idx, tab ->
+							if (idx == 0) return@forEachIndexed
 							val selected = tab.id == activeTab.id
 							if (idx > 0) {
 								val prevSelected = tabs[idx - 1].id == activeTab.id
@@ -312,14 +334,18 @@ internal fun NativeWorkspaceFilesOverlay(
 							}
 							val tabIdx = idx
 							val hasTabsAfter = tabIdx < tabs.lastIndex
-							Box {
+							val reveal = remember(tab.id) { BringIntoViewRequester() }
+							LaunchedEffect(tab.id, selected, isOpen) {
+								if (selected && isOpen) reveal.bringIntoView()
+							}
+							Box(Modifier.bringIntoViewRequester(reveal)) {
 								DockStripTabChip(
 									tab = tab,
 									selected = selected,
-									quiet = isSoleGuideTab && tab.kind == NativeRightTabKind.GUIDE,
-									onSelect = { onFocusTab(tab.id) },
+									quiet = false,
+									onSelect = { actions.focus(tab.id) },
 									onLongPress = { tabMenuId = tab.id },
-									onClose = { onCloseTab(tab.id) },
+									onClose = { actions.close(tab.id) },
 								)
 								DshAnchoredPopover(
 									expanded = tabMenuId == tab.id,
@@ -330,15 +356,15 @@ internal fun NativeWorkspaceFilesOverlay(
 										label = "关闭",
 										onClick = {
 											tabMenuId = null
-											onCloseTab(tab.id)
+											actions.close(tab.id)
 										},
 									)
-									if (tabs.size > 1) {
+									if (tabs.size > 2) {
 										DshMenuRow(
 											label = "关闭其他标签页",
 											onClick = {
 												tabMenuId = null
-												onCloseOtherTabs(tab.id)
+												actions.closeOthers(tab.id)
 											},
 										)
 									}
@@ -347,23 +373,23 @@ internal fun NativeWorkspaceFilesOverlay(
 											label = "关闭右侧标签页",
 											onClick = {
 												tabMenuId = null
-												onCloseTabsToEnd(tab.id)
+												actions.closeAfter(tab.id)
 											},
 										)
 									}
 								}
 							}
 						}
-						if (!hasGuideTab) {
-							Spacer(Modifier.width(spacing.xs))
-							DshIconButton(
-								contentDesc = "新标签页",
-								onClick = onAddGuideTab,
-								tint = colors.labelSecondary,
-								iconSize = dims.iconSm,
-								containerSize = dims.rightTabHeight,
-							) { tint, size -> DshPlusIcon(tint, size) }
-						}
+					}
+					if (lastPane) {
+					if (showSplit || split) {
+						DshIconButton(
+							contentDesc = if (split) "合并分栏" else "分栏",
+							onClick = actions.split,
+							tint = colors.labelSecondary,
+							iconSize = dims.iconMd,
+							containerSize = dims.rightTabHeight,
+						) { tint, size -> DshSplitPaneIcon(tint, size) }
 					}
 					DshIconButton(
 						contentDesc = if (expanded) "退出全屏" else "全屏",
@@ -381,121 +407,32 @@ internal fun NativeWorkspaceFilesOverlay(
 						iconSize = dims.iconSm,
 						containerSize = dims.rightTabHeight,
 					) { tint, size -> DshRightSidebarCollapseIcon(tint, size) }
+					}
 				}
 				if (activeTab.kind != NativeRightTabKind.GUIDE && activeTab.kind != NativeRightTabKind.FILES) {
 					DshHairlineDivider(color = colors.borderL3)
 				}
 
 				when (activeTab.kind) {
-					NativeRightTabKind.GUIDE -> {
-						var guideShells by remember(sessionId) { mutableStateOf<List<NativeTerminalShell>>(emptyList()) }
-						var shellPickerOpen by remember { mutableStateOf(false) }
-						Box(
-							modifier = Modifier
-								.weight(1f)
-								.fillMaxWidth()
-								.glassBackdropSource(rightBackdrop)
-								.background(colors.bgBase)
-								.padding(spacing.xl),
-							contentAlignment = Alignment.Center,
-						) {
-							Column(
-								modifier = Modifier.widthIn(max = dims.guideCardOfficialMaxWidth).fillMaxWidth(),
-								horizontalAlignment = Alignment.CenterHorizontally,
-							) {
-								DshCompassIcon(color = colors.guideHeroTint, size = dims.guideCompassSize)
-								Spacer(Modifier.height(dims.guideHeroGap))
-								Column(
-									modifier = Modifier.fillMaxWidth(),
-									verticalArrangement = Arrangement.spacedBy(spacing.md),
-								) {
-									GuideActionCard(
-										title = "工作区文件",
-										subtitle = "浏览会话工作区的文件",
-										artwork = { DshGuideFilesArtwork(dims.guideOfficialArtworkSize) },
-										onClick = { onOpenKindTab(NativeRightTabKind.FILES, activeTab.id) },
-									)
-									Box {
-										GuideActionCard(
-											title = "新建终端",
-											subtitle = "在会话工作区运行命令",
-											artwork = { DshGuideTerminalArtwork(dims.guideOfficialArtworkSize) },
-											onClick = { onOpenKindTab(NativeRightTabKind.TERMINAL, activeTab.id) },
-											trailing = {
-												DshIconButton(
-													contentDesc = "选择终端 Shell",
-													onClick = {
-														shellPickerOpen = true
-														if (guideShells.isEmpty()) {
-															scope.launch {
-																guideShells = runCatching { onListTerminalShells() }.getOrDefault(emptyList())
-															}
-														}
-													},
-													tint = colors.labelTertiary,
-													iconSize = dims.iconSm,
-													containerSize = dims.sidebarActionButtonSize,
-												) { tint, size -> DshChevronDownIcon(tint, size) }
-											},
-										)
-										DshAnchoredPopover(
-											expanded = shellPickerOpen,
-											onDismissRequest = { shellPickerOpen = false },
-											width = dims.popoverNarrowWidth,
-											alignEnd = true,
-										) {
-											if (guideShells.isEmpty()) {
-												DshMenuRow(
-													label = "默认终端",
-													leadingIcon = { DshApiTerminalIcon(it, dims.iconSm) },
-													onClick = {
-														shellPickerOpen = false
-														onOpenKindTab(NativeRightTabKind.TERMINAL, activeTab.id)
-													},
-												)
-											} else {
-												guideShells.forEach { shell ->
-													DshMenuRow(
-														label = shell.name,
-														subtitle = shell.path,
-														leadingIcon = { DshApiTerminalIcon(it, dims.iconSm) },
-														onClick = {
-															shellPickerOpen = false
-															onOpenKindTab(NativeRightTabKind.TERMINAL, activeTab.id)
-														},
-													)
-												}
-											}
-										}
-									}
-									GuideActionCard(
-										title = "浏览器",
-										subtitle = "浏览网页",
-										artwork = { DshGuideBrowserArtwork(dims.guideOfficialArtworkSize) },
-										onClick = { onOpenKindTab(NativeRightTabKind.BROWSER, activeTab.id) },
-									)
-								}
-								Spacer(Modifier.height(spacing.lg))
-								Row(
-									horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-									verticalAlignment = Alignment.CenterVertically,
-								) {
-									DshButton(
-										label = "浏览更多插件",
-										variant = DshButtonVariant.Ghost,
-										size = DshButtonSize.Sm,
-										onClick = onBrowsePlugins,
-									)
-									DshButton(
-										label = "创建你的插件",
-										variant = DshButtonVariant.Ghost,
-										size = DshButtonSize.Sm,
-										onClick = { onCreatePluginDraft("创建一个带右侧栏入口的 DSH 插件。") },
-									)
-								}
-							}
-						}
-					}
+					NativeRightTabKind.GUIDE -> NativeRightGuide(
+						modifier = Modifier.weight(1f).fillMaxWidth().glassBackdropSource(rightBackdrop),
+						tools = pluginRightTabs,
+						onListShells = actions.shells,
+						onOpen = { kind, shell ->
+							if (kind == NativeRightTabKind.TERMINAL) actions.launches.request(shell)
+							actions.open(kind, activeTab.id)
+						},
+						onPlugin = { actions.openPlugin(it, activeTab.id) },
+						onBrowse = onBrowsePlugins,
+						onCreate = onCreatePluginDraft,
+					)
+					NativeRightTabKind.INSPECTOR -> NativeSessionInspectorPane(
+						state = state,
+						isOpen = isOpen,
+						onJumpToSeq = onJumpToSeq,
+						onLoadOlder = onLoadOlder,
+						modifier = Modifier.weight(1f).fillMaxWidth(),
+					)
 
 					NativeRightTabKind.FILES -> {
 						Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -510,12 +447,12 @@ internal fun NativeWorkspaceFilesOverlay(
 							) {
 								DshPathLabel(
 									path = rootPath.orEmpty(),
-									modifier = Modifier.weight(1f),
+									modifier = Modifier.weight(1f).dshResizeViewport(),
 								)
 								DshIconButton(
 									contentDesc = "重新读取",
 									enabled = !state.isLoadingWorkspaceFiles,
-									onClick = onRetry,
+									onClick = actions.retry,
 									tint = colors.labelSecondary,
 									iconSize = dims.iconSm,
 									containerSize = dims.sidebarActionButtonSize,
@@ -586,7 +523,7 @@ internal fun NativeWorkspaceFilesOverlay(
 											leadingIcon = { DshApiTerminalIcon(it, dims.iconSm) },
 											onClick = {
 												openTargetMenuOpen = false
-												onOpenKindTab(NativeRightTabKind.TERMINAL, null)
+												actions.open(NativeRightTabKind.TERMINAL, activeTab.id)
 											},
 										)
 										DshMenuDivider()
@@ -597,7 +534,7 @@ internal fun NativeWorkspaceFilesOverlay(
 											},
 											onClick = {
 												openTargetMenuOpen = false
-												onToggleHiddenFiles()
+												actions.toggleHidden()
 											},
 										)
 									}
@@ -700,11 +637,11 @@ internal fun NativeWorkspaceFilesOverlay(
 															if (isDir) {
 																filesSearchOpen = false
 																onSearchFiles("")
-																onToggleTreeDirectory(
+																actions.toggleDirectory(
 																	NativeWorkspaceFileEntry(match.path.substringAfterLast('/'), resolved, "directory"),
 																)
 															} else {
-																onOpenFilePreview(resolved)
+																openPreview(resolved)
 															}
 														}
 														.padding(horizontal = dims.fileTreeRowHorizPad, vertical = dims.fileTreeRowVertPad),
@@ -742,7 +679,7 @@ internal fun NativeWorkspaceFilesOverlay(
 											DshSurfaceCard(variant = DshSurfaceCardVariant.Error, contentPadding = spacing.lg) {
 												BasicText("无法读取此目录，请重试", style = typography.secondary13(colors.stateErrorPrimary))
 												Spacer(Modifier.height(spacing.md))
-												DshButton(label = NativeStrings.retry, onClick = onRetry, variant = DshButtonVariant.Outline, size = DshButtonSize.Sm)
+												DshButton(label = NativeStrings.retry, onClick = actions.retry, variant = DshButtonVariant.Outline, size = DshButtonSize.Sm)
 											}
 										}
 									}
@@ -755,10 +692,13 @@ internal fun NativeWorkspaceFilesOverlay(
 										}
 									}
 									else -> {
+										// File names are single-line. Reveal the same layer as the
+										// divider moves instead of remeasuring every icon and label.
 										LazyColumn(
 											modifier = Modifier
 												.weight(1f)
 												.fillMaxWidth()
+												.dshResizeViewport()
 												.glassBackdropSource(rightBackdrop)
 												.background(colors.bgBase)
 												.padding(horizontal = spacing.xs, vertical = spacing.xs),
@@ -779,8 +719,8 @@ internal fun NativeWorkspaceFilesOverlay(
 																.combinedClickable(
 																	enabled = isDir || isFile,
 																	onClick = {
-																		if (isDir) onToggleTreeDirectory(row.entry)
-																		else if (isFile) onOpenFilePreview(row.entry.path)
+																		if (isDir) actions.toggleDirectory(row.entry)
+																		else if (isFile) openPreview(row.entry.path)
 																	},
 																	onLongClick = { rowMenuEntry = row.entry },
 																)
@@ -844,7 +784,7 @@ internal fun NativeWorkspaceFilesOverlay(
 																label = "在侧边栏打开",
 																onClick = {
 																	rowMenuEntry = null
-																	onOpenFilePreview(row.entry.path)
+																	openPreview(row.entry.path)
 																},
 															)
 														}
@@ -876,7 +816,7 @@ internal fun NativeWorkspaceFilesOverlay(
 														style = typography.micro11(colors.labelCaption),
 														modifier = Modifier
 															.fillMaxWidth()
-															.clickable { onToggleHiddenFiles() }
+															.clickable { actions.toggleHidden() }
 															.padding(horizontal = spacing.lg, vertical = spacing.sm),
 													)
 												}
@@ -889,16 +829,8 @@ internal fun NativeWorkspaceFilesOverlay(
 					}
 
 					NativeRightTabKind.FILE_PREVIEW -> {
-						val path = activeTab.filePath ?: state.workspaceFilePreviewPath
+						val path = activeTab.filePath
 						val preview = path?.let { state.filePreviewsByPath[it] }
-							?: path?.let {
-								NativeOpenFilePreview(
-									path = it,
-									text = state.workspaceFilePreviewText,
-									isLoading = state.isLoadingFilePreview,
-									error = state.workspaceFilePreviewError,
-								)
-							}
 						val textPreview = preview?.text
 						val imageBytes = preview?.imageBytes
 						val pdfBytes = preview?.pdfBytes
@@ -930,9 +862,11 @@ internal fun NativeWorkspaceFilesOverlay(
 								totalLines > 0 && lastVisible >= totalLines - 24
 							}
 						}
-						LaunchedEffect(nearBottom, textPreview?.eof, state.isLoadingFilePreview) {
-							if (nearBottom && textPreview != null && !textPreview.eof && !state.isLoadingFilePreview) {
-								onLoadMorePreview()
+						LaunchedEffect(isOpen, path, nearBottom, textPreview?.eof, preview?.isLoading) {
+							if (isOpen && nearBottom && textPreview != null && !textPreview.eof &&
+								!preview.isLoading && preview.error == null
+							) {
+								actions.more(preview.path)
 							}
 						}
 						LaunchedEffect(copiedAll) {
@@ -989,14 +923,14 @@ internal fun NativeWorkspaceFilesOverlay(
 									}
 									DshIconButton(
 										contentDesc = "重新读取",
-										onClick = { onReloadFilePreview(path) },
+										onClick = { actions.reload(path) },
 										tint = colors.labelSecondary,
 										iconSize = dims.iconSm,
 										containerSize = dims.sidebarActionButtonSize,
 									) { tint, size -> DshRefreshIcon(tint, size) }
 									DshIconButton(
 										contentDesc = "在文件树中查看",
-										onClick = { onOpenKindTab(NativeRightTabKind.FILES, null) },
+										onClick = { actions.open(NativeRightTabKind.FILES, activeTab.id) },
 										tint = colors.labelSecondary,
 										iconSize = dims.iconSm,
 										containerSize = dims.sidebarActionButtonSize,
@@ -1101,10 +1035,10 @@ internal fun NativeWorkspaceFilesOverlay(
 										if (!textPreview.eof) {
 											Spacer(Modifier.height(spacing.md))
 											DshButton(
-												label = if (state.isLoadingFilePreview) "加载中…" else "加载更多",
+												label = if (preview.isLoading) "加载中…" else "加载更多",
 												variant = DshButtonVariant.Outline,
 												size = DshButtonSize.Sm,
-												onClick = onLoadMorePreview,
+												onClick = { actions.more(preview.path) },
 											)
 										}
 									}
@@ -1233,7 +1167,11 @@ internal fun NativeWorkspaceFilesOverlay(
 														}
 													}
 												}
-												if (!textPreview.eof && state.isLoadingFilePreview) {
+												if (!textPreview.eof && preview.error != null) {
+													item(key = "__retry_more__") {
+														DshButton("读取失败，点击重试", onClick = { actions.more(preview.path) })
+													}
+												} else if (!textPreview.eof && preview.isLoading) {
 													item(key = "__loading_more__") {
 														Row(
 															modifier = Modifier.padding(spacing.md),
@@ -1256,24 +1194,62 @@ internal fun NativeWorkspaceFilesOverlay(
 					NativeRightTabKind.TERMINAL -> {
 						NativeTerminalTabPane(
 							sessionId = sessionId,
+							launches = actions.launches,
 							codeFontSizeSp = terminalFontSizeSp,
-							onListTerminals = onListTerminals,
-							onListShells = onListTerminalShells,
-							onCreateTerminal = onCreateTerminal,
-							onCloseTerminal = onCloseTerminal,
-							onAttachTerminal = onAttachTerminal,
+							onListTerminals = actions.terminals,
+							onListShells = actions.shells,
+							onCreateTerminal = actions.createTerminal,
+							onCloseTerminal = actions.closeTerminal,
+							onAttachTerminal = actions.attachTerminal,
 							modifier = Modifier.weight(1f).fillMaxWidth(),
 						)
 					}
 
 					NativeRightTabKind.BROWSER -> {
+						val recentUrls = remember(state.snapshot?.messages) {
+							val urlRegex = Regex("""https?://[^\s<>"')\]`]+""")
+							state.snapshot?.messages.orEmpty().asReversed().asSequence()
+								.flatMap { m -> urlRegex.findAll(m.text).map { it.value } }
+								.distinct().take(4).toList()
+						}
 						NativeBrowserTabPane(
 							gatewayOrigin = gatewayOrigin,
-							connectionConfig = connectionConfig,
+							client = browser,
 							recentUrls = recentUrls,
-							onTitleChange = onBrowserTitleChange,
+							onTitleChange = actions.browserTitle,
 							modifier = Modifier.weight(1f).fillMaxWidth(),
 						)
+					}
+
+					NativeRightTabKind.PLUGIN_EXTENSION -> {
+						val extKindId = activeTab.extensionKindId
+						if (!isOpen) {
+							Box(modifier = Modifier.weight(1f).fillMaxWidth())
+						} else if (connectionConfig != null && !sessionId.isNullOrBlank() && !extKindId.isNullOrBlank()) {
+							NativePluginWebIsland(
+								config = connectionConfig,
+								target = NativePluginIslandTarget.RightSidebarTab(
+									tabKindId = extKindId,
+									title = activeTab.title,
+									sessionId = sessionId,
+								),
+								chatFontSizeSp = chatFontSizeSp,
+								onNavigateToSession = onNavigateFromPluginToSession,
+								onLiveCatalogHarvested = onLivePluginCatalogHarvested,
+								onExit = { actions.close(activeTab.id) },
+								modifier = Modifier.weight(1f).fillMaxWidth(),
+							)
+						} else {
+							Box(
+								modifier = Modifier.weight(1f).fillMaxWidth().padding(spacing.xl),
+								contentAlignment = Alignment.Center,
+							) {
+								BasicText(
+									text = "请先打开一个会话以加载此插件标签页",
+									style = typography.secondary13(colors.labelTertiary),
+								)
+							}
+						}
 					}
 
 					NativeRightTabKind.TIMELINE -> {
@@ -1470,8 +1446,8 @@ internal fun NativeWorkspaceFilesOverlay(
 				}
 			}
 
-			// Official bottom-right 34dp `(◔)` floating button -> Liquid Glass `卡顿采样` popover.
-			Box(
+			// A single stall control for the whole dock.
+			if (lastPane) Box(
 				modifier = Modifier
 					.align(Alignment.BottomEnd)
 					.padding(spacing.xl),
@@ -1485,7 +1461,7 @@ internal fun NativeWorkspaceFilesOverlay(
 						.border(dshHairlineWidth(), colors.borderL2, CircleShape)
 						.clickable {
 							diagPopoverOpen = !diagPopoverOpen
-							if (diagPopoverOpen) onRefreshStallCaptures()
+							if (diagPopoverOpen) actions.refreshStalls()
 						}
 						.semantics {
 							role = Role.Button
@@ -1515,7 +1491,7 @@ internal fun NativeWorkspaceFilesOverlay(
 							DshIconButton(
 								contentDesc = "刷新",
 								enabled = !state.isLoadingStallCaptures,
-								onClick = onRefreshStallCaptures,
+								onClick = actions.refreshStalls,
 								tint = colors.labelSecondary,
 								iconSize = dims.iconSm,
 								containerSize = dims.codeToolbarIconButtonSize,
@@ -1554,6 +1530,7 @@ internal fun NativeWorkspaceFilesOverlay(
 			}
 		}
 	}
+	}
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1589,18 +1566,23 @@ private fun DockStripTabChip(
 				.align(Alignment.CenterStart)
 				.padding(
 					start = dims.fileTreeRowHorizPad,
-					end = if (selected && !quiet) dims.sidebarActionButtonSize else dims.fileTreeRowHorizPad,
+					end = if (selected && tab.kind != NativeRightTabKind.GUIDE) dims.sidebarActionButtonSize else dims.fileTreeRowHorizPad,
 				),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.spacedBy(dims.fileTreeIconGap),
 		) {
 			when (tab.kind) {
-				NativeRightTabKind.TIMELINE -> Unit
+				NativeRightTabKind.TIMELINE -> DshTimelineIcon(colors.labelSecondary, dims.fileTreeGlyphSize)
+				NativeRightTabKind.INSPECTOR -> DshCubeIcon(colors.labelTertiary, dims.fileTreeGlyphSize)
 				NativeRightTabKind.FILES -> DshFilledFolderTabIcon(size = dims.fileTreeGlyphSize)
 				NativeRightTabKind.FILE_PREVIEW -> DshFileTypeIcon(fileName = tab.filePath ?: tab.title, size = dims.fileTreeGlyphSize)
 				NativeRightTabKind.TERMINAL -> DshApiTerminalIcon(if (selected) colors.labelPrimary else colors.labelTertiary, dims.fileTreeGlyphSize)
 				NativeRightTabKind.BROWSER -> DshGlobeIcon(if (selected) colors.labelPrimary else colors.labelTertiary, dims.fileTreeGlyphSize)
 				NativeRightTabKind.GUIDE -> DshCompassIcon(colors.labelTertiary, dims.fileTreeGlyphSize)
+				NativeRightTabKind.PLUGIN_EXTENSION -> DshPluginPinwheelIcon(
+					if (selected) colors.labelPrimary else colors.labelTertiary,
+					dims.fileTreeGlyphSize,
+				)
 			}
 			BasicText(
 				text = tab.title,
@@ -1611,7 +1593,7 @@ private fun DockStripTabChip(
 				overflow = TextOverflow.Ellipsis,
 			)
 		}
-		if (selected && !quiet) {
+		if (selected && tab.kind != NativeRightTabKind.GUIDE) {
 			Box(
 				modifier = Modifier
 					.align(Alignment.CenterEnd)
@@ -1730,40 +1712,6 @@ private fun joinWorkspacePath(root: String?, relative: String): String {
 		relative
 	} else {
 		"$trimmedRoot$sep$normalizedRel"
-	}
-}
-
-@Composable
-private fun GuideActionCard(
-	title: String,
-	subtitle: String,
-	artwork: @Composable () -> Unit,
-	onClick: () -> Unit,
-	trailing: (@Composable () -> Unit)? = null,
-) {
-	val colors = DshTheme.colors
-	val spacing = DshTheme.spacing
-	val dims = DshTheme.dimensions
-	val shapes = DshTheme.shapes
-	val typography = DshTheme.typography
-	Row(
-		modifier = Modifier
-			.fillMaxWidth()
-			.heightIn(min = dims.guideCardMinHeight)
-			.clip(shapes.xl)
-			.background(colors.bgLayer1)
-			.border(dshHairlineWidth(), colors.borderL3, shapes.xl)
-			.clickable(onClick = onClick)
-			.padding(horizontal = dims.guideCardPadH, vertical = dims.guideCardPadV),
-		verticalAlignment = Alignment.CenterVertically,
-		horizontalArrangement = Arrangement.spacedBy(spacing.md),
-	) {
-		artwork()
-		Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
-			BasicText(title, style = typography.body14(colors.labelPrimary), maxLines = 1)
-			BasicText(subtitle, style = typography.caption12(colors.labelTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-		}
-		trailing?.invoke()
 	}
 }
 

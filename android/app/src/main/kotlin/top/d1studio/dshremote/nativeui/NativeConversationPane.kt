@@ -809,6 +809,9 @@ internal fun NativeConversationPane(
 	val scope = rememberCoroutineScope()
 
 	var activeTab by remember { mutableStateOf(NativeConversationTab.CHAT) }
+	LaunchedEffect(jumpToSeq) {
+		if (jumpToSeq != null) activeTab = NativeConversationTab.CHAT
+	}
 	var headerMenuOpen by remember { mutableStateOf(false) }
 	var renameOpen by remember { mutableStateOf(false) }
 
@@ -1718,7 +1721,9 @@ internal fun NativeConversationPane(
 					onQuestionCustom = onQuestionCustom,
 					onAnswerQuestions = onAnswerQuestions,
 					defaultBusySendBehavior = appearance.busySendBehavior,
-					rightbarOpenProvider = rightbarOpenProvider,
+					rightbarOpenProvider = {
+						rightbarOpenProvider() && (state.activeRightTabId == RIGHT_TAB_ID_TIMELINE || state.otherRightTabId == RIGHT_TAB_ID_TIMELINE)
+					},
 					onToggleTimelineDock = onToggleTimelineDock,
 					onReconcile = onReconcile,
 					onNewAttempt = onNewAttempt,

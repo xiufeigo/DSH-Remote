@@ -23,6 +23,11 @@ import top.d1studio.dshremote.glassspike.GlassMode
 import java.io.File
 
 class NativeSessionDetailActivity : ComponentActivity() {
+	internal var rightShortcuts: NativeRightActions? = null
+
+	override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+		rightShortcuts?.handleShortcut(event) == true || super.dispatchKeyEvent(event)
+
 	private var nativeViewModel: NativeTimelineViewModel? = null
 	private var nativeGatewayUrl: String = ""
 	private var streamNotificationsAllowed = true
@@ -81,7 +86,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 			when {
 				current?.workspaceFilesVisible == true -> {
 					if (current.workspaceFilePreviewPath != null) nativeViewModel?.closeWorkspaceFilePreview()
-					else if (current.workspaceFilesCanGoUp) nativeViewModel?.workspaceFilesUp()
+					else if (current.activeRightTabId == RIGHT_TAB_ID_FILES && current.workspaceFilesCanGoUp) nativeViewModel?.workspaceFilesUp()
 					else nativeViewModel?.closeWorkspaceFiles()
 				}
 				current?.controlsPanel != null -> nativeViewModel?.toggleControlsPanel(current.controlsPanel)
@@ -131,6 +136,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 			),
 		).get(NativeTimelineViewModel::class.java)
 		nativeViewModel = viewModel
+		val rightActions = NativeRightActions(viewModel)
 		val queueActions = NativeQueueActions(viewModel)
 		setContent {
 			val appearanceSettings by NativeAppearancePreferences.settingsFlow.collectAsState()
@@ -149,6 +155,9 @@ class NativeSessionDetailActivity : ComponentActivity() {
 			) {
 				NativeTimelineScreen(
 					fallbackTitle = fallbackTitle,
+					sessionId = sessionId,
+					connectionConfig = config,
+					rightActions = rightActions,
 					queueActions = queueActions,
 					state = state,
 					appearance = appearanceSettings.copy(glassMode = effectiveGlassMode),
@@ -156,25 +165,8 @@ class NativeSessionDetailActivity : ComponentActivity() {
 					onRefresh = viewModel::refresh,
 					onOpenWebView = ::openWebView,
 					onToggleWorkspaceFiles = viewModel::toggleWorkspaceFiles,
-					onPrefetchWorkspaceFiles = viewModel::prefetchWorkspaceFilesIfNeeded,
-					onWorkspaceFilesRetry = viewModel::retryWorkspaceFiles,
-					onWorkspaceFilesUp = viewModel::workspaceFilesUp,
-					onOpenWorkspaceDirectory = viewModel::openWorkspaceDirectory,
-					onToggleWorkspaceTreeDirectory = viewModel::toggleWorkspaceTreeDirectory,
-					onToggleHiddenWorkspaceFiles = viewModel::toggleShowHiddenWorkspaceFiles,
-					onFocusRightSidebarTab = viewModel::focusRightSidebarTab,
-					onCloseRightSidebarTab = viewModel::closeRightSidebarTab,
-					onCloseOtherRightTabs = viewModel::closeOtherRightTabs,
-					onCloseRightTabsToEnd = viewModel::closeRightTabsToEnd,
-					onBrowserTitleChange = viewModel::updateBrowserTabTitle,
-					onRefreshStallCaptures = viewModel::refreshStallCaptures,
 					onToggleTimelineDock = viewModel::toggleTimelineDock,
-					onAddRightSidebarGuideTab = viewModel::addRightSidebarGuideTab,
-					onOpenRightSidebarKind = viewModel::openRightSidebarKind,
 					onOpenWorkspaceFilePreview = viewModel::openWorkspaceFilePreview,
-					onReloadWorkspaceFilePreview = viewModel::reloadWorkspaceFilePreview,
-					onCloseWorkspaceFilePreview = viewModel::closeWorkspaceFilePreview,
-					onLoadMoreWorkspaceFilePreview = viewModel::loadMoreWorkspaceFilePreview,
 					onSearchWorkspaceFiles = viewModel::searchWorkspaceFiles,
 					onSaveWorkspaceFile = ::saveWorkspaceFile,
 					onDraftChange = viewModel::updateDraft,

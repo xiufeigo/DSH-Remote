@@ -28,6 +28,16 @@ class NativeParityTest {
 		assertNull(deliveryPath("/work", "\\\\server\\file"))
 	}
 
+	@Test fun inspectorShowsSettledToolStatusAndRetainsUnpairedCalls() {
+		val call = page(1..1).messages.single().copy(role = "tool", status = "running", callId = "x")
+		val result = call.copy(id = "r", seq = 2, status = "completed", resultIsError = true)
+		val other = call.copy(id = "y", seq = 3, callId = "y")
+		val rows = resolveInspectorToolStates(listOf(call, result, other))
+		assertEquals("error", rows.first().status)
+		assertEquals("running", rows.last().status)
+		assertEquals("running", call.status)
+	}
+
 	@Test fun failedEditStaysOpenUntilDepartureAndReturnsToDraftOnce() {
 		val edit = NativeQueueEdit("q", "old", "  new\n ", saving = true)
 		val busy = NativeTimelineUiState(

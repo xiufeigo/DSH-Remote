@@ -579,6 +579,8 @@ data class DshDimensions(
 	val rightTabEndPad: Dp = 6.dp,
 	val openTargetButtonHeight: Dp = 24.dp,
 	val guideHeroGap: Dp = 30.dp,
+	val guideEntryGap: Dp = 14.dp,
+	val rightSplitMinWidth: Dp = 480.dp,
 	val guideCardOfficialMaxWidth: Dp = 380.dp,
 	val guideCardPadH: Dp = 20.dp,
 	val guideCardPadV: Dp = 14.dp,
