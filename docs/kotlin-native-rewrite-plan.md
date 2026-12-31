@@ -28,7 +28,7 @@
 
 ### 2.1 当前界面基线
 
-- Android 壳写入 `chrome:false, ui:'kimi'`：`android/app/src/main/java/top/d1studio/dshremote/MainActivity.java:5395-5399`。
+- Android 壳写入 `chrome:false, ui:'kimi'`：`android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java:5395-5399`。
 - 因此当前 APK 使用官方 DSH Web 内容，加上 Kimi 皮肤、设置全屏化、平板卡片、右栏与手势适配：`packages/gateway/assets/mobile-web.js:3054-3092,6242-6288,6290-7454`。
 - 浏览器/Edge 的窄屏悬浮鲸鱼、圆角抽屉是另一条路径，不应误当成 Android 当前界面。
 - 官方 UI 由大量 `@deepseek-ai/dsh-client-ui-*` 模块和 slot 组成；本仓库并不拥有完整官方界面源码与渲染实现。

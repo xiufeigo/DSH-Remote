@@ -1,4 +1,4 @@
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 /**
  * 生产 TunnelReady 纯函数的 JVM 行为测试（无模拟器）。

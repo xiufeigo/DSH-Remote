@@ -163,11 +163,11 @@ val syncDshSw by tasks.registering(Exec::class) {
 layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("build/gradle-spike/app"))
 
 android {
-	namespace = "top.d1studio.dshremote"
+	namespace = "com.xiufeigo.dshremote"
 	compileSdk = 36
 
 	defaultConfig {
-		applicationId = "top.d1studio.dshremote"
+		applicationId = "com.xiufeigo.dshremote"
 		minSdk = 24
 		targetSdk = 35
 		versionCode = appVersionCode

@@ -17,9 +17,9 @@ import { fileURLToPath } from "node:url";
 import { renderKotlinTokens } from "./extract-official-04-tokens.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const NATIVE_DIR = join(root, "android/app/src/main/kotlin/top/d1studio/dshremote/nativeui");
+const NATIVE_DIR = join(root, "android/app/src/main/kotlin/com/xiufeigo/dshremote/nativeui");
 const SNAPSHOT_REL = "design/tokens.official-dsh-0.4.0-rc.1.snapshot.json";
-const KOTLIN_REL = "android/app/src/main/kotlin/top/d1studio/dshremote/designsystem/DshOfficial04Tokens.kt";
+const KOTLIN_REL = "android/app/src/main/kotlin/com/xiufeigo/dshremote/designsystem/DshOfficial04Tokens.kt";
 
 // 内容渲染内部排版几何白名单（非业务 chrome，允许保留必要排版数值）
 const CONTENT_RENDERER_ALLOWLIST = {

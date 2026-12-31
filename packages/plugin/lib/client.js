@@ -4,11 +4,11 @@ let react = require("react");
 let react_jsx_runtime = require("react/jsx-runtime");
 //#region src/client/index.tsx
 /**
-* DSH-Remote —— 浏览器半边：设置 → 插件 里的配置卡片。
+* DSH-Remote —— 浏览器半边：DSH 0.4.1 配置页。
 *
-* 与 dsh-explorer 同一套接入方式：slots.inject("settings.plugin.item") 注册卡片；
-* 0.2.0+ 宿主该卡片槽改版为 settings.plugins.tab 列表槽，这里双槽位注册、
-* 两代宿主各取所需（详见 apply() 内注释）。
+* 插件详情「设置」走 plugins.bundle.config（key 必须等于包名 dsh-remote-plugin）；
+* 全局「设置」走 settings.section。两处都用 ctx.slots.inject 等槽位声明后再
+* register；注册失败不得吞掉，以便进入浏览器半边同步失败并在槽位再次声明时重试。
 * 数据不走 localStorage（那些值必须落在 PC 的 config.json），而是通过插件宿主
 * 半边注册在 DSH webServer 上的 /dsh-remote/config 路由读写，保存后宿主会
 * 自动重启网关子进程生效。
@@ -17,8 +17,8 @@ let react_jsx_runtime = require("react/jsx-runtime");
 * res/raw/mobile.js，对任何官方 DSH Web（装或不装本插件）完成 rail 隐藏、
 * 鲸鱼侧栏入口、设置底部 sheet 和系统栏避让。这里只保留桌面设置卡片。
 *
-* 视觉与原生插件卡对齐（同 dsh-explorer 的做法）：官方 PluginCard 所在包不在
-* 模块表上、无法 require，因此自绘同款结构并注入样式表；类名全局前缀 dshr-*，
+* 视觉与原生插件卡对齐：官方 PluginCard 所在包不在模块表上、无法 require，
+* 因此自绘同款结构并在 apply 里注入样式表；类名全局前缀 dshr-*，
 * 颜色全部走 --dsw-alias-* 主题变量，深浅色自适应。
 */
 async function fetchJson(path, init) {
@@ -154,19 +154,24 @@ input.dshr-input[type="number"] { width: 130px; }
 .dshr-note.ok { color: var(--dsw-alias-state-success-primary, #2e9e5b); }
 `;
 /**
-* 工厂物化时安装一次；loader dispose 时会一并清理插件样式标签。
-* PLG-07：另给固定 DOM id，apply() 里按 id 在 ctx dispose 时兜底移除，
-* 防 HMR 重载/插件卸载路径下重复注入。
+* 样式表在 apply 里安装，并由 ctx.effect 在插件卸载时移除。
+* 工厂保持无副作用，符合 0.4.1 客户端插件约定。
 */
 const STYLE_TAG_ID = "dsh-remote-plugin/card.css";
 const STYLE_TAG_DOM_ID = "dsh-remote-styles";
-if (typeof document !== "undefined" && document.querySelector(`style[data-plugin-css="${STYLE_TAG_ID}"]`) === null) {
+function installCardStyles() {
+	if (typeof document === "undefined") return;
+	if (document.querySelector(`style[data-plugin-css="${STYLE_TAG_ID}"]`) !== null) return;
 	const tag = document.createElement("style");
 	tag.id = STYLE_TAG_DOM_ID;
 	tag.dataset.plugin = "dsh-remote-plugin";
 	tag.dataset.pluginCss = STYLE_TAG_ID;
 	tag.textContent = CARD_CSS;
 	document.head.appendChild(tag);
+}
+function removeCardStyles() {
+	if (typeof document === "undefined") return;
+	document.getElementById(STYLE_TAG_DOM_ID)?.remove();
 }
 /** WEB-06：role="switch" 语义 + 空格/回车键盘切换 + 可选无障碍名称。 */
 function Toggle({ checked, onChange, ariaLabel }) {
@@ -237,13 +242,8 @@ function Row({ label, hint, children }) {
 		}), children]
 	});
 }
-/** 设置 → 插件 页的 DSH Remote 卡片。 */
-/**
-* 设置卡本体。`as` 参数化根元素：0.1.x 宿主的 settings.plugin.item 列表槽
-* 渲染在 <ul> 里（语义根 <li>），0.2.x 的 settings.plugins.tab 渲染在
-* div.panel 里（语义根 <div>）——见 apply() 的双槽位注册。
-*/
-function DshRemoteSettingsCard({ as = "li", defaultOpen = false } = {}) {
+/** 设置卡本体。0.4.1 的 plugins.bundle.config 与 settings.section 都渲染在 div 里。 */
+function DshRemoteSettingsCard({ as = "div", defaultOpen = false } = {}) {
 	const [open, setOpen] = (0, react.useState)(defaultOpen);
 	const [form, setForm] = (0, react.useState)(null);
 	const [status, setStatus] = (0, react.useState)(null);
@@ -685,18 +685,14 @@ function DshRemoteSettingsCard({ as = "li", defaultOpen = false } = {}) {
 		]
 	});
 }
-/** 0.2.x 设置页 tab 容器：渲染在 div.panel 里，避免 <li> 裸根。 */
-function DshRemoteSettingsTab() {
-	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(DshRemoteSettingsCard, { as: "div" });
-}
-/** 0.4.x+ 插件管理详情页（插件 → 已安装 → dsh-remote-plugin → 设置）：直接展开渲染。 */
+/** 插件管理详情页（插件 → 已安装 → dsh-remote-plugin → 设置）：直接展开渲染。 */
 function DshRemoteBundleConfig() {
 	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(DshRemoteSettingsCard, {
 		as: "div",
 		defaultOpen: true
 	});
 }
-/** 0.4.x+ 全局设置页（设置 → DSH Remote）：直接展开渲染。 */
+/** 全局设置页（设置 → DSH Remote）：直接展开渲染。 */
 function DshRemoteSettingsSection() {
 	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(DshRemoteSettingsCard, {
 		as: "div",
@@ -707,75 +703,21 @@ function DshRemoteSettingsSection() {
 const inject = ["slots"];
 const name = "dsh-remote-plugin";
 function apply(ctx) {
-	ctx.effect?.(() => () => {
-		if (typeof document !== "undefined") document.getElementById(STYLE_TAG_DOM_ID)?.remove();
+	installCardStyles();
+	ctx.effect?.(() => {
+		installCardStyles();
+		return removeCardStyles;
 	}, "dsh-remote-plugin: card styles");
-	try {
-		ctx.slots.inject("settings.plugin.item", () => {
-			try {
-				return ctx.slots.register({
-					name: "settings.plugin.item",
-					id: "dsh-remote",
-					key: "dsh-remote",
-					order: 40
-				}, DshRemoteSettingsCard);
-			} catch (error) {
-				console.error("dsh-remote: settings card register failed", error);
-				return () => {};
-			}
-		});
-	} catch (error) {
-		console.error("dsh-remote: settings card inject failed", error);
-	}
-	try {
-		ctx.slots.inject("settings.plugins.tab", () => {
-			try {
-				return ctx.slots.register({
-					name: "settings.plugins.tab",
-					id: "dsh-remote",
-					order: 40,
-					label: "DSH Remote"
-				}, DshRemoteSettingsTab);
-			} catch (error) {
-				console.error("dsh-remote: settings tab register failed", error);
-				return () => {};
-			}
-		});
-	} catch (error) {
-		console.error("dsh-remote: settings tab inject failed", error);
-	}
-	try {
-		ctx.slots.inject("plugins.bundle.config", () => {
-			try {
-				return ctx.slots.register({
-					name: "plugins.bundle.config",
-					key: "dsh-remote-plugin"
-				}, DshRemoteBundleConfig);
-			} catch (error) {
-				console.error("dsh-remote: bundle config register failed", error);
-				return () => {};
-			}
-		});
-	} catch (error) {
-		console.error("dsh-remote: bundle config inject failed", error);
-	}
-	try {
-		ctx.slots.inject("settings.section", () => {
-			try {
-				return ctx.slots.register({
-					name: "settings.section",
-					id: "dsh-remote",
-					order: 90,
-					label: "DSH Remote"
-				}, DshRemoteSettingsSection);
-			} catch (error) {
-				console.error("dsh-remote: settings section register failed", error);
-				return () => {};
-			}
-		});
-	} catch (error) {
-		console.error("dsh-remote: settings section inject failed", error);
-	}
+	ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register({
+		name: "plugins.bundle.config",
+		key: "dsh-remote-plugin"
+	}, DshRemoteBundleConfig));
+	ctx.slots.inject("settings.section", () => ctx.slots.register({
+		name: "settings.section",
+		id: "dsh-remote",
+		order: 90,
+		label: "DSH Remote"
+	}, DshRemoteSettingsSection));
 	if (typeof window !== "undefined" && typeof fetch === "function" && typeof ctx.slots?.entriesOfSlot === "function") {
 		const EXCLUDED = /* @__PURE__ */ new Set([
 			"plugins",

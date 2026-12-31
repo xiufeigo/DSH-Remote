@@ -1,9 +1,9 @@
 /**
- * DSH-Remote —— 浏览器半边：设置 → 插件 里的配置卡片。
+ * DSH-Remote —— 浏览器半边：DSH 0.4.1 配置页。
  *
- * 与 dsh-explorer 同一套接入方式：slots.inject("settings.plugin.item") 注册卡片；
- * 0.2.0+ 宿主该卡片槽改版为 settings.plugins.tab 列表槽，这里双槽位注册、
- * 两代宿主各取所需（详见 apply() 内注释）。
+ * 插件详情「设置」走 plugins.bundle.config（key 必须等于包名 dsh-remote-plugin）；
+ * 全局「设置」走 settings.section。两处都用 ctx.slots.inject 等槽位声明后再
+ * register；注册失败不得吞掉，以便进入浏览器半边同步失败并在槽位再次声明时重试。
  * 数据不走 localStorage（那些值必须落在 PC 的 config.json），而是通过插件宿主
  * 半边注册在 DSH webServer 上的 /dsh-remote/config 路由读写，保存后宿主会
  * 自动重启网关子进程生效。
@@ -12,8 +12,8 @@
  * res/raw/mobile.js，对任何官方 DSH Web（装或不装本插件）完成 rail 隐藏、
  * 鲸鱼侧栏入口、设置底部 sheet 和系统栏避让。这里只保留桌面设置卡片。
  *
- * 视觉与原生插件卡对齐（同 dsh-explorer 的做法）：官方 PluginCard 所在包不在
- * 模块表上、无法 require，因此自绘同款结构并注入样式表；类名全局前缀 dshr-*，
+ * 视觉与原生插件卡对齐：官方 PluginCard 所在包不在模块表上、无法 require，
+ * 因此自绘同款结构并在 apply 里注入样式表；类名全局前缀 dshr-*，
  * 颜色全部走 --dsw-alias-* 主题变量，深浅色自适应。
  */
 
@@ -166,19 +166,26 @@ input.dshr-input[type="number"] { width: 130px; }
 `
 
 /**
- * 工厂物化时安装一次；loader dispose 时会一并清理插件样式标签。
- * PLG-07：另给固定 DOM id，apply() 里按 id 在 ctx dispose 时兜底移除，
- * 防 HMR 重载/插件卸载路径下重复注入。
+ * 样式表在 apply 里安装，并由 ctx.effect 在插件卸载时移除。
+ * 工厂保持无副作用，符合 0.4.1 客户端插件约定。
  */
 const STYLE_TAG_ID = 'dsh-remote-plugin/card.css'
 const STYLE_TAG_DOM_ID = 'dsh-remote-styles'
-if (typeof document !== 'undefined' && document.querySelector(`style[data-plugin-css="${STYLE_TAG_ID}"]`) === null) {
+
+function installCardStyles(): void {
+  if (typeof document === 'undefined') return
+  if (document.querySelector(`style[data-plugin-css="${STYLE_TAG_ID}"]`) !== null) return
   const tag = document.createElement('style')
   tag.id = STYLE_TAG_DOM_ID
   tag.dataset.plugin = 'dsh-remote-plugin'
   tag.dataset.pluginCss = STYLE_TAG_ID
   tag.textContent = CARD_CSS
   document.head.appendChild(tag)
+}
+
+function removeCardStyles(): void {
+  if (typeof document === 'undefined') return
+  document.getElementById(STYLE_TAG_DOM_ID)?.remove()
 }
 
 // ── 基础控件 ────────────────────────────────────────────────────────
@@ -244,13 +251,8 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
   )
 }
 
-/** 设置 → 插件 页的 DSH Remote 卡片。 */
-/**
- * 设置卡本体。`as` 参数化根元素：0.1.x 宿主的 settings.plugin.item 列表槽
- * 渲染在 <ul> 里（语义根 <li>），0.2.x 的 settings.plugins.tab 渲染在
- * div.panel 里（语义根 <div>）——见 apply() 的双槽位注册。
- */
-export function DshRemoteSettingsCard({ as = 'li', defaultOpen = false }: { as?: 'li' | 'div'; defaultOpen?: boolean } = {}) {
+/** 设置卡本体。0.4.1 的 plugins.bundle.config 与 settings.section 都渲染在 div 里。 */
+export function DshRemoteSettingsCard({ as = 'div', defaultOpen = false }: { as?: 'li' | 'div'; defaultOpen?: boolean } = {}) {
   const [open, setOpen] = useState(defaultOpen)
   const [form, setForm] = useState<any>(null)
   const [status, setStatus] = useState<any>(null)
@@ -557,17 +559,12 @@ export function DshRemoteSettingsCard({ as = 'li', defaultOpen = false }: { as?:
   )
 }
 
-/** 0.2.x 设置页 tab 容器：渲染在 div.panel 里，避免 <li> 裸根。 */
-function DshRemoteSettingsTab() {
-  return <DshRemoteSettingsCard as="div" />
-}
-
-/** 0.4.x+ 插件管理详情页（插件 → 已安装 → dsh-remote-plugin → 设置）：直接展开渲染。 */
+/** 插件管理详情页（插件 → 已安装 → dsh-remote-plugin → 设置）：直接展开渲染。 */
 function DshRemoteBundleConfig() {
   return <DshRemoteSettingsCard as="div" defaultOpen />
 }
 
-/** 0.4.x+ 全局设置页（设置 → DSH Remote）：直接展开渲染。 */
+/** 全局设置页（设置 → DSH Remote）：直接展开渲染。 */
 function DshRemoteSettingsSection() {
   return <DshRemoteSettingsCard as="div" defaultOpen />
 }
@@ -577,82 +574,22 @@ export const inject = ['slots']
 export const name = 'dsh-remote-plugin'
 
 export function apply(ctx: ClientContext): void {
-  // PLG-07：ctx dispose（HMR 重载/插件卸载）时移除本插件注入的卡片样式，
-  // 防重复注入。loader 侧对 data-plugin 标签已有清理，按 id 移除幂等兜底。
-  ctx.effect?.(() => () => {
-    if (typeof document !== 'undefined') document.getElementById(STYLE_TAG_DOM_ID)?.remove()
+  installCardStyles()
+  ctx.effect?.(() => {
+    installCardStyles()
+    return removeCardStyles
   }, 'dsh-remote-plugin: card styles')
-  try {
-    ctx.slots.inject('settings.plugin.item', () => {
-      try {
-        // key 必须等于宿主半边 settings.register 的命名空间（dsh-remote）：
-        // 设置页只渲染 describe() 返回命名空间里能对上 key 的卡片。
-        return ctx.slots.register(
-          { name: 'settings.plugin.item', id: 'dsh-remote', key: 'dsh-remote', order: 40 },
-          DshRemoteSettingsCard as never,
-        )
-      } catch (error) {
-        console.error('dsh-remote: settings card register failed', error)
-        return () => {}
-      }
-    })
-  } catch (error) {
-    console.error('dsh-remote: settings card inject failed', error)
-  }
-  // 0.2.0+ 宿主：插件设置页改版——卡片槽 settings.plugin.item 被 tab 列表槽
-  // settings.plugins.tab 取代（tab 需要显式 label；单一贡献时整页直显，见
-  // ui-settings-plugins 的 PluginsSettingsSection）。旧槽位在 0.2.x 不再被
-  // 渲染、新槽位在 0.1.x 不存在，双注册互不干扰，两代宿主各取所需。
-  try {
-    ctx.slots.inject('settings.plugins.tab', () => {
-      try {
-        return ctx.slots.register(
-          { name: 'settings.plugins.tab', id: 'dsh-remote', order: 40, label: 'DSH Remote' },
-          DshRemoteSettingsTab as never,
-        )
-      } catch (error) {
-        console.error('dsh-remote: settings tab register failed', error)
-        return () => {}
-      }
-    })
-  } catch (error) {
-    console.error('dsh-remote: settings tab inject failed', error)
-  }
-  // 0.4.x+ 宿主（含 0.4.1-alpha.1）：settings.plugin.item 与 settings.plugins.tab
-  // 均已移除，改由 ui-plugin-manager 的 plugins.bundle.config（按包名 key 挂在
-  // 「插件 → 已安装 → dsh-remote-plugin → 设置」）与 ui-settings 的 settings.section
-  // （挂在「设置 → DSH Remote」）。官方 PluginManagerPage 在 ledger.bundles 命中时
-  // 会抑制同包 settings.section，不会在详情页重复渲染。
-  try {
-    ctx.slots.inject('plugins.bundle.config', () => {
-      try {
-        return ctx.slots.register(
-          { name: 'plugins.bundle.config', key: 'dsh-remote-plugin' },
-          DshRemoteBundleConfig as never,
-        )
-      } catch (error) {
-        console.error('dsh-remote: bundle config register failed', error)
-        return () => {}
-      }
-    })
-  } catch (error) {
-    console.error('dsh-remote: bundle config inject failed', error)
-  }
-  try {
-    ctx.slots.inject('settings.section', () => {
-      try {
-        return ctx.slots.register(
-          { name: 'settings.section', id: 'dsh-remote', order: 90, label: 'DSH Remote' },
-          DshRemoteSettingsSection as never,
-        )
-      } catch (error) {
-        console.error('dsh-remote: settings section register failed', error)
-        return () => {}
-      }
-    })
-  } catch (error) {
-    console.error('dsh-remote: settings section inject failed', error)
-  }
+  // plugins.bundle.config 由插件页 main 条目声明，只在该页挂载期间存在；
+  // settings.section 由 settings.section.view Factory 声明。inject 会等到
+  // 声明生效再 register，声明折叠后卸掉贡献，再次声明时重装。
+  ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register(
+    { name: 'plugins.bundle.config', key: 'dsh-remote-plugin' },
+    DshRemoteBundleConfig as never,
+  ))
+  ctx.slots.inject('settings.section', () => ctx.slots.register(
+    { name: 'settings.section', id: 'dsh-remote', order: 90, label: 'DSH Remote' },
+    DshRemoteSettingsSection as never,
+  ))
 
   // Optional zero-WebView UI extension discovery for native Android clients:
   // reports registered third-party sidebar panels, right-sidebar tabs, plugin

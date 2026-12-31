@@ -22,7 +22,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_SOURCE = join(root, "scratch/official-dsh-0.4.0-rc.1");
 const SNAPSHOT_REL = "design/tokens.official-dsh-0.4.0-rc.1.snapshot.json";
 const SNAPSHOT_PATH = join(root, SNAPSHOT_REL);
-const KOTLIN_REL = "android/app/src/main/kotlin/top/d1studio/dshremote/designsystem/DshOfficial04Tokens.kt";
+const KOTLIN_REL = "android/app/src/main/kotlin/com/xiufeigo/dshremote/designsystem/DshOfficial04Tokens.kt";
 const KOTLIN_PATH = join(root, KOTLIN_REL);
 const VERIFY_REPORT_REL = "scratch/native-visual-alignment-20261228/v1-verification.json";
 
@@ -669,7 +669,7 @@ export function renderKotlinTokens(snapshot) {
 		`// Source: ${SNAPSHOT_REL}`,
 		`// Official target: ${snapshot.target.repo} @ ${snapshot.target.tag} (${snapshot.target.commit})`,
 		"// Regenerate: node scripts/extract-official-04-tokens.mjs --source scratch/official-dsh-0.4.0-rc.1 --write-kotlin",
-		"package top.d1studio.dshremote.designsystem",
+		"package com.xiufeigo.dshremote.designsystem",
 		"",
 		"object DshOfficial04Tokens {",
 		`\tconst val SNAPSHOT_TAG: String = "${snapshot.target.tag}"`,

@@ -6,7 +6,7 @@
 #   ① 改前 TunnelService.publishForeground() 只在**智能体正在生成**时占前台服务，
 #      空闲就 leaveForeground() ⇒ 进程掉进 Android 的 cached 集合；
 #   ② cached app 会被系统 freezer 冻结（真机与模拟器都实测到：
-#      logcat `ActivityManager: freezing <pid> top.d1studio.dshremote`）；
+#      logcat `ActivityManager: freezing <pid> com.xiufeigo.dshremote`）；
 #   ③ 冻结期间 WebView 回不了 DSH mux 的 PING —— DSH 服务端
 #      MAX_MISSED_HEARTBEATS=2 × websocketHeartbeatIntervalMs=2000 ⇒ **约 6s** 就
 #      socket.terminate()；实测冻结 12s 后页面 lastCloseCode=1006（异常关闭）；
@@ -29,7 +29,7 @@ $out = Join-Path $PSScriptRoot 'test-build/t138'
 New-Item -ItemType Directory -Force "$out/classes" | Out-Null
 $platform = Join-Path $sdk 'platforms/android-36/android.jar'
 if (-not (Test-Path $platform)) { $platform = Join-Path $sdk 'platforms/android-35/android.jar' }
-$src = Join-Path $PSScriptRoot 'app/src/main/java/top/d1studio/dshremote'
+$src = Join-Path $PSScriptRoot 'app/src/main/java/com/xiufeigo/dshremote'
 $svcPath = Join-Path $src 'TunnelService.java'
 $mainPath = Join-Path $src 'MainActivity.java'
 Write-Host "== T138 前台服务保活契约 =="
@@ -188,7 +188,7 @@ Write-Host "`n-- 臂 1：keepForeground 真值表（方法体原文真编译真�
 # 从 publishForeground 里抠出**判据顺序**，独立成纯函数真跑。
 # 不直接跑 Service（那要 Android 运行时），只钉"哪个条件优先、哪个条件放行"。
 $arm = @'
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 /** T138 臂：publishForeground 的判据顺序（从生产方法体抽出的等价逻辑真跑）。 */
 public final class T138ForegroundArm {
@@ -234,7 +234,7 @@ Set-Content -Path $armSrc -Value $arm -Encoding utf8NoBOM
 & "$jdk/bin/javac.exe" -encoding UTF-8 -nowarn -cp "$platform" -d "$out/classes" $armSrc 2>&1 | Out-Host
 if ($LASTEXITCODE -ne 0) { $failures.Add('arm 1 javac failed') }
 else {
-	& "$jdk/bin/java.exe" "-Dstdout.encoding=UTF-8" -cp "$out/classes;$platform" top.d1studio.dshremote.T138ForegroundArm 2>&1 | Out-Host
+	& "$jdk/bin/java.exe" "-Dstdout.encoding=UTF-8" -cp "$out/classes;$platform" com.xiufeigo.dshremote.T138ForegroundArm 2>&1 | Out-Host
 	if ($LASTEXITCODE -ne 0) { $failures.Add('arm 1 assertions failed') }
 }
 

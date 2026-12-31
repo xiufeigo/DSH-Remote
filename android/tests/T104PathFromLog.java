@@ -1,4 +1,4 @@
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;

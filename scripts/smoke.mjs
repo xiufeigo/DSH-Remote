@@ -332,7 +332,7 @@ test("renderVisitorToml：访客配置与 proxy 通过 serverName+secretKey 关�
 	// 于是这条断言过期 ⇒ 改成**跨端守卫**：直接从 Android 源文件抽常量再比对。
 	// （`scratch/t104/cross-end.mjs` 做的同类对齐在 scratch/ 下、被 gitignore，**不进 CI** ⇒ 由本条兜住。）
 	const javaSrc = await readFile(
-		new URL("../android/app/src/main/java/top/d1studio/dshremote/VisitorConfig.java", import.meta.url),
+		new URL("../android/app/src/main/java/com/xiufeigo/dshremote/VisitorConfig.java", import.meta.url),
 		"utf8",
 	);
 	const javaFallback = Number(/FALLBACK_TIMEOUT_MS\s*=\s*(\d+)/.exec(javaSrc)?.[1]);

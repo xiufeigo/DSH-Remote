@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 
 const [, , java, classPath] = process.argv;
 const script = (top) => execFileSync(java, [
-	"-Dstdout.encoding=UTF-8", "-cp", classPath, "top.d1studio.dshremote.SessionPageTest", String(top),
+	"-Dstdout.encoding=UTF-8", "-cp", classPath, "com.xiufeigo.dshremote.SessionPageTest", String(top),
 ], { encoding: "utf8" });
 const active = script(-1);
 const staging = script(24);

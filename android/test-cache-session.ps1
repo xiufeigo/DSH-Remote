@@ -6,7 +6,7 @@ $exe = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 $javaBin = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin/java$exe" } else { 'java' }
 $javacBin = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME "bin/javac$exe" } else { 'javac' }
 $classesDir = Join-Path $PSScriptRoot ('test-build/cache-session/' + [guid]::NewGuid().ToString('N'))
-$javaSrc = Join-Path $PSScriptRoot 'app/src/main/java/top/d1studio/dshremote'
+$javaSrc = Join-Path $PSScriptRoot 'app/src/main/java/com/xiufeigo/dshremote'
 $testSrc = Join-Path $PSScriptRoot 'tests'
 $classPath = $classesDir + [IO.Path]::PathSeparator + $androidJar
 
@@ -15,11 +15,11 @@ $classPath = $classesDir + [IO.Path]::PathSeparator + $androidJar
     "$javaSrc/CertPin.java" "$javaSrc/TunnelPath.java" "$javaSrc/ProfileStore.java" "$javaSrc/VisitorConfig.java" "$javaSrc/VisitorFleet.java" `
     "$javaSrc/StaticDiskCache.java" "$javaSrc/AppShellCache.java" "$javaSrc/SessionPage.java" "$testSrc/StaticDiskCacheTest.java" "$testSrc/AppShellCacheTest.java" "$testSrc/SessionPageTest.java"
 if ($LASTEXITCODE -ne 0) { throw 'Cache/session test compilation failed' }
-& $javaBin -cp $classPath top.d1studio.dshremote.StaticDiskCacheTest $classesDir
+& $javaBin -cp $classPath com.xiufeigo.dshremote.StaticDiskCacheTest $classesDir
 if ($LASTEXITCODE -ne 0) { throw 'Disk cache regression failed' }
-& $javaBin -cp $classPath top.d1studio.dshremote.AppShellCacheTest $classesDir
+& $javaBin -cp $classPath com.xiufeigo.dshremote.AppShellCacheTest $classesDir
 if ($LASTEXITCODE -ne 0) { throw 'App shell cache regression failed' }
-& $javaBin -cp $classPath top.d1studio.dshremote.SessionPageTest
+& $javaBin -cp $classPath com.xiufeigo.dshremote.SessionPageTest
 if ($LASTEXITCODE -ne 0) { throw 'Session/switching regression failed' }
 & node "$testSrc/session-page.mjs" $javaBin $classPath
 if ($LASTEXITCODE -ne 0) { throw 'DOM probe regression failed' }

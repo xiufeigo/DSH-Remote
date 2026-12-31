@@ -6,8 +6,8 @@
  *      可被设置面板触发手动重启）；
  *   2. 在 DSH webServer 上注册 /dsh-remote/* 路由，为设置页提供
  *      配置读写/状态聚合/配对码/重启能力；
- *   3. ctx.settings.register 注册命名空间，让插件出现在 设置→插件 的
- *      describe 座位上（卡片 UI 由浏览器半边渲染）。
+ *   3. 自带配置页，因此向 settings 声明 configure({ auto: false })，
+ *      避免宿主再按 schema 生成一份自动表单。
  *
  * 幂等性：网关端口已被监听时不重复拉起。配置开关：config.json 的 autoStart。
  */
@@ -669,7 +669,7 @@ export function launchTokenFrom(ctx, webServer) {
 
 var plugin_default = {
 	name: "dsh-remote-plugin",
-	inject: ["webServer", "settings"],
+	inject: ["webServer"],
 	apply(ctx) {
 		const home = resolveRemoteHome();
 
@@ -997,32 +997,25 @@ var plugin_default = {
 			console.warn(`${TAG} 未检测到宿主 webServer 服务，设置页路由未注册。${REPAIR_HINT}`);
 		}
 
-		// ── 设置命名空间（settings 服务存在时才注册） ────────────────
-		// 双代宿主兼容：0.1.x 用 settings.register(ns, schema, {applies:'live'})
-		// 挂命名空间（dsh-settings-file 的 SettingsForms）；0.2.0 起 SettingsForms
-		// 移除了 register（设置页改由 describe()/configure() 从 Loader 条目投影、
-		// 客户端卡片槽换 settings.plugins.tab），退化为 configure({auto:true})。
-		// 卡片本体由客户端半边的双槽位注册承载，两条路径都不影响网关与设置卡。
-		const settings = typeof ctx.get === "function" ? ctx.get("settings") : undefined;
-		if (settings !== undefined && typeof settings.register === "function") {
-			try {
-				settings.register("dsh-remote", buildSettingsSchema(), { applies: "live" });
-			} catch (error) {
-				console.error(`${TAG} settings.register 失败`, error);
-			}
-		} else if (settings !== undefined && typeof settings.configure === "function") {
-			try {
-				if (typeof ctx.effect === "function") {
-					ctx.effect(() => {
-						const dispose = settings.configure({ auto: true });
-						return typeof dispose === "function" ? dispose : undefined;
-					}, "dsh-remote: settings policy");
-				} else {
-					settings.configure({ auto: true });
+		// 0.4.1：自带配置页的插件在可选 settings 子级里以 effect 注册
+		// configure({ auto: false }, 插件 fiber)。策略不移除配置读写；
+		// 网关与 /dsh-remote/config 不依赖 Settings，因此 settings 不再是硬 inject。
+		if (typeof ctx.inject === "function") {
+			ctx.inject(["settings"], (settingsCtx) => {
+				const settings = typeof settingsCtx.get === "function"
+					? settingsCtx.get("settings")
+					: settingsCtx.settings;
+				if (settings === undefined || typeof settings.configure !== "function") {
+					throw new Error(`${TAG} settings.configure 不可用`);
 				}
-			} catch (error) {
-				console.warn(`${TAG} settings.configure 失败（0.2+ 宿主设置页自动表单降级，不影响网关与设置卡）：${String(error.message ?? error)}`);
-			}
+				const owner = ctx.fiber ?? settingsCtx.fiber;
+				const setup = () => settings.configure({ auto: false }, owner);
+				if (typeof settingsCtx.effect === "function") {
+					settingsCtx.effect(setup, "dsh-remote: settings policy");
+				} else {
+					setup();
+				}
+			});
 		}
 	},
 };
@@ -1032,94 +1025,6 @@ function sendJsonSafe(res, payload, status) {
 		res.writeHead(status, { "content-type": "application/json" });
 		res.end(JSON.stringify(payload));
 	} catch {}
-}
-
-/**
- * settings.register 需要的可调用 schema（parse + toJSON + ~standard）。
- *
- * PLG-02：字段与真实 GatewayConfig 的面板可编辑项对齐（参照
- * src/client/index.tsx 表单）：autoStart / listenHost / upstreamPort /
- * autoFixUpstreamPort / frp.{enabled,entryEnabled,serverAddr,serverPort,remotePort,mode,name}。
- * 历史残留的 frpEnabled/serverAddr 扁平字段不再存在，但输入里出现时做
- * 向后兼容归一化到 frp.*。校验与 config-schema.js 的 validateConfigPatch
- * 共用单一真相源（该文件与网关 config.ts/frp.ts 规则同步，见其头注）。
- * 协议结构（可调用 parse / ~standard.validate / toJSON）为宿主 dsh-settings
- * 的硬依赖，不得改动。
- */
-function buildSettingsSchema() {
-	const defaults = DISPLAY_DEFAULTS;
-	const parse = (input) => {
-		const raw = input !== null && typeof input === "object" && !Array.isArray(input) ? input : {};
-		// 向后兼容：旧版扁平字段归一化进 frp.*（仅在未提供新结构时生效）
-		const normalized = { ...raw };
-		if (normalized.frp === undefined && (normalized.frpEnabled !== undefined || normalized.serverAddr !== undefined)) {
-			normalized.frp = {};
-			if (typeof normalized.frpEnabled === "boolean") normalized.frp.enabled = normalized.frpEnabled;
-			if (typeof normalized.serverAddr === "string") normalized.frp.serverAddr = normalized.serverAddr;
-		}
-		delete normalized.frpEnabled;
-		delete normalized.serverAddr;
-		// 密钥（authToken/visitorKey）存 state/secrets.json，不进设置命名空间
-		delete normalized.authToken;
-		delete normalized.visitorKey;
-		// 单一真相源校验；非法输入不抛错，逐字段回落面板默认值
-		const verdict = validateConfigPatch(normalized);
-		const patch = verdict.ok ? verdict.patch : {};
-		const frpPatch = patch.frp ?? {};
-		return {
-			autoStart: typeof patch.autoStart === "boolean" ? patch.autoStart : defaults.autoStart,
-			listenHost: typeof patch.listenHost === "string" ? patch.listenHost : defaults.listenHost,
-			upstreamPort: Number.isInteger(patch.upstreamPort) ? patch.upstreamPort : defaults.upstreamPort,
-			autoFixUpstreamPort: typeof patch.autoFixUpstreamPort === "boolean"
-				? patch.autoFixUpstreamPort
-				: defaults.autoFixUpstreamPort,
-			frp: {
-				enabled: typeof frpPatch.enabled === "boolean" ? frpPatch.enabled : defaults.frp.enabled,
-				entryEnabled: typeof frpPatch.entryEnabled === "boolean" ? frpPatch.entryEnabled : defaults.frp.entryEnabled,
-				serverAddr: typeof frpPatch.serverAddr === "string" ? frpPatch.serverAddr : "",
-				serverPort: Number.isInteger(frpPatch.serverPort) ? frpPatch.serverPort : defaults.frp.serverPort,
-				remotePort: Number.isInteger(frpPatch.remotePort) ? frpPatch.remotePort : defaults.frp.remotePort,
-				mode: typeof frpPatch.mode === "string" ? frpPatch.mode : defaults.frp.mode,
-				name: typeof frpPatch.name === "string" ? frpPatch.name : defaults.frp.name,
-			},
-		};
-	};
-	return Object.assign(parse, {
-		"~standard": {
-			version: 1,
-			vendor: "dsh-remote",
-			validate(value) {
-				return { value: parse(value) };
-			},
-		},
-		toJSON: () => ({
-			type: "object",
-			properties: {
-				autoStart: { type: "boolean", default: defaults.autoStart, title: "DSH 启动时自动拉起网关" },
-				listenHost: {
-					type: "string",
-					enum: ["127.0.0.1", "0.0.0.0", "::1"],
-					default: defaults.listenHost,
-					title: "网关监听地址",
-				},
-				upstreamPort: { type: "integer", minimum: 1, maximum: 65535, default: defaults.upstreamPort, title: "上游 DSH 端口" },
-				autoFixUpstreamPort: { type: "boolean", default: defaults.autoFixUpstreamPort, title: "上游端口失配时自动探测回写" },
-				frp: {
-					type: "object",
-					title: "frp 隧道",
-					properties: {
-						enabled: { type: "boolean", default: defaults.frp.enabled, title: "启用 frp 隧道" },
-						entryEnabled: { type: "boolean", default: defaults.frp.entryEnabled, title: "同时启用公网端口映射" },
-						serverAddr: { type: "string", default: "", title: "VPS 地址" },
-						serverPort: { type: "integer", minimum: 1, maximum: 65535, default: defaults.frp.serverPort, title: "控制端口" },
-						remotePort: { type: "integer", minimum: 1, maximum: 65535, default: defaults.frp.remotePort, title: "公网入口端口" },
-						mode: { type: "string", enum: ["entry", "stcp", "xtcp"], default: defaults.frp.mode, title: "隧道形态" },
-						name: { type: "string", default: defaults.frp.name, title: "隧道名" },
-					},
-				},
-			},
-		}),
-	});
 }
 
 export { plugin_default as default, upstreamPortHintFrom };

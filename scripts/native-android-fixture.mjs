@@ -731,7 +731,7 @@ await writeFile(outputPath, JSON.stringify({
 	cookie,
 	certificateSha256,
 	controlPath,
-	component: "top.d1studio.dshremote.debug/top.d1studio.dshremote.nativeui.NativeSessionsActivity",
+	component: "com.xiufeigo.dshremote.debug/com.xiufeigo.dshremote.nativeui.NativeSessionsActivity",
 }, null, 2), { encoding: "utf8", mode: 0o600 });
 console.log(`NATIVE_ANDROID_FIXTURE_READY port=${gateway.actualPort} output=${outputPath}`);
 console.log("Press Ctrl+C to stop this isolated fixture. The Cookie is only in the output JSON.");

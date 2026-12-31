@@ -2,8 +2,8 @@
 // DSH-Remote 版本号工具。规则详见 docs/versioning.md。
 //   show                                   显示当前版本、日期/旧基线、发布次数、APK versionCode、harness 基线
 //   check [--tag v<完整版本号>]             校验待构建版本，输出 APK 版本 JSON
-//   next [--date YYYYMMDD] [--dsh <基线>]  只打印下一个版本号，不改文件
-//   bump [--date YYYYMMDD] [--dsh <基线>]  递增当日发布次数或跨日重置为 .1，可选同步 harness 基线
+//   next [--date YYYYMMDD|YYYY.MMDD] [--dsh <基线>]  只打印下一个版本号，不改文件
+//   bump [--date YYYYMMDD|YYYY.MMDD] [--dsh <基线>]  递增当日发布次数或跨日重置为 .1，可选同步 harness 基线
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,12 +17,15 @@ const pkgFiles = [
 	path.join(root, "packages", "plugin", "package.json"),
 ];
 
-// 新版本格式：{YYYYMMDD}.{发布次数}（如 20261230.1）。
-const DATE_VERSION_RE = /^(\d{8})\.(\d+)$/;
+// 新版本格式：{YYYY}.{MMDD}.{发布次数}（如 2026.1231.1），合法 semver。
+const SEMVER_DATE_VERSION_RE = /^(\d{4})\.(\d{4})\.(\d+)$/;
+// 仅用于读取上一轮二段式日期版本（如 20261231.1）。
+const LEGACY_DATE_VERSION_RE = /^(\d{8})\.(\d+)$/;
 // 仅用于读取迁移前的历史标签/基线（0.x.y[-alpha|-beta|-rc.N].R）。
 const LEGACY_VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?\.(\d+)$/;
 const DSH_BASELINE_RE = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 const STAGE = { alpha: 0, beta: 100, rc: 200, stable: 300 };
+const CURRENT_FORMAT_HINT = "YYYY.MMDD.发布次数（如 2026.1231.1）";
 
 function todayDateString() {
 	return new Intl.DateTimeFormat("en-CA", {
@@ -35,10 +38,30 @@ function todayDateString() {
 		.replaceAll("-", "");
 }
 
-function parseDateVersion(version) {
-	const m = typeof version === "string" && DATE_VERSION_RE.exec(version);
-	if (!m) throw new Error(`版本 "${version}" 应为 YYYYMMDD.发布次数（如 20261230.1）`);
-	const [, datePart, count] = m;
+function formatDateVersion(datePart, release) {
+	return `${datePart.slice(0, 4)}.${datePart.slice(4, 8)}.${release}`;
+}
+
+function normalizeDateInput(raw) {
+	if (typeof raw !== "string" || raw.length === 0) {
+		throw new Error(`日期 "${raw}" 应为 YYYYMMDD 或 YYYY.MMDD`);
+	}
+	if (/^\d{8}$/.test(raw)) return raw;
+	const dotted = /^(\d{4})\.(\d{4})$/.exec(raw);
+	if (dotted) return `${dotted[1]}${dotted[2]}`;
+	throw new Error(`日期 "${raw}" 应为 YYYYMMDD 或 YYYY.MMDD`);
+}
+
+function parseReleaseCount(version, count) {
+	if (count.length > 2 || (count.length > 1 && count.startsWith("0"))) {
+		throw new Error(`版本 "${version}" 的发布次数须 <100 且不带前导零（收到 "${count}"）`);
+	}
+	const release = Number(count);
+	if (!release) throw new Error(`版本 "${version}" 的发布次数必须在 1..99 之间`);
+	return release;
+}
+
+function parseCalendarDate(version, datePart) {
 	const yyyy = Number(datePart.slice(0, 4));
 	const mm = Number(datePart.slice(4, 6));
 	const dd = Number(datePart.slice(6, 8));
@@ -49,22 +72,43 @@ function parseDateVersion(version) {
 	if (dt.getUTCFullYear() !== yyyy || dt.getUTCMonth() + 1 !== mm || dt.getUTCDate() !== dd) {
 		throw new Error(`版本 "${version}" 包含无效日期 "${datePart}"`);
 	}
-	if (count.length > 2 || (count.length > 1 && count.startsWith("0"))) {
-		throw new Error(`版本 "${version}" 的发布次数须 <100 且不带前导零（收到 "${count}"）`);
-	}
-	const release = Number(count);
-	if (!release) throw new Error(`版本 "${version}" 的发布次数必须在 1..99 之间`);
+	return { yyyy, mm, dd };
+}
+
+function dateVersionCode(yyyy, mm, dd, release, version) {
 	const versionCode = (yyyy - 2000) * 1_000_000 + mm * 10_000 + dd * 100 + release;
 	if (versionCode >= 2_100_000_000) {
 		throw new Error(`版本 "${version}" 的 versionCode ${versionCode} 超出 Android 范围`);
 	}
+	return versionCode;
+}
+
+function parseSemverDateVersion(version) {
+	const m = typeof version === "string" && SEMVER_DATE_VERSION_RE.exec(version);
+	if (!m) throw new Error(`版本 "${version}" 应为 ${CURRENT_FORMAT_HINT}`);
+	const [, year, mmdd, count] = m;
+	const datePart = `${year}${mmdd}`;
+	const { yyyy, mm, dd } = parseCalendarDate(version, datePart);
+	const release = parseReleaseCount(version, count);
+	const versionCode = dateVersionCode(yyyy, mm, dd, release, version);
+	const order = 1_000_000_000 + versionCode;
+	return { era: 2, version, datePart, release, order, versionCode };
+}
+
+function parseLegacyDateVersion(version) {
+	const m = typeof version === "string" && LEGACY_DATE_VERSION_RE.exec(version);
+	if (!m) throw new Error(`版本 "${version}" 应为 ${CURRENT_FORMAT_HINT}`);
+	const [, datePart, count] = m;
+	const { yyyy, mm, dd } = parseCalendarDate(version, datePart);
+	const release = parseReleaseCount(version, count);
+	const versionCode = dateVersionCode(yyyy, mm, dd, release, version);
 	const order = 1_000_000_000 + versionCode;
 	return { era: 1, version, datePart, release, order, versionCode };
 }
 
 function parseLegacyVersion(version) {
 	const m = typeof version === "string" && LEGACY_VERSION_RE.exec(version);
-	if (!m) throw new Error(`版本 "${version}" 应为 YYYYMMDD.发布次数（如 20261230.1）`);
+	if (!m) throw new Error(`版本 "${version}" 应为 ${CURRENT_FORMAT_HINT}`);
 	const [, major, minor, patch, channel = "stable", serial = "0", count] = m;
 	for (const part of [major, minor, patch, serial, count]) {
 		if (part.length > 2 || (part.length > 1 && part.startsWith("0"))) {
@@ -86,12 +130,26 @@ function parseLegacyVersion(version) {
 	return { era: 0, version, dshVersion, release, order, versionCode };
 }
 
+function isDateEra(parsed) {
+	return parsed.era === 1 || parsed.era === 2;
+}
+
+function sameLogicalDateVersion(a, b) {
+	return isDateEra(a) && isDateEra(b) && a.datePart === b.datePart && a.release === b.release;
+}
+
 function parseVersion(version, { allowLegacy = true } = {}) {
-	if (typeof version === "string" && DATE_VERSION_RE.test(version)) {
-		return parseDateVersion(version);
+	if (typeof version === "string" && SEMVER_DATE_VERSION_RE.test(version)) {
+		return parseSemverDateVersion(version);
+	}
+	if (typeof version === "string" && LEGACY_DATE_VERSION_RE.test(version)) {
+		if (!allowLegacy) {
+			throw new Error(`版本 "${version}" 应为 ${CURRENT_FORMAT_HINT}`);
+		}
+		return parseLegacyDateVersion(version);
 	}
 	if (!allowLegacy) {
-		throw new Error(`版本 "${version}" 应为 YYYYMMDD.发布次数（如 20261230.1）`);
+		throw new Error(`版本 "${version}" 应为 ${CURRENT_FORMAT_HINT}`);
 	}
 	return parseLegacyVersion(version);
 }
@@ -112,8 +170,9 @@ function checkHistory(candidate, allowRebuild) {
 		}
 	}
 	for (const version of versions) {
-		if (allowRebuild && version === candidate.version) continue;
-		requireUpgrade(candidate, parseVersion(version, { allowLegacy: true }));
+		const previous = parseVersion(version, { allowLegacy: true });
+		if (allowRebuild && (version === candidate.version || sameLogicalDateVersion(candidate, previous))) continue;
+		requireUpgrade(candidate, previous);
 	}
 }
 
@@ -190,7 +249,7 @@ function syncVersioningDoc(next, nextDshVersion) {
 			re: /^\|[ \t]*下一次发布[ \t]*\|.*\|[ \t]*$/m,
 			to: next.release === 99
 				? "| 下一次发布 | 当日发布次数已到 `.99`，下次发布从次日 `.1` 开始 |"
-				: `| 下一次发布 | 同日再发为 \`${next.datePart}.${next.release + 1}\`，跨日则为 \`<新日期>.1\` |`,
+				: `| 下一次发布 | 同日再发为 \`${formatDateVersion(next.datePart, next.release + 1)}\`，跨日则为 \`<新年.月日>.1\` |`,
 		},
 	];
 	let updated = text;
@@ -209,11 +268,13 @@ function syncVersioningDoc(next, nextDshVersion) {
 
 function main([cmd = "show", ...rest]) {
 	const { files, current, dshVersion } = readState();
-	const usage = "用法：show / check [--tag v<版本号>] / next 或 bump [--date YYYYMMDD] [--dsh <基线>]";
+	const usage = "用法：show / check [--tag v<版本号>] / next 或 bump [--date YYYYMMDD|YYYY.MMDD] [--dsh <基线>]";
 	switch (cmd) {
 		case "show": {
 			if (rest.length) throw new Error(usage);
-			const origin = current.era === 1 ? `日期 ${current.datePart}` : `旧基线 ${current.dshVersion}`;
+			const origin = isDateEra(current)
+				? `日期 ${formatDateVersion(current.datePart, current.release).slice(0, 9)}`
+				: `旧基线 ${current.dshVersion}`;
 			console.log(`${current.version}  （${origin}，发布次数 ${current.release}，versionCode ${current.versionCode}，harness 基线 ${dshVersion ?? "-"}）`);
 			break;
 		}
@@ -228,17 +289,17 @@ function main([cmd = "show", ...rest]) {
 		case "next":
 		case "bump": {
 			const opts = parseNextBumpArgs(rest, usage);
-			const targetDate = opts.date ?? todayDateString();
+			const targetDate = normalizeDateInput(opts.date ?? todayDateString());
 			// 先校验日期格式与合法日历日期
-			parseVersion(`${targetDate}.1`, { allowLegacy: false });
-			const candidateStr = current.era === 1 && current.datePart === targetDate
+			parseVersion(formatDateVersion(targetDate, 1), { allowLegacy: false });
+			const candidateStr = isDateEra(current) && current.datePart === targetDate
 				? (() => {
 					if (current.release >= 99) {
-						throw new Error(`当日 (${targetDate}) 发布次数已到 .99 上限，请等待次日或通过 --date 指定新日期`);
+						throw new Error(`当日 (${formatDateVersion(targetDate, 1).slice(0, 9)}) 发布次数已到 .99 上限，请等待次日或通过 --date 指定新日期`);
 					}
-					return `${targetDate}.${current.release + 1}`;
+					return formatDateVersion(targetDate, current.release + 1);
 				})()
-				: `${targetDate}.1`;
+				: formatDateVersion(targetDate, 1);
 			const nextDshVersion = opts.dsh ?? dshVersion ?? "0.4.1-alpha.1";
 			if (!DSH_BASELINE_RE.test(nextDshVersion)) {
 				throw new Error(`dshVersion "${nextDshVersion}" 格式无效，应为 M.m.p[-alpha.N|-beta.N|-rc.N]`);

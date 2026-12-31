@@ -1,6 +1,6 @@
 # Kotlin Native 交互式会话垂直切片（2026-12-28）
 
-> 状态：Kotlin/Compose 核心源码位于 `src/main/kotlin`，release 与独立 `top.d1studio.dshremote.debug` 均包含 Native UI。`MainActivity` 仍是唯一 launcher 和 WebView fallback owner：真实会话文档 READY、设备 Cookie flush/可读且隧道凭据就绪后，每个连接代次至多自动进入 Native 一次；WebView action 可一次性强制回退且不回弹。`debugSamePackage` 保持 WebView-only 对照。服务端 Native BFF 仍需显式 `nativeApi.enabled=true`，写操作另受 `writesEnabled` 门禁。
+> 状态：Kotlin/Compose 核心源码位于 `src/main/kotlin`，release 与独立 `com.xiufeigo.dshremote.debug` 均包含 Native UI。`MainActivity` 仍是唯一 launcher 和 WebView fallback owner：真实会话文档 READY、设备 Cookie flush/可读且隧道凭据就绪后，每个连接代次至多自动进入 Native 一次；WebView action 可一次性强制回退且不回弹。`debugSamePackage` 保持 WebView-only 对照。服务端 Native BFF 仍需显式 `nativeApi.enabled=true`，写操作另受 `writesEnabled` 门禁。
 
 ## 已实现的原生界面
 
@@ -109,10 +109,10 @@ pwsh -File android\build-gradle-spike.ps1 -Variant debug -SigningMode isolated -
 
 ```powershell
 node scripts/native-android-fixture.mjs --output scratch\native-device-fixture.json
-$testPackage = "top.d1studio.dshremote.debug"
+$testPackage = "com.xiufeigo.dshremote.debug"
 Get-Content -Raw scratch\native-device-fixture.json |
   adb shell "run-as $testPackage sh -c 'umask 077; cat > files/native-fixture.json'"
-adb shell am start -n top.d1studio.dshremote.debug/top.d1studio.dshremote.nativeui.NativeSessionsActivity `
+adb shell am start -n com.xiufeigo.dshremote.debug/com.xiufeigo.dshremote.nativeui.NativeSessionsActivity `
   --es native_test_fixture_file native-fixture.json
 ```
 

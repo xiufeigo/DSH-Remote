@@ -955,7 +955,7 @@ const snapshot = {
 			ui: "kimi",
 			chrome: false,
 			source: {
-				file: "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java",
+				file: "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java",
 				lines: [5397, 5398, 5451, 5452],
 			},
 			note: "chrome:false 走 officialAndroidShell() 严格 OFF 拆除；ui:'kimi' 挂 html.dshr-kimi 后仅启用 KIMI_CSS + 生效 inset 规则；旧 MOBILE_CSS 悬浮鲸鱼/圆角抽屉路径不属于此基线。",

@@ -4,9 +4,15 @@
 
 ---
 
-## v20261231.1（2026-12-31）Kotlin 原生 Android 工作台，插件与 APK 同步升级
+## 待发布
 
-本版将桌面插件、配套网关和 Android App 一并升级到 `20261231.1`。在 GitHub Release 下载 `dsh-remote-plugin-20261231.1.zip` 和 `dsh-remote-20261231.1.apk`。
+- **版本号改为合法 semver `{YYYY}.{MMDD}.{发布次数}`**：当前版本由二段式 `20261231.1` 对齐为 `2026.1231.1`。`scripts/version.mjs` 的 `ver` / `ver:bump` / `check` / `next` 只产出三段式；仍可读旧二段式 `YYYYMMDD.N` 与更早的 harness 基线标签。Android `versionName` 跟随新版本号，`versionCode` 仍按 `YYMMDDNN` 计算，`2026.1231.1` 与原 `20261231.1` 同为 `26123101`。
+- **插件对齐 DSH 0.4.1-alpha.1 配置契约**：浏览器半边只向仍存在的 `plugins.bundle.config`（key 为包名 `dsh-remote-plugin`）和 `settings.section` 注册，等槽位声明后再挂表单；去掉已删除的 `settings.plugin.item` / `settings.plugins.tab` 以及 `@deepseek-ai/dsh-client-ui-settings-plugins`。注册失败不再吞掉。宿主半边改为可选 `settings.configure({ auto: false })`，配置仍走 `/dsh-remote/config` 与 `~/.dsh-remote`。
+- **Android 包名改为 `com.xiufeigo.dshremote`**：正式包 `applicationId` / `namespace`、源码包路径、FileProvider authority 与 debug 并存包 `com.xiufeigo.dshremote.debug` 一并切换。这是安装身份变化，已安装的 `top.d1studio.dshremote` 不会被当成同一应用覆盖升级。
+
+## v2026.1231.1（2026-12-31）Kotlin 原生 Android 工作台，插件与 APK 同步升级
+
+本版将桌面插件、配套网关和 Android App 一并升级到 `2026.1231.1`（原发布号 `20261231.1`）。在 GitHub Release 下载 `dsh-remote-plugin-2026.1231.1.zip` 和 `dsh-remote-2026.1231.1.apk`。
 
   - **设计 token 快照校验（2026-12-31）**：`pnpm test:design-tokens` 在 Linux CI 上按内容比对，忽略 Git 检出造成的 CRLF/LF 差异，避免 Windows 工作区通过、Ubuntu 失败。
 
@@ -113,13 +119,13 @@
     - **直连 DSH `/api/*` + `WS /api/remote.mux` 与混合回退**：新增 `DshDirectWireParser.kt`、`DshDirectSessionApi.kt` 与 `HybridNativeSessionApi.kt`（仅在 `/api/*` 返回 `upstream-rpc-unavailable` HTTP 404 时回退 BFF）；修复 `NativeApiClient.kt` 与 `NativeLaunchGate.java` 接受裸 `dr_device` Cookie 并输出无尾斜杠 RFC `Origin`；解析层补齐 DSH `0.4.0-rc.1` `assistant/message` `tool-call` content block 元数据提取（缓存上限 512），实时与快照 `tool/result` 自动继承工具名与参数（不再显示裸 `Tool <stdout>`）。
     - **Kotlin-First 启动与原生连接管理**：`NativeSessionsActivity` 设为 `singleTask` 主入口（移除 debug `excludeFromRecents`），根页返回键调用 `moveTaskToBack(true)`，桌面图标重开恒停留在 Kotlin；`MainActivity` 仅在显式 `ACTION_OPEN_WEBVIEW` 时渲染 WebView 兼容岛。新增 `NativeTlsInspector.kt`、`NativeGatewayAuthClient.kt`、`NativeConnectionController.kt` 与 `NativeConnectionScreens.kt`，在 Kotlin 内完成隧道拉起、`CertPin` TOFU/变更确认、`/login` 与 `/pair` 登录、`dsh-remote://visitor?...` 导入及服务器 CRUD。
     - **视觉/中文/图标与细节修复**：新增 `DshIcons.kt`（Canvas 矢量图标：鲸鱼、`HARNESS`、8 齿设置、搜索、刷新、工作区文件、服务器监控等）与 `NativeStrings.kt`（随系统 `zh` 切换官方 0.4 中文文案）；隐藏空闲态灰点与非运行态停止钮 `■`；`NativeSessionsActivity` / `NativeTimelineViewModel` 透传 `initialRunning` 使打开运行中会话即时显示 `运行中` 与 `■` 停止钮；`NativeSessionsScreen` 多工作区默认折叠（仅展开当前会话、搜索命中或单/小工作区首组）并新增 `mergeNativeToolMessages()`；`NativeToolCardView` 中文化徽章与状态（保留 `NativeToolCards.kt` 英文数据契约以兼容单测）。
-    - **验证与实测证据（Xiaomi `25091RP04C`，API 37，证据见 `scratch/native-real-acceptance-20261229/`）**：`pnpm typecheck`、`test:design-tokens`（746）、`test:design-tokens:04`（470/155）、`test:native-design-system`（`--strict-literals` **46 文件 0/0/0/0**）、`test:specialization-toggle`（4/4）、`test-version`（6/6）、`test:native-api`（20/20）全绿；Gradle 三变体构建与 JUnit **105/105**（`0` 失败、`0` 错误），`release` DEX `GlassDemoActivity=0`、`debugSamePackage` 7 项隔离扫描均为 `0`。真机 `top.d1studio.dshremote.debug`（原地 `adb install -r`，保留真实配置）通过桌面图标冷启动直达 Kotlin 连接真实 **`8.138.19.15`**（`315` 个会话、18+ 工作区折叠、运行中会话 `acme.sh SSL 证书验证失败` 实时流与 `[图片]` 附件、`工具 对照域名 staging 验证` 等富化工具卡、`■` 停止钮、三栏工作区文件、`连接与服务器`、浅/深色 `设置` 与 `外观`、返回桌面重开留守 Kotlin，0 fatal / 0 ANR）。**Gate 6** 默认网关（`nativeApi.enabled=false`，实测 `/__dsh_remote__/native/v1/hello` 返回 **404**）+ 隔离 `0.4.0-rc.1` Host + 真实 `commandcode/deepseek/deepseek-v4.1-flash` **4/4 通过**（`DIRECT_NO_BFF_OK`，0 fatal / 0 ANR），所有关键截图均已肉眼复核。
+    - **验证与实测证据（Xiaomi `25091RP04C`，API 37，证据见 `scratch/native-real-acceptance-20261229/`）**：`pnpm typecheck`、`test:design-tokens`（746）、`test:design-tokens:04`（470/155）、`test:native-design-system`（`--strict-literals` **46 文件 0/0/0/0**）、`test:specialization-toggle`（4/4）、`test-version`（6/6）、`test:native-api`（20/20）全绿；Gradle 三变体构建与 JUnit **105/105**（`0` 失败、`0` 错误），`release` DEX `GlassDemoActivity=0`、`debugSamePackage` 7 项隔离扫描均为 `0`。真机 `com.xiufeigo.dshremote.debug`（原地 `adb install -r`，保留真实配置）通过桌面图标冷启动直达 Kotlin 连接真实 **`8.138.19.15`**（`315` 个会话、18+ 工作区折叠、运行中会话 `acme.sh SSL 证书验证失败` 实时流与 `[图片]` 附件、`工具 对照域名 staging 验证` 等富化工具卡、`■` 停止钮、三栏工作区文件、`连接与服务器`、浅/深色 `设置` 与 `外观`、返回桌面重开留守 Kotlin，0 fatal / 0 ANR）。**Gate 6** 默认网关（`nativeApi.enabled=false`，实测 `/__dsh_remote__/native/v1/hello` 返回 **404**）+ 隔离 `0.4.0-rc.1` Host + 真实 `commandcode/deepseek/deepseek-v4.1-flash` **4/4 通过**（`DIRECT_NO_BFF_OK`，0 fatal / 0 ANR），所有关键截图均已肉眼复核。
     - **逐级返回栈、官方 0.4 三栏缩放与二/三级菜单对齐（2026-12-29）**：
       - **严格逐级返回**：在 `NativeSessionsActivity.kt`、`NativeSessionDetailActivity.kt`、`NativeConnectionScreens.kt`、`NativeSessionsScreen.kt` 与 `NativeHostSettingsScreen.kt` 补齐全部子层 `BackHandler`：三级表单/模型列表/推理等级/字段编辑/右栏子目录/全屏右栏 → 二级菜单/目录/设置根页/右栏/服务器列表 → 一级会话 → 根页 Hero（仅此时 `moveTaskToBack(true)` 回桌面；重开仍留守 Kotlin，仅用户显式点击「在网页兼容视图中打开」才进入 `MainActivity` WebView）。
       - **官方 0.4 三栏宽度求解与持久化**：新增 `DshTabletColumns.kt`（对齐官方 `ui-layout/src/client/columns.ts`：左栏 `264..420dp` 默认 `280dp` 折叠轨 `56dp`、右栏默认 `45%` 上限 `70%` 最小 `300dp`、中栏保护 `>=400dp`、竖屏自动折叠左栏、全屏展开右栏），`DshComponents.kt` 改为 `8dp` 精简接缝 + 叠加式 `22/24dp` 拖拽热区（静止隐藏指示条，拖动时显露主题色胶囊，双击重置）并在 `NativeAppearancePreferences.kt` 持久化栏宽；`DshThemeTest.kt` 补充求解器单测（JUnit **106/106**）。
       - **右栏扁平 `FileTree` 与二/三级菜单中文化**：新增 `DshFileIcon`/`DshDownloadIcon`/`DshExpandIcon`/`DshCollapseExpandIcon`/`DshFolderUpIcon`，右栏 `NativeWorkspaceFilesScreen.kt` 重构为官方扁平目录行 + 全屏切换；`NativeSessionsScreen.kt` 模型选择器升级为官方二/三级下钻菜单（`模型与推理等级` → `模型` 含搜索及区分 `DeepSeek 官方`/`DeepSeek 账号` → `推理等级`），权限菜单补齐官方中文（`仅可查看`/`工作区内修改`/`完全权限`/`自动审查`）；`G0` 无模糊模式下 `DshSurfaceCardVariant.Menu` 改用实色消除透字；`NativeHostSettingsScreen.kt`、`NativeSettingsScreen.kt`、`NativeConnectionScreens.kt` 补齐中文、矢量顶栏与标签/密码掩码（已删除含旧明文的截图）。
       - **真机复核（`scratch/native-real-acceptance-20261229/`，`10`–`18`）**：小米平板 `8.138.19.15` 实测左/右拖拽缩放生效（左栏手柄 `643→780`、右栏手柄 `1750→1678` 受中栏 `>=400dp` 约束保护），右栏全屏/返回分栏/返回会话、模型三级→二级→关闭、权限关闭、宿主设置三级→设置根页、通知二级→设置根页、服务器编辑三级→列表→工作区、根页回桌面重开留守 Kotlin 全部实测通过，0 fatal / 0 ANR；`--strict-literals` **46 文件 0/0/0/0**，DEX 隔离全为 `0`。
-    - **诚实未完成/已观察项**：正式发布签名包 `top.d1studio.dshremote` 尚未覆盖重签（`DSH_RELEASE=1` 仍按用户指示延后）；显式打开网页兼容视图（`04a`）时未切到当前会话而打开了 WebView 上次记忆会话，且首次返回先收起 WebView 右栏、第二次返回才回到 Kotlin；`通知` 页保留 `Allowed` 英文系统投递状态词，多路径同名目录会按路径分别展示（如 `rune` 112 / `rune` 1）。
+    - **诚实未完成/已观察项**：正式发布签名包 `com.xiufeigo.dshremote` 尚未覆盖重签（`DSH_RELEASE=1` 仍按用户指示延后）；显式打开网页兼容视图（`04a`）时未切到当前会话而打开了 WebView 上次记忆会话，且首次返回先收起 WebView 右栏、第二次返回才回到 Kotlin；`通知` 页保留 `Allowed` 英文系统投递状态词，多路径同名目录会按路径分别展示（如 `rune` 112 / `rune` 1）。
 
 - **新增 Native 视觉对齐硬性要求（2026-12-28），对齐目标为官方 DeepSeek Harness `0.4.0-rc.1`**：
   - 用户要求 Kotlin/Compose 原生前端在视觉上与 DeepSeek Harness 官方界面一致；目标版本官方 `0.4.0-rc.1`（tag `dsh-v0.4.0-rc.1`，commit `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`，<https://github.com/deepseek-ai/deepseek-harness>，MIT）。该要求已写成发布门禁 `docs/kotlin-native-visual-alignment.md`，含五层一致性定义、Gate V（V-1、V0–V5）、允许偏差登记、待决策 D1–D3 与工作量粗估（不含玻璃约 13–25 人周，V1 后需重估）。
@@ -133,7 +139,7 @@
   - **视觉对齐地基落地（V1 + V1.5 + V0 底座，2026-12-28；组件/页面对齐与 V2–V5 成对截图验收仍未完成，不得宣称视觉一致）**：
     - **V1 官方源提取**：浅克隆官方 `dsh-v0.4.0-rc.1`（commit `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`）至 `scratch/official-dsh-0.4.0-rc.1`（不入库，未安装/构建官方包），新增确定性提取脚本 `scripts/extract-official-04-tokens.mjs`，生成 `design/tokens.official-dsh-0.4.0-rc.1.snapshot.json`（470 tokens / 155 aliases，不覆盖历史 `design/tokens.snapshot.json`）与 `DshOfficial04Tokens.kt`。与已发布 `@deepseek-ai/dsh-client-ui-theme@0.4.0-rc.1/lib/client.js` 交叉复核 43/43 零 mismatch；量化差距报告见 `scratch/native-visual-alignment-20261228/v1-gap-report.md`，重估剩余工作量不含玻璃约 10–18 人周。
     - **V1.5 特化层整体开关**：`packages/gateway/assets/mobile-web.js`（同步至 `android/app/src/main/res/raw/mobile.js`，0 行号偏移）新增 `cfg.specialization !== false` 门控与 `isSpecializationEnabled()` / `setSpecializationEnabled()`，`android/app/src/main/res/raw/server_picker.js` 联动 `data-dshr-specialization="off"` 禁用样式并隐藏入口；新增 `scripts/test-visual-specialization-toggle.mjs`（4/4 通过）。附录 A 已补齐 SV-01–SV-06 行号、0.4 冲突真值与 `#e11d48` 口径。
-    - **V0 DesignSystem 底座与静态门禁**：新增 `android/app/src/main/kotlin/top/d1studio/dshremote/designsystem/`（`DshOfficial04Tokens.kt`、`DshTheme.kt` 含 `DshHairline` 官方发丝线公式、`DshRadiusScale` R4–R28、`DshSpecializationTokens`）与 `DshThemeTest.kt`；`debugSamePackage` 已排除 `**/designsystem/**`；`NativePalette` 全部 22 处硬编码 `Color(0x...)` 已迁出至 `DshTheme.colors`，三大 Native Activity 接入 `DshTheme` 与 `EXTRA_SPECIALIZATION_ENABLED`。新增 `scripts/check-native-design-tokens.mjs`（`Color` 零容忍、Kotlin 同步、`sp`/`dp`/圆角棘轮基线）与 `package.json` 脚本 `test:design-tokens:04`、`test:native-design-system`、`test:specialization-toggle`。
+    - **V0 DesignSystem 底座与静态门禁**：新增 `android/app/src/main/kotlin/com/xiufeigo/dshremote/designsystem/`（`DshOfficial04Tokens.kt`、`DshTheme.kt` 含 `DshHairline` 官方发丝线公式、`DshRadiusScale` R4–R28、`DshSpecializationTokens`）与 `DshThemeTest.kt`；`debugSamePackage` 已排除 `**/designsystem/**`；`NativePalette` 全部 22 处硬编码 `Color(0x...)` 已迁出至 `DshTheme.colors`，三大 Native Activity 接入 `DshTheme` 与 `EXTRA_SPECIALIZATION_ENABLED`。新增 `scripts/check-native-design-tokens.mjs`（`Color` 零容忍、Kotlin 同步、`sp`/`dp`/圆角棘轮基线）与 `package.json` 脚本 `test:design-tokens:04`、`test:native-design-system`、`test:specialization-toggle`。
   - **视觉对齐主链落地与平板真机验收（W2/W3/W4 + Gate V0–V5，2026-12-29）**：
     - **Token 与原语库扩充**：官方 `0.4.0-rc.1` 语义 token 映射扩充至 62 项（交叉复核已发布 `lib/client.js` 62/62 零 mismatch）；`DshTheme.kt` 新增间距、尺寸、圆角形状、成对字号/行高与减弱动效读取；新增 `DshComponents.kt` 共享原语库（官方按钮变体与 2dp 焦点环、36×20dp 开关、输入框、发丝线、菜单/卡片、SV-01–SV-04 平板圆角框与可拖拽右栏、SV-05 类 Kimi 设置分组与 SV-06 紧凑行）。
     - **全量页面迁移与门禁清零**：迁移全部 6 个 `nativeui/` 业务界面并删除 `NativePalette`，清除全部调试状态行与工程按钮文案；格式化真实 0.4 会话 `updatedAt` 毫秒时间戳；修复 SV-05 设置卡片宽度上限（680dp/720dp）并消除内部双描边。`pnpm test:native-design-system` 收紧至 `--strict-literals`（颜色、非白名单 `sp`/`dp`/`RoundedCornerShape` 与调试 chrome 禁令全为 0）。
@@ -155,7 +161,7 @@
   - 新增显式 opt-in 原生通知、脱敏设置/离线恢复表面，以及有界纯 Kotlin/Compose TeX 排版（分数、根号、上下标、上下限、定界符；宏/环境/未知命令回退源码），核心内容不依赖 WebView 数学运行时。证书不受信与设备认证失效提供固定恢复动作并终止 SSE 自动重连，Host 登录失效保持独立分类。
   - 新增 Host 配置命名空间目录和纯 Compose 通用深页：读取 DSH 0.4 `settings/describe`，仅对 `autoGenerate=true` 的 schema 展开 boolean/number/string/enum；secret 只显示配置状态，复杂值不投影。显式 Save 经双写门禁、字段复核和 expectedRevision 单次 `settings/mutate`，冲突/拒绝/UNKNOWN 不自动重试；自定义插件工作流继续明确回退 WebView。
   - 新增 Room 可重建读模型缓存：按连接隔离保存会话列表与最近 100 条 durable 时间线，严格合同复验、1MiB payload 和 32 个时间线保留上限；冷启动明确显示缓存时间并强制只读，权威刷新后恢复 LIVE/写能力。conflated 单消费者避免 SSE 磁盘写积压，Cookie/secret/controls/交互代次和 UNKNOWN outbox 不入库，缓存 I/O 不影响 Host 权威读写。
-  - 后续设备测试固定 `top.d1studio.dshremote.debug` 和 scratch-only 固定证书。Android 17 真机已验证 prompt/cancel admission、强制 SSE 断流重连、历史合并、工具/Thinking、Allow once → Host cancel → Composer 恢复及 cancel/HTTP 竞态；证据脱敏，临时夹具已清理。
+  - 后续设备测试固定 `com.xiufeigo.dshremote.debug` 和 scratch-only 固定证书。Android 17 真机已验证 prompt/cancel admission、强制 SSE 断流重连、历史合并、工具/Thinking、Allow once → Host cancel → Composer 恢复及 cancel/HTTP 竞态；证据脱敏，临时夹具已清理。
   - 新增完整 0.4 Host + 真实 STPC 长驻 fixture。平板与 Android Studio `Pixel_10` API 37 AVD 均通过 list/LIVE/首条 prompt 落账/cancel/frps 重启重连/WebView 回退，AVD 另通过 New 创建 child 工作区会话；全程无 adb reverse。x86_64 frpc 使用官方 0.61.1 SHA-256 校验，证据见 `docs/native-real-frpc-verification.md`。
   - Native 手机视觉补充矩阵完成 30 个浅/深状态：列表/搜索、Markdown、Composer、模型/权限、Host 设置、审批与追问/计划审阅；15/15 对 XML 文本和 bounds 一致，30/30 PNG 尺寸有效，AndroidRuntime/敏感串扫描为 0。仅作为 S03/S05/S09/S10/S11/S12 指定 Native 表面的补充，不替代原 WebView、平板、Glass、200-tick 和 IME 全矩阵。
   - 自动回归：Native BFF 20/20、Android JVM 65/65、完整 0.4 Host live 1/1（含真实附件 receipt/prompt/requestId 落账、图片二进制读取、远程目录回退、授权工作区 multipart 全量/尾部分片字节对账，以及 Host 设置真实写入/旧 revision 409/原值恢复）、无增量三变体 177 task 与 Manifest/DEX 隔离，以及 smoke/edge/routes/session/security 全绿。AVD user-questions、模型/权限、附件上传/仅附件 prompt、草稿重启/旋转/重装恢复、崩溃自动对账、超时手动对账、Markdown/TeX、图片 SAF 保存、远程目录 Create、工作区文件浏览/SAF 字节对账、同会话 WebView selection 恢复且不回弹、Host 设置枚举/布尔保存与拒绝恢复、Room 离线列表/时间线与恢复 LIVE、后台脱敏通知、离线恢复及证书/设备吊销恢复均已验证；真实 STCP 默认 launcher 与 WebView 防回弹通过。私有普通附件按 attachmentId 下载、真实模型回合、真实审批/追问场景和插件自定义 Host 设置长尾仍未完成，不能称为无边界完整 Harness 前端。
@@ -168,7 +174,7 @@
   - **修法与生效方式**：
     - `packages/gateway/assets/mobile-web.js`（同步至 `android/app/src/main/res/raw/mobile.js`）：在 `html.dshr-kimi` 与 `html.dshr-mobile` 下将左侧栏合并为外层 `[data-sidebar-scrollport]` 单层原生触控滚动，`[data-sidebar-workspace-header]` 设为 `position: sticky; top: 0` 吸顶并封住亚像素顶缝，`[data-sidebar-list-area]` 展开并增加 `padding-bottom: 24px`（叠加原 `16px` 共 `40px`），账号通知行回归文档流；同步为 `html.dshr-mobile` 展开/拖拽态 `[data-dshr-sidebar-col]` 补齐 `padding-bottom`。
     - `packages/gateway/src/pwa.ts`：在 `#dshr-android-session` 中同步下发 `html.dshr-kimi` 防遮挡规则，更新桌面网关/插件后存量已安装 APK 无需重装即可生效。
-    - `android/app/src/main/java/top/d1studio/dshremote/MainActivity.java`：手机端 `readInsetCssPx()` 补齐 `tappableElement().bottom` 兜底（重打 APK 后对离线与直连场景生效）。
+    - `android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java`：手机端 `readInsetCssPx()` 补齐 `tappableElement().bottom` 兜底（重打 APK 后对离线与直连场景生效）。
   - **测试**：`scripts/test-kimi-ui.mjs` 新增手机/平板左侧栏双层滚动负向对照与单次触控滑到底点击最末会话及账号提示卡防遮挡回归；`scripts/test-official-shell.mjs` 补齐 `#dshr-android-session` 规则断言。
 
 ---
@@ -267,7 +273,7 @@
    （实测 `dumpsys activity services` 只有 chromium 的 `SandboxedProcessService0`，
    `startForegroundCount=0`，全程零条 `dshr-svc` 日志）。
 2. **cached App 会被系统 freezer 冻结**。真机与模拟器两侧都取到了系统自己的日志：
-   `ActivityManager: freezing 3136 top.d1studio.dshremote`（模拟器 17:21:51，
+   `ActivityManager: freezing 3136 com.xiufeigo.dshremote`（模拟器 17:21:51，
    HOME 后约 3s 触发；同一时刻 WebView 渲染进程 `3168` 被单独冻结）。
 3. **冻结期间 WebView 回不了 DSH mux 的 PING**。DSH 服务端（`dsh-api-gateway`）
    `MAX_MISSED_HEARTBEATS = 2` × `websocketHeartbeatIntervalMs = 2000`（默认值，逐字取自安装包
@@ -395,9 +401,9 @@ Service 与 Activity 两侧的 `onDestroy` 都必须撤回、且 Activity 那侧
 
 在 T138 后台不断连的基础上，针对切换网络、进电梯、电脑休眠或服务被杀等**真实断网恢复**场景叠加 4 项互补修复：
 
-1. **屏蔽平板档 `hookConnState` 20s 电平闩锁**（[MainActivity.java](android/app/src/main/java/top/d1studio/dshremote/MainActivity.java)）：平板档 hook 严格 OFF（无持续推送），`freshHookConnState()` / `refreshHookConnState()` / `setUiDiag` 翻转通知对平板档直接短路，回归纯实时 DOM 探针，消除建连瞬间状态被钉死 20s 后误触发 `tier1 nudge` 与 `tier2` 重载的问题；手机档在首次 `open` 时清空 `lastUiDiagKey` 防恢复上报被去抖吞掉。
-2. **放宽 `StuckRescue` 平板档回前台快速升级**（[StuckRescue.java](android/app/src/main/java/top/d1studio/dshremote/StuckRescue.java)）：新增 `FAST_UPGRADE_AFTER_MS = 6000` 与 `FAST_UPGRADE_POST_NUDGE_MS = 5000`，不再在温和 nudge 后 500ms 抢跑 `webView.reload()`，给 WS 重连与慢握手留足观察时间。
-3. **重载前实时复查 DOM/WS**（[MainActivity.java](android/app/src/main/java/top/d1studio/dshremote/MainActivity.java) `confirmStillDownAndReload`）：链路探针返回 200 后不再按旧缓存直接刷新，而是实时复查确认仍处于重连中才执行 `webView.reload()` 并提示「正在恢复连接…」，避免刚连上又闪刷整页。
+1. **屏蔽平板档 `hookConnState` 20s 电平闩锁**（[MainActivity.java](android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java)）：平板档 hook 严格 OFF（无持续推送），`freshHookConnState()` / `refreshHookConnState()` / `setUiDiag` 翻转通知对平板档直接短路，回归纯实时 DOM 探针，消除建连瞬间状态被钉死 20s 后误触发 `tier1 nudge` 与 `tier2` 重载的问题；手机档在首次 `open` 时清空 `lastUiDiagKey` 防恢复上报被去抖吞掉。
+2. **放宽 `StuckRescue` 平板档回前台快速升级**（[StuckRescue.java](android/app/src/main/java/com/xiufeigo/dshremote/StuckRescue.java)）：新增 `FAST_UPGRADE_AFTER_MS = 6000` 与 `FAST_UPGRADE_POST_NUDGE_MS = 5000`，不再在温和 nudge 后 500ms 抢跑 `webView.reload()`，给 WS 重连与慢握手留足观察时间。
+3. **重载前实时复查 DOM/WS**（[MainActivity.java](android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java) `confirmStillDownAndReload`）：链路探针返回 200 后不再按旧缓存直接刷新，而是实时复查确认仍处于重连中才执行 `webView.reload()` 并提示「正在恢复连接…」，避免刚连上又闪刷整页。
 4. **双端 7s WebSocket 握手挂死守卫**（[mobile-web.js](packages/gateway/assets/mobile-web.js) 与 `res/raw/mobile.js`）：为手机档 `wsWatch` 与 Android 壳平板档轻量守卫（`installWsHandshakeGuard`）统一增加同源 `CONNECTING` WebSocket `7000ms` 超时自动 `.close()`，触发正常重连而非逼出整页重载。
 
 
@@ -407,7 +413,7 @@ Service 与 Activity 两侧的 `onDestroy` 都必须撤回、且 Activity 那侧
 
 ### ④ Android 平板 & 手机端会话官方还原 + 对称左栏展开按钮
 
-- **范围与并存调试包**：仅作用于 Android App 宿主（`__DSHR_MOBILE__.ui === 'kimi'`），浏览器 / edge 访问维持官方桌面与移动原样；新增 `build.ps1 -Debug` 并存调试包（包名 `top.d1studio.dshremote.debug`，动态隔离 `.choosercache` `FileProvider` authority），可与正式包同机并存安装。
+- **范围与并存调试包**：仅作用于 Android App 宿主（`__DSHR_MOBILE__.ui === 'kimi'`），浏览器 / edge 访问维持官方桌面与移动原样；新增 `build.ps1 -Debug` 并存调试包（包名 `com.xiufeigo.dshremote.debug`，动态隔离 `.choosercache` `FileProvider` authority），可与正式包同机并存安装。
 - **左栏默认样式 + 「插件」上方扁平化服务器切换器（修复展开尺寸卡死）**：保留 DSH 官方默认左侧栏；在左侧栏「插件」上方（紧邻 `+ 新会话` 按钮下方）插入贴合官方扁平风格的服务器状态 Select 按钮（平板 56px 折叠态自动收敛为 `36×36` 带状态点图标按钮）；同时将 `server_picker.js` 的 `ResizeObserver` / `transitionend` 同步绑定到真实过渡侧栏列而非仅内部 `<nav>`，并取消紧凑态受动画起点列宽锁死的判据，彻底修复左栏收起再展开后服务器按钮停留在 `36×36` 无法还原全宽的问题。
 - **还原官方会话页面 + 平板 OpenCode 风格 0px 折叠/双圆角卡片 + 宽热区拖拽与 120fps 动画**：主会话与右侧栏保持 DSH 官方原生排版与风格，在平板端给柔和灰/暗灰底板上的主会话区与停靠右侧栏各自加上 `14px` 圆角、`1px` 细描边与均匀留白，去掉左栏硬直线分割线；左栏收起后改为类似 OpenCode 的 `0px` 完全隐藏，主会话/双卡向左铺满并移除 56px 窄条，全局面板无会话顶栏时自动展示左上角悬浮展开按钮；同步将 `[data-side="sidebar"]`/`[data-side="rightbar"]` 拖拽条触摸热区加宽至 `22-24px`（带拖动高亮胶囊与最高 `z-index`）恢复双侧触摸调宽，并将布局选择器替换为扁平 `data-dshr-kimi-*` 标记、禁用逐帧 `grid-template-columns` 布局过渡、改由 GPU 合成滑入与 `overflow: clip`，大幅降低样式重算耗时与开合卡顿。
 - **统一设置页、扁平连接设置与语音权限**：Kimi 全屏设置首屏与二三级详情页统一为 `14px` 扁平圆角卡片与纯色渐隐顶栏，额外行补齐对齐图标；Android 原生「App 连接设置」首页与编辑页保留新版居中分组排版与官方纯色扁平卡片/输入框/按钮；Android 清单与 `WebChromeClient.onPermissionRequest` 补充仅限活跃网关源的麦克风录音授权以配合官方语音插件。

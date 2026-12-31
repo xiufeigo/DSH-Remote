@@ -19,7 +19,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const mainJavaPath = process.argv[2] || "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java";
+const mainJavaPath = process.argv[2] || "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java";
 const src = readFileSync(mainJavaPath, "utf8");
 
 /** 与 android/tests/T99BackKeyTest.java#stringConcat 同一算法（语句外第一个分号定边界）。 */

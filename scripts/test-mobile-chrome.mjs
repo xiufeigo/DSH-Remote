@@ -171,7 +171,7 @@ function assertSourceContracts() {
 	}
 	// ── 壳直连重试 ──
 	{
-		const main = readFileSync(join(ROOT, "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java"), "utf8");
+		const main = readFileSync(join(ROOT, "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java"), "utf8");
 		if (!main.includes('directTarget = url;') || !main.includes("if (!TextUtils.isEmpty(directTarget))")) {
 			throw new Error("源码契约：直连重试必须回到原直连地址，不得误连 FRP 配置组");
 		}
@@ -557,7 +557,7 @@ function assertSourceContracts() {
 			);
 		}
 		// 两端同源：从 ReconnectBanner.java 抽同一份字面量逐字符比对
-		const banner = join(ROOT, "android/app/src/main/java/top/d1studio/dshremote/ReconnectBanner.java");
+		const banner = join(ROOT, "android/app/src/main/java/com/xiufeigo/dshremote/ReconnectBanner.java");
 		if (!existsSync(banner)) throw new Error("源码契约：找不到 ReconnectBanner.java（层 1 判据的原生端）");
 		const java = readFileSync(banner, "utf8");
 		const javaLiteral = (decl) => {
@@ -756,7 +756,7 @@ function assertSourceContracts() {
 			}
 		}
 		// 原生侧：横幅的数据源必须是"hook 上报 OR DOM 探针"两路，且 hook 那路不覆盖 UNKNOWN。
-		const main = readFileSync(join(ROOT, "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java"), "utf8");
+		const main = readFileSync(join(ROOT, "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java"), "utf8");
 		for (const [needle, why] of [
 			["private volatile String hookConnState = null;", "必须有一个 hook 上报连接态的字段（横幅的第二个数据源）"],
 			["hookConnState = parseUiDiagWsState(json);", "必须从**既有** setUiDiag 载荷里取 wsState（不新增桥方法）"],
@@ -1085,7 +1085,7 @@ function assertSourceContracts() {
 		throw new Error("源码契约：缺少 --dshr-ime");
 	}
 	const java = readFileSync(
-		join(ROOT, "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java"),
+		join(ROOT, "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java"),
 		"utf8",
 	);
 	if (!java.includes("imeAnimating")) {
@@ -1246,7 +1246,7 @@ function assertSourceContracts() {
 		throw new Error("源码契约：前台通知必须探测正在运行的会话并交给 setSessionNotice");
 	}
 	const tunnel = readFileSync(
-		join(ROOT, "android/app/src/main/java/top/d1studio/dshremote/TunnelService.java"),
+		join(ROOT, "android/app/src/main/java/com/xiufeigo/dshremote/TunnelService.java"),
 		"utf8",
 	);
 	if (tunnel.includes("本机") && tunnel.includes("端口直通")) {

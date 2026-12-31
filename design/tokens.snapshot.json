@@ -16,7 +16,7 @@
       "ui": "kimi",
       "chrome": false,
       "source": {
-        "file": "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java",
+        "file": "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java",
         "lines": [
           5397,
           5398,

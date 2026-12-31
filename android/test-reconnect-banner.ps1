@@ -23,7 +23,7 @@ $jdk = if ($env:JAVA_HOME) { $env:JAVA_HOME } else { "$env:ProgramFiles\Android\
 $out = Join-Path $PSScriptRoot 'test-build/reconnect'
 New-Item -ItemType Directory -Force "$out/classes" | Out-Null
 $platform = Join-Path $sdk 'platforms/android-36/android.jar'
-$src = Join-Path $PSScriptRoot 'app/src/main/java/top/d1studio/dshremote'
+$src = Join-Path $PSScriptRoot 'app/src/main/java/com/xiufeigo/dshremote'
 # 单一源：hook 里的 RECONNECT_STATUS_RE（断言 7 逐字符比对，上游换文案时先红）
 $hook = Join-Path (Split-Path $PSScriptRoot -Parent) 'packages/gateway/assets/mobile-web.js'
 $main = Join-Path $src 'MainActivity.java'
@@ -34,14 +34,14 @@ Write-Host "== jdk：$jdk"
     "$src/ReconnectBanner.java" "$src/StuckRescue.java" `
     "$PSScriptRoot/tests/ReconnectBannerTest.java" "$PSScriptRoot/tests/StuckRescueTest.java"
 if ($LASTEXITCODE -ne 0) { throw 'JVM test compile failed' }
-& "$jdk/bin/java.exe" "-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" -cp "$out/classes;$platform" top.d1studio.dshremote.ReconnectBannerTest $hook $main
+& "$jdk/bin/java.exe" "-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" -cp "$out/classes;$platform" com.xiufeigo.dshremote.ReconnectBannerTest $hook $main
 if ($LASTEXITCODE -ne 0) { throw 'ReconnectBanner tests failed' }
 
 # ── T96：原生「卡住自救」分级状态机的 JVM 行为臂 + MainActivity 接线源码契约 ──────
 # 参数：① MainActivity.java（接线契约）② StuckRescue.java（纯逻辑：不引 Android 运行时）
 Write-Host "== T96 卡住自救臂（StuckRescue，纯 Java，真跑时间线）=="
 & "$jdk/bin/java.exe" "-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" -cp "$out/classes;$platform" `
-    top.d1studio.dshremote.StuckRescueTest "$main" "$src/StuckRescue.java"
+    com.xiufeigo.dshremote.StuckRescueTest "$main" "$src/StuckRescue.java"
 if ($LASTEXITCODE -ne 0) { throw 'StuckRescue tests failed' }
 
 # ── T109 臂 A/B：把 MainActivity 里两处**纯字符串判据**的方法体原文抠出来真编译真跑 ──
@@ -87,7 +87,7 @@ New-Item -ItemType Directory -Force $armDir | Out-Null
 
 # ── 臂 A：静态白名单 + 流式/SSE 排除 ────────────────────────────────────────────
 $armA = @'
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 public class T109PathArm {
 __FIELDS__
@@ -134,7 +134,7 @@ Set-Content -Path $armASrc -Value $armA -Encoding utf8NoBOM
 
 # ── 臂 B：本网关 URI 判定（P0-3：wss 必须视同 https） ──────────────────────────
 $armB = @'
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 import android.net.Uri;
 import android.text.TextUtils;
@@ -197,10 +197,10 @@ if ($LASTEXITCODE -ne 0) { throw 'T109 臂 javac 失败' }
 # ⚠️ 类路径顺序：stub classes 目录**在** android.jar 之前
 # （android.jar 里的 android.net.Uri / android.text.TextUtils 全是 `throw new RuntimeException("Stub!")`）。
 & "$jdk/bin/java.exe" "-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" -cp "$armDir/classes;$platform" `
-	top.d1studio.dshremote.T109PathArm
+	com.xiufeigo.dshremote.T109PathArm
 if ($LASTEXITCODE -ne 0) { throw 'T109 静态白名单臂失败' }
 & "$jdk/bin/java.exe" "-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" -cp "$armDir/classes;$platform" `
-	top.d1studio.dshremote.T109GatewayUriArm
+	com.xiufeigo.dshremote.T109GatewayUriArm
 if ($LASTEXITCODE -ne 0) { throw 'T109 本网关 URI 臂失败' }
 
 # ── 臂②：真实 PROBE_JS 的 DOM 桩行为臂 ─────────────────────────────────────
@@ -219,7 +219,7 @@ $harnessJs = @'
  * （`scratch/t86/report.md` §3/§6）。这一臂的价值：快、可重复、把「层 1 的
  * data-phase 优先 / 排除清单否决 / 可见性闸 / 整串锚定 / 两层顺序」钉在源码级回归网里。
  *
- * 用法：node probe-dom-stub.mjs <仓库根>/android/app/src/main/java/top/d1studio/dshremote/ReconnectBanner.java
+ * 用法：node probe-dom-stub.mjs <仓库根>/android/app/src/main/java/com/xiufeigo/dshremote/ReconnectBanner.java
  */
 import fs from 'node:fs';
 

@@ -7,7 +7,7 @@ Gradle/AGP wrapper used by android/build.ps1 and available for standalone spikes
 - Uses an isolated Gradle user home in %TEMP% by default (never touches ~/.gradle config).
 - Standalone use defaults to unsigned outputs under android/build/gradle-spike/ (never android/dist).
 - Signing defaults to unsigned so no real user keystore is read or written.
-  Use -Variant debug -SigningMode isolated for the fixed top.d1studio.dshremote.debug
+  Use -Variant debug -SigningMode isolated for the fixed com.xiufeigo.dshremote.debug
   package and persistent scratch-only test certificate. -SigningMode legacy opts into
   the build.ps1 keystore semantics and must not be used against real keys in experiments.
 - Use -UnitTests with -Variant debug/all to run :app:testDebugUnitTest through the same

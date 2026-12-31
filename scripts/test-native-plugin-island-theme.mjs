@@ -10,8 +10,8 @@ import { createContext, runInContext } from 'node:vm'
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..')
 const bridgePath = join(root, 'android/app/src/main/res/raw/dshr_plugin_island.js')
-const islandKotlinPath = join(root, 'android/app/src/main/kotlin/top/d1studio/dshremote/nativeui/NativePluginWebIsland.kt')
-const themeKotlinPath = join(root, 'android/app/src/main/kotlin/top/d1studio/dshremote/nativeui/NativePluginIslandTheme.kt')
+const islandKotlinPath = join(root, 'android/app/src/main/kotlin/com/xiufeigo/dshremote/nativeui/NativePluginWebIsland.kt')
+const themeKotlinPath = join(root, 'android/app/src/main/kotlin/com/xiufeigo/dshremote/nativeui/NativePluginIslandTheme.kt')
 const lightThemeXmlPath = join(root, 'android/app/src/main/res/values/plugin_island_theme.xml')
 const bridgeSource = readFileSync(bridgePath, 'utf8')
 

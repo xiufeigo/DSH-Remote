@@ -1,4 +1,4 @@
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;

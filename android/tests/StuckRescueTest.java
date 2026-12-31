@@ -1,4 +1,4 @@
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -215,7 +215,7 @@ public final class StuckRescueTest {
 
 		// ── ⑪ 纯逻辑：不引 Android 运行时（否则 JVM 臂自己就跑不起来）───────────────
 		{
-			String selfPath = args.length > 1 ? args[1] : "android/app/src/main/java/top/d1studio/dshremote/StuckRescue.java";
+			String selfPath = args.length > 1 ? args[1] : "android/app/src/main/java/com/xiufeigo/dshremote/StuckRescue.java";
 			String src = new String(Files.readAllBytes(Paths.get(selfPath)), StandardCharsets.UTF_8);
 			ok("StuckRescue 不 import android.*", !src.contains("import android."), "");
 			ok("StuckRescue 不 import 任何类", !src.contains("\nimport "), "");

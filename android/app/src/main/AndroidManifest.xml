@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-	package="top.d1studio.dshremote">
+	package="com.xiufeigo.dshremote">
 	<!-- versionCode/versionName 不在此写死：由 android/build.ps1 从仓库根 package.json
 	     推导，构建时经 aapt2 link 注入（规则见 docs/versioning.md）。 -->
 
@@ -66,7 +66,7 @@
 		     grantUriPermissions=true：保留框架按 URI 授权的能力。 -->
 		<provider
 			android:name=".ChooserCacheProvider"
-			android:authorities="top.d1studio.dshremote.choosercache"
+			android:authorities="com.xiufeigo.dshremote.choosercache"
 			android:exported="false"
 			android:grantUriPermissions="true" />
 

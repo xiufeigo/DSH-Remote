@@ -15,7 +15,7 @@ import { makeHtmlInjector } from "../packages/gateway/src/pwa.ts";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const hook = readFileSync(join(root, "packages/gateway/assets/mobile-web.js"), "utf8");
 const raw = readFileSync(join(root, "android/app/src/main/res/raw/mobile.js"));
-const java = readFileSync(join(root, "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java"), "utf8");
+const java = readFileSync(join(root, "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java"), "utf8");
 
 assert.equal(raw.equals(Buffer.from(hook)), true, "res/raw/mobile.js 必须与 mobile-web.js 字节相同");
 assert.match(java, /chrome:false/, "Android 注入必须写 chrome:false");

@@ -3,9 +3,10 @@
  * 客户端 bundle 加载测试：在 Node 里模拟壳的 window.__ModuleLoader__ 与模块表，
  * 真实执行 lib/client.js 工厂体，验证：
  *   1. 包装器形状正确、工厂可执行（CJS 垫片生效）；
- *   2. 导出 apply/inject/name；inject 只依赖 slots（移动适配已移交给 Android App 注入）；
- *   3. apply 后保留 settings.plugin.item 卡片（key 对齐宿主命名空间），
- *      并新增 0.2.x 的 settings.plugins.tab 双槽位注册。
+ *   2. 导出 apply/inject/name；inject 只依赖 slots；
+ *   3. 工厂无副作用；apply 后安装样式，并只向 0.4.1 仍存在的
+ *      plugins.bundle.config 与 settings.section 注册；
+ *   4. 注册失败不得被吞掉。
  */
 
 import assert from "node:assert/strict";
@@ -18,7 +19,29 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 // pnpm 严格布局：react 系 devDeps 在 plugin 包内解析
 const pluginRequire = createRequire(join(repoRoot, "packages/plugin/package.json"));
 
+const pluginManifest = JSON.parse(await readFile(join(repoRoot, "packages/plugin/package.json"), "utf8"));
+assert.equal(pluginManifest.name, "dsh-remote-plugin");
+assert.equal(pluginManifest.exports["./client"], "./lib/client.js");
+assert.equal(pluginManifest.dsh.client.platform, "web");
+assert.equal(pluginManifest.dsh.bundle.patch, "./cordis.patch.yml");
+assert.deepEqual(
+	pluginManifest.dsh.client.inject,
+	[
+		"@deepseek-ai/dsh-client-ui-plugin-manager",
+		"@deepseek-ai/dsh-client-ui-settings-general",
+	],
+	"dsh.client.inject 只能指向 0.4.1 仍存在的槽位声明包",
+);
+assert.equal(
+	pluginManifest.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-settings-plugins"),
+	false,
+	"已删除的 settings-plugins 不得再出现在 inject 里",
+);
+
 const code = await readFile(join(repoRoot, "packages/plugin/lib/client.js"), "utf8");
+assert.equal(code.includes("settings.plugin.item"), false, "产物不得再注册已删除的 settings.plugin.item");
+assert.equal(code.includes("settings.plugins.tab"), false, "产物不得再注册已删除的 settings.plugins.tab");
+assert.equal(code.includes("dsh-client-ui-settings-plugins"), false, "产物不得再引用已删除的 settings-plugins 包");
 
 // 模拟浏览器最小组面：卡片样式表安装只用到这些。
 let loaded;
@@ -32,10 +55,13 @@ function makeNode() {
 }
 globalThis.document = {
 	querySelector() {
-		return null;
+		return styles[0] ?? null;
 	},
 	createElement() {
 		return makeNode();
+	},
+	getElementById() {
+		return styles[0] ?? null;
 	},
 	head: {
 		appendChild(node) {
@@ -72,10 +98,9 @@ const exports = loaded.factory(shellRequire);
 assert.equal(typeof exports.apply, "function", "应导出 apply");
 assert.deepEqual(exports.inject, ["slots"], "客户端插件只应依赖 slots 服务");
 assert.equal(exports.name, "dsh-remote-plugin");
-assert.ok(styles.length === 1 && styles[0].dataset.plugin === "dsh-remote-plugin", "应安装卡片样式表");
+assert.equal(styles.length, 0, "工厂物化不得安装样式表");
 
 // ── SSR 渲染冒烟：抓组件渲染期崩溃 ──
-// 卡片默认折叠，SSR 只渲染头部；展开态的表单在浏览器端由数据加载后渲染。
 const React = pluginRequire("react");
 const { renderToString } = pluginRequire("react-dom/server");
 const html = renderToString(React.createElement(exports.DshRemoteSettingsCard));
@@ -84,7 +109,6 @@ for (const marker of ["DSH Remote", "手机远程访问本机 DSH", "xtcp + stcp
 }
 console.log("✓ SSR 渲染通过（折叠态头部完整，长度", html.length, "字符）");
 
-// 模拟槽位上下文，验证设置卡片注册（四槽位：0.1.x item 卡片 + 0.2.x plugins.tab + 0.4.x bundle.config + settings.section）。
 const registrations = [];
 const injected = [];
 const ctx = {
@@ -101,38 +125,43 @@ const ctx = {
 };
 exports.apply(ctx);
 
+assert.equal(styles.length, 1, "apply 后应安装卡片样式表");
+assert.equal(styles[0].dataset.plugin, "dsh-remote-plugin");
 assert.deepEqual(
 	injected,
-	["settings.plugin.item", "settings.plugins.tab", "plugins.bundle.config", "settings.section"],
-	"应四槽位注册（0.1.x 卡片 + 0.2.x tab + 0.4.x bundle.config + settings.section）",
+	["plugins.bundle.config", "settings.section"],
+	"只应向 0.4.1 的 plugins.bundle.config 与 settings.section 注册",
 );
-assert.equal(registrations.length, 4);
-const [legacyItem, modernTab, bundleConfig, settingsSection] = registrations;
-// 0.1.x：卡片 key 必须等于宿主半边 settings.register 的命名空间（dsh-remote），
-// 否则设置页 describe() 对不上 key，卡片会被整个过滤掉。
-assert.equal(legacyItem.options.name, "settings.plugin.item");
-assert.equal(legacyItem.options.id, "dsh-remote");
-assert.equal(legacyItem.options.key, "dsh-remote");
-assert.equal(typeof legacyItem.component, "function", "设置卡片应为 React 组件函数");
-// 0.2.x：tab 列表槽需要显式 id/order/label（单一贡献时整页直显，无需 key）。
-assert.equal(modernTab.options.name, "settings.plugins.tab");
-assert.equal(modernTab.options.id, "dsh-remote");
-assert.equal(modernTab.options.order, 40);
-assert.equal(modernTab.options.label, "DSH Remote");
-assert.equal(typeof modernTab.component, "function", "tab 容器应为 React 组件函数");
-// 0.4.x+：插件详情页 config 槽（key 须等于包名 dsh-remote-plugin）且默认展开。
+assert.equal(registrations.length, 2);
+const [bundleConfig, settingsSection] = registrations;
 assert.equal(bundleConfig.options.name, "plugins.bundle.config");
 assert.equal(bundleConfig.options.key, "dsh-remote-plugin");
 assert.equal(typeof bundleConfig.component, "function", "bundle config 应为 React 组件函数");
 const bundleHtml = renderToString(React.createElement(bundleConfig.component));
-assert.ok(bundleHtml.includes('aria-expanded="true"'), "0.4.x 插件详情页应直接展开渲染");
-// 0.4.x+：全局设置页 section 槽且默认展开。
+assert.ok(bundleHtml.includes('aria-expanded="true"'), "插件详情页应直接展开渲染");
 assert.equal(settingsSection.options.name, "settings.section");
 assert.equal(settingsSection.options.id, "dsh-remote");
 assert.equal(settingsSection.options.order, 90);
 assert.equal(settingsSection.options.label, "DSH Remote");
 assert.equal(typeof settingsSection.component, "function", "settings section 应为 React 组件函数");
 const sectionHtml = renderToString(React.createElement(settingsSection.component));
-assert.ok(sectionHtml.includes('aria-expanded="true"'), "0.4.x 设置页应直接展开渲染");
+assert.ok(sectionHtml.includes('aria-expanded="true"'), "全局设置页应直接展开渲染");
+
+assert.throws(
+	() => {
+		exports.apply({
+			slots: {
+				inject(_name, callback) {
+					callback();
+				},
+				register() {
+					throw new Error("slot register boom");
+				},
+			},
+		});
+	},
+	/slot register boom/,
+	"注册失败必须向外抛出，不得吞掉",
+);
 
 console.log("✅ 客户端 bundle 与设置卡片注册全部通过");

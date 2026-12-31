@@ -1,8 +1,8 @@
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 import java.util.Arrays;
 import java.util.List;
-import static top.d1studio.dshremote.SessionPage.State.*;
+import static com.xiufeigo.dshremote.SessionPage.State.*;
 
 public final class SessionPageTest {
 	private static void check(boolean ok, String reason) {

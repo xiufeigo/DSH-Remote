@@ -26,7 +26,7 @@
 #
 # 测试期可观测构建（-Debug，等价环境变量 DSH_DEBUG=1）：
 #   走 Gradle :app:assembleDebug，产出可调试且可与现有正式包并存安装的 APK，
-#   产物另名为 android/dist/dsh-remote-debug.apk，包名 top.d1studio.dshremote.debug，
+#   产物另名为 android/dist/dsh-remote-debug.apk，包名 com.xiufeigo.dshremote.debug，
 #   桌面显示名 DSH Remote Debug，版本名带 `+debug` 后缀。仅供真机/模拟器
 #   取证用——MainActivity 只在 FLAG_DEBUGGABLE 时开 WebView DevTools，发布包
 #   不带该 flag，因此发布包不暴露调试口。release 与独立 debug 均包含 Kotlin Native；
@@ -42,12 +42,12 @@ param(
 	# 开关形式（-Debug）优先；未传时回落环境变量 DSH_DEBUG=1。
 	[switch]$Debug,
 	# T138：**同包名**的可调试构建（A/B 前后对比专用）。与 -Debug 的区别只有一处：
-	# 不传 --rename-manifest-package，applicationId 仍是 top.d1studio.dshremote，
+	# 不传 --rename-manifest-package，applicationId 仍是 com.xiufeigo.dshremote，
 	# 因此 `adb install -r` 是**真升级**（保留已配对 cookie、已保存的直连/隧道配置），
 	# 可以在同一个 App 上做「改前 / 改后」对比。产物另存 dsh-remote-debug-samepkg.apk，
 	# 绝不覆盖 -Debug 的并存包，也绝不覆盖发布产物。
 	#
-	# 为什么必须有它：-Debug 的并存语义（top.d1studio.dshremote.debug）是**故意**的，
+	# 为什么必须有它：-Debug 的并存语义（com.xiufeigo.dshremote.debug）是**故意**的，
 	# 但它让"改前/改后同机对比"无法成立——两个 applicationId 是两个 App，数据目录不同，
 	# 配对状态也不同（实测：.debug 装出来是空数据目录，连不上已有会话）。
 	# 需要真机取证又需要保留会话时，用这个开关。
@@ -63,7 +63,7 @@ if ($args -and $args.Count -gt 0) {
 	Write-Host ""
 	Write-Host "构建参数错误：未知的参数 $($args -join ' ')" -ForegroundColor Red
 	Write-Host "本脚本只接受以下参数：" -ForegroundColor Red
-	Write-Host "  -Debug    产出可调试且并存安装的 APK（android/dist/dsh-remote-debug.apk，包名 top.d1studio.dshremote.debug，版本名带 +debug）" -ForegroundColor Red
+	Write-Host "  -Debug    产出可调试且并存安装的 APK（android/dist/dsh-remote-debug.apk，包名 com.xiufeigo.dshremote.debug，版本名带 +debug）" -ForegroundColor Red
 	Write-Host "  -DebugSamePackage  产出可调试、**同包名**的 WebView-only 对照 APK（android/dist/dsh-remote-debug-samepkg.apk，覆盖升级保留配对与配置）" -ForegroundColor Red
 	Write-Host "  -LegacyManual      紧急回退到原手工 AAPT2/Javac/D8 构建（默认不启用）" -ForegroundColor Red
 	Write-Host "环境变量：DSH_DEBUG=1 等价于 -Debug；DSH_RELEASE=1 走发布签名（缺密钥即报错）。" -ForegroundColor Red
@@ -244,18 +244,18 @@ if ($DebugBuild) {
 	if (-not $SamePkgDebug) {
 		# 并存变体：改包名 + 改 FileProvider authority（同机两个 App 不能共用 authority）
 		# + 改显示名。这是 T138 之前的既有语义，一个字未动。
-		$DebugPkg = "top.d1studio.dshremote.debug"
+		$DebugPkg = "com.xiufeigo.dshremote.debug"
 		$ManifestRaw = Get-Content -Raw -LiteralPath $ManifestPath -Encoding UTF8
-		$ManifestRaw = $ManifestRaw.Replace('android:name=".MainActivity"', 'android:name="top.d1studio.dshremote.MainActivity"')
-		$ManifestRaw = $ManifestRaw.Replace('android:name=".ChooserCacheProvider"', 'android:name="top.d1studio.dshremote.ChooserCacheProvider"')
-		$ManifestRaw = $ManifestRaw.Replace('android:name=".TunnelService"', 'android:name="top.d1studio.dshremote.TunnelService"')
-		$ManifestRaw = $ManifestRaw.Replace('android:authorities="top.d1studio.dshremote.choosercache"', "android:authorities=`"$DebugPkg.choosercache`"")
+		$ManifestRaw = $ManifestRaw.Replace('android:name=".MainActivity"', 'android:name="com.xiufeigo.dshremote.MainActivity"')
+		$ManifestRaw = $ManifestRaw.Replace('android:name=".ChooserCacheProvider"', 'android:name="com.xiufeigo.dshremote.ChooserCacheProvider"')
+		$ManifestRaw = $ManifestRaw.Replace('android:name=".TunnelService"', 'android:name="com.xiufeigo.dshremote.TunnelService"')
+		$ManifestRaw = $ManifestRaw.Replace('android:authorities="com.xiufeigo.dshremote.choosercache"', "android:authorities=`"$DebugPkg.choosercache`"")
 		$ManifestRaw = $ManifestRaw.Replace('android:label="DSH Remote"', 'android:label="DSH Remote Debug"')
 		$ManifestPath = Join-Path $OutDir "AndroidManifest.xml"
 		[System.IO.File]::WriteAllText($ManifestPath, $ManifestRaw, [System.Text.UTF8Encoding]::new($false))
 		$LinkDebugArgs += @("--rename-manifest-package", $DebugPkg)
 	}
-	# 同包名变体（T138）：manifest 原样用，applicationId 仍是 top.d1studio.dshremote，
+	# 同包名变体（T138）：manifest 原样用，applicationId 仍是 com.xiufeigo.dshremote，
 	# 因此 adb install -r 是真升级 ⇒ 已配对 cookie / 已保存的直连与隧道配置全部保留，
 	# 「改前 / 改后」在同一个 App 上可比。显示名也不改（保持 "DSH Remote" 一致）。
 }
@@ -270,11 +270,11 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 link 失败" }
 
 # LegacyManual has no Gradle-generated BuildConfig. Its emergency fallback is always
 # WebView-only; Native Kotlin sources and Compose dependencies are deliberately absent.
-$ManualBuildConfigDir = Join-Path $OutDir "gen/top/d1studio/dshremote"
+$ManualBuildConfigDir = Join-Path $OutDir "gen/com/xiufeigo/dshremote"
 New-Item -ItemType Directory -Force -Path $ManualBuildConfigDir | Out-Null
 $ManualBuildConfig = Join-Path $ManualBuildConfigDir "BuildConfig.java"
 [System.IO.File]::WriteAllText($ManualBuildConfig, @"
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 public final class BuildConfig {
     public static final boolean NATIVE_UI_ENABLED = false;
 }

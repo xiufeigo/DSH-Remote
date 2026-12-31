@@ -3,7 +3,7 @@
 > 日期：2026-12-28（新增硬性要求；同日把对齐目标从「0.3.0-rc.2 + 本仓库 Kimi」改为「官方 0.4.0-rc.1」）
 > 状态：**1:1 官方 DeepSeek Harness `0.4.0-rc.1` 全部 22 项视觉与交互对齐（含对话/Hero/工具/Markdown/Composer、左侧栏 `x=110px` 对齐实测与 `56dp` 折叠轨、右栏 `文件`/`时间线`/`开始`/`CodeViewer`/`卡顿采样`、`插件` 与 `自动化任务` 全原生化、`设置` 与 `宿主设置` 精简中文化）已落地并通过小米平板 Android 17 真实 `8.138.19.15`（未开 `nativeApi` BFF）四项硬性门禁及高分逐屏肉眼复核（2026-12-30，证据见 `scratch/device-verify/*.png`；历史证据见 `scratch/native-1to1-audit-20261229/` 与 `scratch/r7-verify/`）**。
 > 对齐目标：官方 DeepSeek Harness **0.4.0-rc.1**，源码 <https://github.com/deepseek-ai/deepseek-harness>（MIT），tag `dsh-v0.4.0-rc.1`，commit `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`。
-> 适用范围：`android/app/src/main/kotlin/top/d1studio/dshremote/nativeui/**` 全部 Native 页面，以及 Native ↔ WebView 兼容岛的切换表面。
+> 适用范围：`android/app/src/main/kotlin/com/xiufeigo/dshremote/nativeui/**` 全部 Native 页面，以及 Native ↔ WebView 兼容岛的切换表面。
 > 关系：本文件是 `docs/kotlin-native-rewrite-plan.md` §3.3「一致性验收」的可执行门禁。原 0.3.0-rc.2 + Kimi 冻结基线（`design/README.md`、`design/tokens.snapshot.json`）**降级为历史参考**，不再是对齐目标。
 
 ## 1. 结论与硬性要求
@@ -108,7 +108,7 @@
 ### 3.1 Token 层
 
 - 唯一真源：官方 0.4 `packages/client/ui-theme/src/styles/` 派生的本仓库快照（§2.5 的新快照文件）。
-- Native 必须通过**统一设计系统模块**（建议 `android/app/src/main/kotlin/top/d1studio/dshremote/designsystem/`）消费该快照；业务页面**禁止**硬编码 `Color(0x...)` 与视觉性 `sp` / `dp` 字面量。内容渲染内部确需的排版常量必须登记白名单。
+- Native 必须通过**统一设计系统模块**（建议 `android/app/src/main/kotlin/com/xiufeigo/dshremote/designsystem/`）消费该快照；业务页面**禁止**硬编码 `Color(0x...)` 与视觉性 `sp` / `dp` 字面量。内容渲染内部确需的排版常量必须登记白名单。
 - 必须覆盖：画布 / 表面 / 卡片 / 设置背景、文本主 / 次 / 弱、边框 / 分隔（含 0.5px 发丝线）、强调与状态色、圆角（含 superellipse 处理）、间距、字号 / 行高 / 字重、阴影与 elevation、菜单材质、动效时长与曲线、z 序、滚动条。
 - 官方「缺失值不补、用最近语义 token」的规则同样适用于 Native：不得为了「好看」自造色阶。
 
@@ -202,7 +202,7 @@ pressed / selected / disabled / focus（焦点环 2px 与官方颜色）/ 危险
 | **V5** 皮肤连续性（**平板 + Release DEX 已实测**） | `v5-continuity-report.json` + `suite-a/report.json` + `suite-b/report.json` + `suite-d/report.json` + 三变体 DEX 扫描 | `debugSamePackage` 零 Compose/Room/OkHttp/Glass/Haze 污染；`GlassDemo.kt` 迁出 `:glass-core` 至 `android/glass-spike/` 后，`release` DEX **`GlassDemoActivity=0`**、`NativeTunnelFixtureActivity=0`、调试 chrome = **0**；Native 与真实 0.4 WebView 双向切换 6 秒无弹回（含真实 STCP `frpc` 链路与 Suite D 3 轮真实模型同会话交接 `06-real-webview-handoff.png`） |
 | **V6** 液态玻璃接入与 S13（**Kimi 级光学重做已真机复核**） | `scratch/native-full-verify-20261229/suite-c/report.json` + `scratch/native-1to1-audit-20261229/r4-*.png`（`G0` 默认 OFF，`G1`/`G2` 设置页可选） | `:glass-core` `GlassSurface` 已接入 `DshTopBar`（`0dp` 扁平无折射 + 底部羽化）、`Composer`（`R28`）、`DshTextField`（紧凑态悬浮 `R20` 胶囊）、`Menu`、`Settings`、`DshFloatingScrollToBottomButton` 与 `DshToast`。2026-12-29 光学重做：修复 `.glassBackdropSource(...)` 必须先于 `.background(...)` 的顺序（消除预乘发灰）、`GlassAgsSource` 改用解析圆角法线 `sdRoundBoxGrad` + 反预乘采样 `sampleUnpremul` + 凸面弯月形折射、`DshComponents` 采用严格外绘 `dshGlassOuterHalo`（`ClipOp.Difference` 零内渗阴影）与双层白色菲涅尔高光边、移除左侧栏整块 `0dp` 灰玻璃顶板并浮起 `R20` `搜索会话…`/`搜索插件…` 胶囊。Xiaomi Android 17 真机 `8.138.19.15` 高清截图复核浅色/深色 `G2`（`r4-01`/`r4-02`/`r4-02b`/`r4-03`/`r4-04`/`r4-05`/`r4-06b`）与 `G1` 设置页切换（`r4-06`）；历史 S13 `0px` 偏移与 S06 200-tick 优化基线（`282→142` 帧，`71` jank）保持不变 |
 
-> **诚实口径**：V0/V1/V1.5/V6 与平板 Suites A+focus（23/23）、B（真实 STCP `frpc` 7/7）、C（S13 `0px` 漂移 + S06 200-tick 优化前后对照）、D（真实 `commandcode/deepseek/deepseek-v4.1-flash` + 工作区 `DSH 临时会话` 7/7）以及 2026-12-29 **Kotlin-first + 直连无 BFF + 逐级返回 + 官方 0.4 三栏缩放/二三级菜单真机验收**（`scratch/native-real-acceptance-20261229/`，`01`–`18`：桌面图标冷启动直连真实 `8.138.19.15` 315 会话、`tool-call` 富化工具卡、`■` 停止钮、左右拖拽调宽与中栏 `>=400dp` 保护、右栏扁平 `FileTree` 与全屏切换、模型二/三级下钻及实色菜单防透字、权限/宿主设置/通知/服务器编辑逐级返回、凭据掩码，以及 Gate 6 默认网关 `nativeApi.enabled=false` HTTP 404 + 真实模型 **4/4**，全部关键截图已肉眼复核）均已落地留证。仍如实保留的未完成/已观察项：正式发布签名包 `top.d1studio.dshremote` 未覆盖（`DSH_RELEASE=1` 延后）、显式 WebView 兼容视图 `04a` 打开了上次记忆会话且首次返回先收右栏、`通知` 页系统投递状态显示 `Allowed`、两个不同 `cwd` 末段均叫 `rune` 时分别独立分组；私有普通附件 `attachmentId` 上游 RPC 与 Android 13/16 / TalkBack 人工朗读按用户决定接受/延后。
+> **诚实口径**：V0/V1/V1.5/V6 与平板 Suites A+focus（23/23）、B（真实 STCP `frpc` 7/7）、C（S13 `0px` 漂移 + S06 200-tick 优化前后对照）、D（真实 `commandcode/deepseek/deepseek-v4.1-flash` + 工作区 `DSH 临时会话` 7/7）以及 2026-12-29 **Kotlin-first + 直连无 BFF + 逐级返回 + 官方 0.4 三栏缩放/二三级菜单真机验收**（`scratch/native-real-acceptance-20261229/`，`01`–`18`：桌面图标冷启动直连真实 `8.138.19.15` 315 会话、`tool-call` 富化工具卡、`■` 停止钮、左右拖拽调宽与中栏 `>=400dp` 保护、右栏扁平 `FileTree` 与全屏切换、模型二/三级下钻及实色菜单防透字、权限/宿主设置/通知/服务器编辑逐级返回、凭据掩码，以及 Gate 6 默认网关 `nativeApi.enabled=false` HTTP 404 + 真实模型 **4/4**，全部关键截图已肉眼复核）均已落地留证。仍如实保留的未完成/已观察项：正式发布签名包 `com.xiufeigo.dshremote` 未覆盖（`DSH_RELEASE=1` 延后）、显式 WebView 兼容视图 `04a` 打开了上次记忆会话且首次返回先收右栏、`通知` 页系统投递状态显示 `Allowed`、两个不同 `cwd` 末段均叫 `rune` 时分别独立分组；私有普通附件 `attachmentId` 上游 RPC 与 Android 13/16 / TalkBack 人工朗读按用户决定接受/延后。
 
 ### 5.0 永久验收红线（2026-12-29 补强，同步 `AGENTS.md`）
 

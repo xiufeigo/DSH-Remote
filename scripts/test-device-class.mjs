@@ -1351,7 +1351,7 @@ try {
 	// 只读 7 个字段，这两个字段"完全没被消费"，注释里那个 never-seen 也永不产出。
 	// 这里对 MainActivity.java 做源码契约断言，防止再次出现"hook 报、原生不读"的半截闭环。
 	{
-		const mainJava = readFileSync(join(ROOT, "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java"), "utf8");
+		const mainJava = readFileSync(join(ROOT, "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java"), "utf8");
 		// ⚠️ T76：原来靠「下一个方法名当结束锚点」切段（`indexOf("\n\tprivate static String diagStr(")`）。
 		// 那个锚点一旦被改名/挪位，切段就会**默默跨到下一个方法**（把别人的代码算进本方法），
 		// 或者切出空串。改成 javaMethod 的**花括号配平**，方法改名也不影响。
@@ -1419,7 +1419,7 @@ try {
 		}
 		// 打点消息必须带方法名，否则 `logcat | grep setUiDiag` 恒 0 命中（T58 误判的直接原因）。
 		{
-			const mainJava = readFileSync(join(ROOT, "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java"), "utf8");
+			const mainJava = readFileSync(join(ROOT, "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java"), "utf8");
 			// ⚠️ T76：原来是 `mainJava.slice(at, at + 1400)` —— 写死 1400 字符。
 			// 方法体一长就被腰斩（后半截 Log 调用看不见 ⇒ 假绿），一短就把**下一个方法**
 			// 的内容也吞进来（别人的 Log 调用混进来 ⇒ 假红/假绿）。改成花括号配平。
@@ -1433,7 +1433,7 @@ try {
 		// 原生折行必须真的**消费**每个字段：任一字段没被 formatUiDiag 读到，
 		// 屏上那行就会少一段 —— 那正是「报了但看不见」的半截闭环。
 		{
-			const mainJava = readFileSync(join(ROOT, "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java"), "utf8");
+			const mainJava = readFileSync(join(ROOT, "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java"), "utf8");
 			// ⚠️ T76：同上一处，「下一个方法名当结束锚点」已换成花括号配平。
 			const body = javaMethod(mainJava, "private static String formatUiDiag(");
 			const FIELDS = ["device", "on", "rootClass", "ready", "whale", "frame", "strictOff", "wsState", "lastDisconnectAt"];
@@ -1449,8 +1449,8 @@ try {
 	// —— 删掉关键那一行，14 条回归照样全绿。所以 F1 除了源码契约，还做一次**行为**验证：
 	// 把 MainActivity.java 里三段方法**原文**抠出来配一个极简 Uri 替身，javac 真编译真跑。
 	{
-		const mainJava = readFileSync(join(ROOT, "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java"), "utf8");
-		const providerJava = readFileSync(join(ROOT, "android/app/src/main/java/top/d1studio/dshremote/ChooserCacheProvider.java"), "utf8");
+		const mainJava = readFileSync(join(ROOT, "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java"), "utf8");
+		const providerJava = readFileSync(join(ROOT, "android/app/src/main/java/com/xiufeigo/dshremote/ChooserCacheProvider.java"), "utf8");
 		// javaMethod 已提到模块级（T76：三块都要用，局部各抄一份迟早分叉）。
 
 		// ── F4：授权 flag 契约（T40 反例：删掉 addFlags 那一行，14 条回归仍全绿）──
@@ -1505,8 +1505,8 @@ try {
 			{ name: "T40-downloads-raw", uri: "content://com.android.providers.downloads.documents/raw%3A%2Fstorage%2Femulated%2F0%2FDownload%2Fnormal.txt", prefix: "content://com.android.providers.downloads.documents", forbidden: ["storage", "emulated", "Download", "normal.txt", "raw:", "/"] },
 			{ name: "media-image-abs", uri: "content://com.android.providers.media.documents/image%3A%2Fstorage%2Femulated%2F0%2FPictures%2F%E7%A7%81%E5%AF%86.jpg", prefix: "content://com.android.providers.media.documents", forbidden: ["Pictures", "私密", "image:", "/"] },
 			{ name: "msf-id", uri: "content://com.android.providers.media.documents/msf%3A1000000026", prefix: "content://com.android.providers.media.documents", forbidden: ["msf:", "1000000026", "/"] },
-			{ name: "own-cache-原名", uri: "content://top.d1studio.dshremote.choosercache/normal.txt", prefix: "content://top.d1studio.dshremote.choosercache", forbidden: ["normal.txt", "/"] },
-			{ name: "traversal", uri: "content://top.d1studio.dshremote.choosercache/..%2F..%2Fdatabases%2Fx", prefix: "content://top.d1studio.dshremote.choosercache", forbidden: ["databases", "..", "/"] },
+			{ name: "own-cache-原名", uri: "content://com.xiufeigo.dshremote.choosercache/normal.txt", prefix: "content://com.xiufeigo.dshremote.choosercache", forbidden: ["normal.txt", "/"] },
+			{ name: "traversal", uri: "content://com.xiufeigo.dshremote.choosercache/..%2F..%2Fdatabases%2Fx", prefix: "content://com.xiufeigo.dshremote.choosercache", forbidden: ["databases", "..", "/"] },
 		];
 		const shortHashOfBody = hashBody;
 		if (!shortUriBody || !tagBody || !shortHashOfBody) {
@@ -1697,7 +1697,7 @@ try {
 	// 锚点随之改为两步：① 找写下外边距的那个方法（唯一写入口）→ ② 找调用它的那个方法（让位动作）。
 	// 变异反证见 scratch/t80/report.md §7。
 	{
-		const MAIN72 = "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java";
+		const MAIN72 = "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java";
 		const mainJava72 = readFileSync(join(ROOT, MAIN72), "utf8");
 		// 源码断言必须打在**代码**上而不是注释/字符串字面量上：
 		//  ① 取值方法的注释里就写着「**不用 getStableInsetBottom()**」；

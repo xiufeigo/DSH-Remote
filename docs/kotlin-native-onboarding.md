@@ -44,7 +44,7 @@
 
 | 主题 | 位置 |
 |---|---|
-| Native UI（33 个文件） | `android/app/src/main/kotlin/top/d1studio/dshremote/nativeui/` |
+| Native UI（33 个文件） | `android/app/src/main/kotlin/com/xiufeigo/dshremote/nativeui/` |
 | ├ 会话列表主屏（最大，约 56 KB） | `NativeSessionsScreen.kt` |
 | ├ 时间线 / 状态 | `NativeTimelineViewModel.kt`、`NativeSessionsViewModel.kt`、`NativeSettingsViewModel.kt` |
 | ├ 协议与网络 | `NativeApiClient.kt`、`NativeContractParser.kt`、`NativeModels.kt`、`NativeWireEncoding.kt` |
@@ -52,7 +52,7 @@
 | ├ 设置与 Host 设置 | `NativeSettingsScreen.kt`、`NativeHostSettingsScreen.kt`、`NativeHostSettings.kt` |
 | ├ 缓存与恢复 | `NativeReadCache.kt`、`NativeRoomReadCache.kt`、`NativeLocalRecoveryInspector.kt`、`NativeExistingSessionResolver.kt` |
 | └ 其它 | `NativeComposerStore.kt`、`NativeNotificationController.kt`、`NativeNotificationPreferences.kt`、`NativeWorkspaceFilesScreen.kt`、`NativeWorkspaceFileDownloader.kt`、`NativeFixtureSessionStore.kt`、`NativeConnectionIntentResolver.kt`、`NativeConnectionIssue.kt`、`NativeSessionDetailActivity.kt`、`NativeSessionsActivity.kt`、`NativeSettingsActivity.kt` |
-| Native 启动桥（Java） | `android/app/src/main/java/top/d1studio/dshremote/`：`MainActivity.java`、`NativeLaunchBridge.java`、`NativeLaunchGate.java`、`NativeSessionRestore.java` |
+| Native 启动桥（Java） | `android/app/src/main/java/com/xiufeigo/dshremote/`：`MainActivity.java`、`NativeLaunchBridge.java`、`NativeLaunchGate.java`、`NativeSessionRestore.java` |
 | Android 构建 | `android/build.ps1`（默认委托 Gradle/AGP，`-LegacyManual` 仅紧急回退）、`android/build-gradle-spike.ps1`、`android/gradle.properties`、`android/settings.gradle.kts`、`android/build.gradle.kts`、`android/app/build.gradle.kts`、`android/ensure-frpc.mjs` |
 | 玻璃（仅 PoC，Native 页面未接入） | `android/glass-core/`、`android/glass-spike/`、`android/GLASS-SPIKE.md`、`android/GRADLE-SPIKE.md` |
 | 网关 Native BFF | `packages/gateway/src/native-api.ts`（新，未入库）、`packages/gateway/src/server.ts`、`packages/gateway/src/config.ts` |
@@ -129,7 +129,7 @@ android/build.ps1
 ## 6. 当前工作区状态（动手前先看）
 
 - 分支 `kotlin`，HEAD `8b34a31`；**所有改动未提交、未推送**。
-- **12 个已跟踪文件被修改**：`.github/workflows/android.yml`、`.github/workflows/ci.yml`、`.github/workflows/release.yml`、`.gitignore`、`AGENTS.md`、`CHANGELOG.md`、`android/app/src/main/AndroidManifest.xml`、`android/app/src/main/java/top/d1studio/dshremote/MainActivity.java`、`android/build.ps1`、`package.json`、`packages/gateway/src/config.ts`、`packages/gateway/src/server.ts`。
+- **12 个已跟踪文件被修改**：`.github/workflows/android.yml`、`.github/workflows/ci.yml`、`.github/workflows/release.yml`、`.gitignore`、`AGENTS.md`、`CHANGELOG.md`、`android/app/src/main/AndroidManifest.xml`、`android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java`、`android/build.ps1`、`package.json`、`packages/gateway/src/config.ts`、`packages/gateway/src/server.ts`。
 - **37 个未跟踪条目**，含整个 `android/app/src/main/kotlin/`（nativeui）、`contracts/`、`design/`、`docs/kotlin-native-*.md`、`docs/native-api-v1.md`、`docs/native-real-frpc-verification.md`、`packages/gateway/src/native-api.ts`、`android/glass-core/`、`android/glass-spike/`、gradle 配置，以及 `scripts/extract-design-tokens.mjs`、`scripts/native-p0-*.mjs`、`scripts/test-native-api.mjs`、`scripts/native-android-*.mjs`。
 - 建议接手第一件事：**先决定是否提交 / 如何切分**，否则后续 diff 无法归因。
 - `android/android/` 是误生成的 Gradle project-cache，递归删除需用户明确确认。

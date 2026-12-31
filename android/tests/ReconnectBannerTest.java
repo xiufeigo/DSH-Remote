@@ -1,4 +1,4 @@
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -13,8 +13,8 @@ import java.util.regex.Pattern;
  *
  * <p>钉死这几件事：
  * <ol>
- *   <li><b>防抖状态机</b>：连续 {@value top.d1studio.dshremote.ReconnectBanner#SHOW_STREAK} 次真才确认、
- *       连续 {@value top.d1studio.dshremote.ReconnectBanner#HIDE_STREAK} 次假才解除；{@code UNKNOWN}
+ *   <li><b>防抖状态机</b>：连续 {@value com.xiufeigo.dshremote.ReconnectBanner#SHOW_STREAK} 次真才确认、
+ *       连续 {@value com.xiufeigo.dshremote.ReconnectBanner#HIDE_STREAK} 次假才解除；{@code UNKNOWN}
  *       （导航期）不参与计数；{@code reset()} 立即清零。T109 起它不再驱动任何 View，
  *       只驱动 T108 快档节拍与 {@code StuckRescue} 观测量。</li>
  *   <li><b>探针只读</b>：{@code PROBE_JS} 里不得出现任何写 DOM / 写全局的 API
@@ -38,7 +38,7 @@ import java.util.regex.Pattern;
  * （T40 §8 M1/M2：只做字符串断言，删掉关键一行照样全绿）。
  *
  * <p>用法：{@code java ... ReconnectBannerTest [<仓库根>/packages/gateway/assets/mobile-web.js]
- * [<仓库根>/android/app/src/main/java/top/d1studio/dshremote/MainActivity.java]}
+ * [<仓库根>/android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java]}
  * （参数缺省时跳过对应那项，其余照跑。）
  */
 public class ReconnectBannerTest {

@@ -10,11 +10,11 @@ plugins {
 layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("build/gradle-spike/glass-spike"))
 
 android {
-	namespace = "top.d1studio.dshremote.glassspike"
+	namespace = "com.xiufeigo.dshremote.glassspike"
 	compileSdk = 36
 
 	defaultConfig {
-		applicationId = "top.d1studio.dshremote.glassspike"
+		applicationId = "com.xiufeigo.dshremote.glassspike"
 		// Android 17-focused PoC: no API 24 glass simulation. AGSL needs API 33.
 		minSdk = 33
 		targetSdk = 36

@@ -87,7 +87,7 @@
 - `android/app/build.gradle.kts`
 - `android/build-gradle-spike.ps1`
 - `android/GRADLE-SPIKE.md`
-- `android/app/src/main/kotlin/top/d1studio/dshremote/GradleSpikeProbe.kt`
+- `android/app/src/main/kotlin/com/xiufeigo/dshremote/GradleSpikeProbe.kt`
 
 实际构建通过：
 
@@ -134,7 +134,7 @@
 
 新增共享 `:glass-core`、历史回归壳 `:glass-spike` 与 `android/GLASS-SPIKE.md`：
 
-- 后续设备测试固定使用 `top.d1studio.dshremote.debug`，Native 与 Glass Activity 同包；`:glass-spike` 仅保留历史独立包回归，不再新增 applicationId。
+- 后续设备测试固定使用 `com.xiufeigo.dshremote.debug`，Native 与 Glass Activity 同包；`:glass-spike` 仅保留历史独立包回归，不再新增 applicationId。
 - G0：纯色；G1：Haze 捕获真实背景 `GraphicsLayer` + `RenderEffect` 模糊；G2：真实背景采样 + 自研 AGSL 边缘折射、轻微色散和动态高光。
 - 前景内容在效果层之后绘制，不使用 `Modifier.blur` 模糊自身文字；无背景源或 GPU API 不足时回退纯色。
 - Demo 含 240 项长列表、顶栏、Composer、G0/G1/G2 与场景切换。
@@ -149,13 +149,13 @@
 - `:app:assembleDebug`：通过；固定 debug 包含 Glass，release / `debugSamePackage` 无玻璃代码。
 - unsigned 产物经 `apksigner` 确认无签名；重新构建未再更新用户默认 debug keystore。
 - Android 17 / API 37 真机已验证 AGSL 编译、Haze 运行、真实背景采样、文字输入和前后台恢复，首轮 smoke 通过。
-- 固定包 `top.d1studio.dshremote.debug` 内 Glass Activity 复测 G2/both：120.00 avg FPS、p99 8.33ms、0 个 >25ms jank。
+- 固定包 `com.xiufeigo.dshremote.debug` 内 Glass Activity 复测 G2/both：120.00 avg FPS、p99 8.33ms、0 个 >25ms jank。
 - 固定 isolated 测试签名连续两次构建证书 SHA-256 与 keystore 时间戳不变；后续不再随机抽签或换测试 applicationId。
 - 120Hz 下 G0/G1/G2 × 3 场景共 9 组、每组 5 秒：118.6–119.8 avg FPS，逐组数据见 `android/GLASS-SPIKE.md`；这只是 Choreographer smoke，不代表 Macrobenchmark/Perfetto/功耗门禁通过。
 
 ### 6. Kotlin / Compose 原生只读会话列表与快照切片
 
-新增 `android/app/src/debug/kotlin/top/d1studio/dshremote/nativeui/`、`src/testDebug/`、`scripts/native-android-fixture.mjs` 和 `docs/kotlin-native-readonly-slice.md`：
+新增 `android/app/src/debug/kotlin/com/xiufeigo/dshremote/nativeui/`、`src/testDebug/`、`scripts/native-android-fixture.mjs` 和 `docs/kotlin-native-readonly-slice.md`：
 
 - OkHttp 顺序消费 Native `hello → sessions`，详情按严格 id 请求 `sessions/{id}/snapshot`；StateFlow/generation 管理列表与时间线的加载、刷新和错误状态。
 - 仅独立 `.debug` 包显式开启；release / `debugSamePackage` 不包含 Activity、Compose 或 OkHttp，旧 launcher/WebView 不变。
@@ -219,7 +219,7 @@ CI 的隔离测试任务已加入 `test:native-p0`、`test:native-api` 与 `test
 | Gradle/Kotlin 构建 | 通过 | 三变体实际构建 |
 | 真机签名覆盖升级与 frpc 启动 | 通过 | 固定 debug 同包同证书覆盖通过；打包 frpc 0.61.1 真机可执行；平板与 AVD 真实 STCP 已通过 |
 | 当前视觉 token | 通过 | 静态 Kimi 生效路径 |
-| Native 视觉与官方 Harness `0.4.0-rc.1` 一致 | Kotlin-first + 直连无 BFF + 逐级返回 + 三栏缩放/二三级菜单已验收 | 在 Suites A+focus/B/C/D 基础上，已落地 Kotlin-first 根启动、直连 DSH `/api/*` + `/api/remote.mux`（含 0.4 `tool-call` 富化与 404 回退）、逐级 `BackHandler` 返回栈、官方 `columns.ts` 三栏缩放与宽度持久化（`DshTabletColumns.kt`）、静止透明拖拽胶囊、右栏扁平 `FileTree` + 全屏切换、二/三级模型与推理等级下钻菜单、`G0` 实色菜单防透字、权限/宿主设置/通知/服务器编辑中文化及凭据掩码；`--strict-literals` **46 文件 0/0/0/0**，JUnit **106/106**，DEX 隔离全为 `0`。真机 `top.d1studio.dshremote.debug`（`scratch/native-real-acceptance-20261229/`，`01`–`18`）已验证真实 `8.138.19.15`（315 会话）与 Gate 6 默认网关（`nativeApi.enabled=false` HTTP 404）**4/4**；待收口：`top.d1studio.dshremote` 正式签名包未覆盖（`DSH_RELEASE=1` 延后）、显式 WebView `04a` 会话恢复未命中且首次返回先收右栏、`通知` 页 1 处系统投递状态词 `Allowed` |
+| Native 视觉与官方 Harness `0.4.0-rc.1` 一致 | Kotlin-first + 直连无 BFF + 逐级返回 + 三栏缩放/二三级菜单已验收 | 在 Suites A+focus/B/C/D 基础上，已落地 Kotlin-first 根启动、直连 DSH `/api/*` + `/api/remote.mux`（含 0.4 `tool-call` 富化与 404 回退）、逐级 `BackHandler` 返回栈、官方 `columns.ts` 三栏缩放与宽度持久化（`DshTabletColumns.kt`）、静止透明拖拽胶囊、右栏扁平 `FileTree` + 全屏切换、二/三级模型与推理等级下钻菜单、`G0` 实色菜单防透字、权限/宿主设置/通知/服务器编辑中文化及凭据掩码；`--strict-literals` **46 文件 0/0/0/0**，JUnit **106/106**，DEX 隔离全为 `0`。真机 `com.xiufeigo.dshremote.debug`（`scratch/native-real-acceptance-20261229/`，`01`–`18`）已验证真实 `8.138.19.15`（315 会话）与 Gate 6 默认网关（`nativeApi.enabled=false` HTTP 404）**4/4**；待收口：`com.xiufeigo.dshremote` 正式签名包未覆盖（`DSH_RELEASE=1` 延后）、显式 WebView `04a` 会话恢复未命中且首次返回先收右栏、`通知` 页 1 处系统投递状态词 `Allowed` |
 | 真实 Android 截图矩阵 | 平板全量已实测（含真实 `8.138.19.15` 与 Gate 6） | Xiaomi `25091RP04C`（API 37，2136×3200，DPR 2.2）已补齐双栏工作台、真实 STCP `frpc`、SV-03 双侧拖拽、真实软键盘 IME 抬升（`1135px`）、审批 + 4 题 Plan Review、Room 离线缓存、吊销设备/证书恢复、S13 G0/G1/G2 对比、S06 200-tick 优化前后对照、Suite D 真实模型截图，以及 2026-12-29 桌面图标冷启动真实 `8.138.19.15` 全套（`01`、`02`、`02b`、`03`、`04a`/`04b`、`05a`/`05b`、`06a`/`06b`、`07`）与 Gate 6 无 BFF 真实模型 `08-gate6-default-gw-real-model.png`（均经 `read_file` 肉眼复核） |
 | Android 17 Glass G0/G1/G2 | 已集成 Native 并完成平板 S13 实测（`release` DEX 零 demo） | `:glass-core` `GlassSurface` 已接入 TopBar/Composer/Menu/Settings/悬浮回底/Toast（默认 `G0` OFF）；`GlassDemo.kt` 迁出 `:glass-core` 至 `android/glass-spike/`，`release` DEX `GlassDemoActivity=0`。Android 17 80 条消息滚动（Round 2 复测）`G0/G1/G2` 几何偏移 **0px**、`agslFailCount=0`，Light G2 `886` 帧/`0` jank/`p99 22ms`、Dark G2 `914` 帧/`0` jank/`p99 24ms`；长时热稳定/功耗/Perfetto SQL 归因与 Android 13/16 矩阵按当前范围保留后续 |
 

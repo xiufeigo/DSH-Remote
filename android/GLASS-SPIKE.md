@@ -1,16 +1,16 @@
 # Android 17 液态玻璃独立编译型 PoC（:glass-spike）
 
 本文件记录 `android/glass-core` 共享实现、`android/glass-spike` 独立回归壳、依赖/API 阻塞证据、构建命令和真机验收项。
-实现已收口到 `:glass-core`。`:glass-spike` 仍保留原独立 APK（`applicationId=top.d1studio.dshremote.glassspike`）作为历史回归入口；后续设备测试统一使用固定包 **`top.d1studio.dshremote.debug`**，由 `:app` 的 debug source set 依赖 `:glass-core` 并显式声明 Glass Activity。release / `debugSamePackage` 不包含玻璃代码，旧 `MainActivity` 与默认 WebView 行为不变。
+实现已收口到 `:glass-core`。`:glass-spike` 仍保留原独立 APK（`applicationId=com.xiufeigo.dshremote.glassspike`）作为历史回归入口；后续设备测试统一使用固定包 **`com.xiufeigo.dshremote.debug`**，由 `:app` 的 debug source set 依赖 `:glass-core` 并显式声明 Glass Activity。release / `debugSamePackage` 不包含玻璃代码，旧 `MainActivity` 与默认 WebView 行为不变。
 
 ## 1. 模块与隔离边界
 
 | 项 | 值 |
 |---|---|
 | Gradle 模块 | `:glass-core`（共享实现）+ `:glass-spike`（历史独立 APK 回归壳） |
-| 固定设备测试包 | `:app` 独立 debug：`top.d1studio.dshremote.debug`，同时声明 Native 与 Glass Activity |
-| glass-core namespace | `top.d1studio.dshremote.glasscore`（源码包名暂保留 `glassspike` 以避免无谓 churn） |
-| 历史独立包 | `top.d1studio.dshremote.glassspike`，不再用于后续新测试 |
+| 固定设备测试包 | `:app` 独立 debug：`com.xiufeigo.dshremote.debug`，同时声明 Native 与 Glass Activity |
+| glass-core namespace | `com.xiufeigo.dshremote.glasscore`（源码包名暂保留 `glassspike` 以避免无谓 churn） |
+| 历史独立包 | `com.xiufeigo.dshremote.glassspike`，不再用于后续新测试 |
 | compileSdk / minSdk / targetSdk | `36` / `33` / `36` |
 | 产物 | `android/build/gradle-spike/glass-spike/outputs/apk/debug/glass-spike-debug-unsigned.apk` |
 | 旧 `:app` 产品面 | release / `debugSamePackage` 不依赖 glass-core，Manifest/DEX 无 `glassspike` 类；只有独立 `.debug` 测试包复用共享 Glass 实现，旧 launcher 不变 |
@@ -71,7 +71,7 @@ Android 17 QPR2（API 37.2）新增的原生 `RenderNode.setBackdropRenderEffect
 
 ## 3. 实现
 
-核心代码在 `android/glass-core/src/main/kotlin/top/d1studio/dshremote/glassspike/`：
+核心代码在 `android/glass-core/src/main/kotlin/com/xiufeigo/dshremote/glassspike/`：
 
 | 文件 | 内容 |
 |---|---|
@@ -105,10 +105,10 @@ Demo 默认展示 240 项长列表（彩色渐变卡片 + 渐变背景 + 装饰�
 Benchmark 入口（需真机 + adb）：
 ```powershell
 # 普通启动
-adb shell am start -n top.d1studio.dshremote.debug/top.d1studio.dshremote.glassspike.demo.GlassDemoActivity
+adb shell am start -n com.xiufeigo.dshremote.debug/com.xiufeigo.dshremote.glassspike.demo.GlassDemoActivity
 
 # 自动跑 5 秒 benchmark（G2 / both，结果同时打印到 logcat 和屏幕）
-adb shell am start -n top.d1studio.dshremote.debug/top.d1studio.dshremote.glassspike.demo.GlassDemoActivity `
+adb shell am start -n com.xiufeigo.dshremote.debug/com.xiufeigo.dshremote.glassspike.demo.GlassDemoActivity `
   --ez glass_auto_benchmark true `
   --es glass_mode G2 `
   --es glass_scenario both `
@@ -116,14 +116,14 @@ adb shell am start -n top.d1studio.dshremote.debug/top.d1studio.dshremote.glasss
 adb logcat -s GlassSpikeBenchmark GlassSpike
 
 # 其他模式/场景
-adb shell am start -n top.d1studio.dshremote.debug/top.d1studio.dshremote.glassspike.demo.GlassDemoActivity `
+adb shell am start -n com.xiufeigo.dshremote.debug/com.xiufeigo.dshremote.glassspike.demo.GlassDemoActivity `
   --ez glass_auto_benchmark true --es glass_mode G1 --es glass_scenario topbar
 ```
 结果日志格式：`glass_bench mode=G2 scenario=both frames=... avgFps=... p50Ms=... p90Ms=... p99Ms=... maxMs=... jankFrames=... jankRate=...`。
 
 ### 4.1 Android 17 真机首轮结果（2026-12-28）
 
-设备：`25091RP04C`，Android 17 / API 37，当前渲染刷新率 120Hz。APK 使用临时隔离测试证书 `CN=DSH Remote Glass Isolated Test` 签名，未使用默认 debug key 或发布 key；独立包与正式 `top.d1studio.dshremote` 同时存在。
+设备：`25091RP04C`，Android 17 / API 37，当前渲染刷新率 120Hz。APK 使用临时隔离测试证书 `CN=DSH Remote Glass Isolated Test` 签名，未使用默认 debug key 或发布 key；独立包与正式 `com.xiufeigo.dshremote` 同时存在。
 
 | 模式 | 场景 | avg FPS | p50 | p99 | max | >25ms jank |
 |---|---|---:|---:|---:|---:|---:|
@@ -141,7 +141,7 @@ adb shell am start -n top.d1studio.dshremote.debug/top.d1studio.dshremote.glasss
 
 这些数字只是每组 5 秒的 Choreographer smoke，不是 Macrobenchmark/Perfetto/功耗门禁结论；25ms 阈值也不是 120Hz 的完整 missed-vsync 指标。Android 13/16 矩阵、长时间热稳定、GPU/功耗与正式性能预算仍未验收。
 
-固定包 `top.d1studio.dshremote.debug` 后续复测 G2/both 10 秒：120.00 avg FPS，p50/p90/p99 均 8.33ms，0 个 >25ms jank。已用 Perfetto v54 采集 `linux.ftrace`（gfx/view/am/wm/sf + sched/frequency）和 `android.surfaceflinger.frametimeline`，有效 trace 位于 `scratch/perfetto-fixed-debug-20261228/dshr-fixed-g2-v2.perfetto-trace`（63,840,781 bytes，SHA-256 `0FCBEEB9D9145CC6FD0C1820F5E8868AFFAD3A522FD48B0F52EA13D42491F850`）。trace 已落盘但尚未用 Trace Processor 做 SQL/帧时间线归因，仍不作功耗或正式性能门禁结论。
+固定包 `com.xiufeigo.dshremote.debug` 后续复测 G2/both 10 秒：120.00 avg FPS，p50/p90/p99 均 8.33ms，0 个 >25ms jank。已用 Perfetto v54 采集 `linux.ftrace`（gfx/view/am/wm/sf + sched/frequency）和 `android.surfaceflinger.frametimeline`，有效 trace 位于 `scratch/perfetto-fixed-debug-20261228/dshr-fixed-g2-v2.perfetto-trace`（63,840,781 bytes，SHA-256 `0FCBEEB9D9145CC6FD0C1820F5E8868AFFAD3A522FD48B0F52EA13D42491F850`）。trace 已落盘但尚未用 Trace Processor 做 SQL/帧时间线归因，仍不作功耗或正式性能门禁结论。
 
 ## 5. 构建与测试命令（已实际执行）
 
@@ -170,19 +170,19 @@ pwsh -File android\build-gradle-spike.ps1 -Variant all
 本次实测结果（2026-12-27）：
 - `:glass-spike:assembleDebug` 成功，产出 `android/build/gradle-spike/glass-spike/outputs/apk/debug/glass-spike-debug-unsigned.apk`（约 23 MB debug）。
 - `:glass-spike:testDebugUnitTest` 成功：12 个测试全部通过（`GlassModeTest` 4、`GlassAgsSourceTest` 4、`GlassBenchmarkTest` 4），报告在 `android/build/gradle-spike/glass-spike/test-results/testDebugUnitTest/`。
-- `:app:assembleDebug` 成功；固定测试包 `top.d1studio.dshremote.debug` 包含 Glass Activity，并已实测同包 G2/both 120.00 FPS、p99 8.33ms。release / `debugSamePackage` 仍无 `glassspike` 类，旧产品面不受影响。
+- `:app:assembleDebug` 成功；固定测试包 `com.xiufeigo.dshremote.debug` 包含 Glass Activity，并已实测同包 G2/both 120.00 FPS、p99 8.33ms。release / `debugSamePackage` 仍无 `glassspike` 类，旧产品面不受影响。
 - 临时切到 Compose 1.14.0-alpha03 的失败证据见第 2.1 节（已恢复 1.11.4 并重新构建通过）。
 
 ## 6. 待真机验收项（未通过前不得宣称效果/性能通过）
 
-1. **安装与启动**：运行 `pwsh -File android\build-gradle-spike.ps1 -Variant debug -SigningMode isolated`，再 `adb install -r android\build\gradle-spike\dist\dsh-remote-debug.apk`。固定包 `top.d1studio.dshremote.debug` 和固定 scratch-only 证书复用；正式 `top.d1studio.dshremote` 不受影响，不再为 Glass 生成新 applicationId 或随机密钥。
+1. **安装与启动**：运行 `pwsh -File android\build-gradle-spike.ps1 -Variant debug -SigningMode isolated`，再 `adb install -r android\build\gradle-spike\dist\dsh-remote-debug.apk`。固定包 `com.xiufeigo.dshremote.debug` 和固定 scratch-only 证书复用；正式 `com.xiufeigo.dshremote` 不受影响，不再为 Glass 生成新 applicationId 或随机密钥。
 2. **G0/G1/G2 视觉效果**：
    - G0 纯色且无可读性回归；
    - G1 背景确实模糊（滚动列表时透过顶栏/Composer 看到实时模糊背景），前景文字/输入框无模糊；
    - G2 背景采样 + 边缘折射/色散可见、Shimmer 动态高光平滑移动，前景文字/输入框清晰；
    - 验证 AGSL 在真机 `RuntimeShader` 编译成功（logcat 无 `AGSL RuntimeShader compile failed`）。
 3. **Haze 1.6.10 与 Compose 1.11.4 运行时二进制兼容**：本环境无设备且无 Robolectric 渲染，编译/单测未验证真机运行；需真机检查 `hazeSource`/`hazeEffect` 捕获、滚动、Activity stop/resume（Haze 层释放）是否正常。
-4. **Benchmark 帧率/功耗**：按第 4 节命令分别跑 G0/G1/G2 × `topbar`/`composer`/`both`，记录平均 fps、p50/p90/p99、jank rate；配合 `dumpsys batterystats`/Perfetto/`adb shell dumpsys gfxinfo top.d1studio.dshremote.glassspike` 记录功耗与 GPU 占用；确认无每帧分配/GC 抖动（`adb shell dumpsys meminfo`、profiler）。
+4. **Benchmark 帧率/功耗**：按第 4 节命令分别跑 G0/G1/G2 × `topbar`/`composer`/`both`，记录平均 fps、p50/p90/p99、jank rate；配合 `dumpsys batterystats`/Perfetto/`adb shell dumpsys gfxinfo com.xiufeigo.dshremote.glassspike` 记录功耗与 GPU 占用；确认无每帧分配/GC 抖动（`adb shell dumpsys meminfo`、profiler）。
 5. **设备/系统矩阵**：Android 13（API 33，AGSL 最低线）、Android 16（API 36）与 Android 17（API 37）真机；API 37.2/QPR2 仅作为可选验证，不作为依赖前提。
 6. **交互与边界**：横竖屏/不同屏幕密度/刘海与手势条、长列表快速滚动、Composer 输入法弹起、动态高光关闭时的静态稳定性、主题对比度可读性。
 7. **若未来升级 SDK/AGP 到支持 compileSdk 37/37.2 + AGP 9.x**：再单独评估 Compose 1.14 alpha backdrop API / `RenderNode.setBackdropRenderEffect`，与本 PoC 做同条件对比；当前不引入 alpha 依赖。

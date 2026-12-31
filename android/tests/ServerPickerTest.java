@@ -1,4 +1,4 @@
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 import android.content.SharedPreferences;
 import java.util.HashMap;

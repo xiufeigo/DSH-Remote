@@ -1,4 +1,4 @@
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 /** 添加服务器卡片宽度：窄屏必须整张落在屏幕里，宽屏保持 400dp 上限。 */
 public class WelcomeMetricsTest {

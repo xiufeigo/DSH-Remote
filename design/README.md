@@ -7,7 +7,7 @@
 - **2026-12-28 对齐目标变更**：Native 视觉对齐目标已改为 **官方 DeepSeek Harness `0.4.0-rc.1`**（tag `dsh-v0.4.0-rc.1`，commit `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`，来源 <https://github.com/deepseek-ai/deepseek-harness>，MIT）。本目录冻结的 **0.3.0-rc.2 + Kimi 基线降级为历史参考**，不再是对齐目标。0.4 基线必须单独提取（建议 `design/tokens.official-dsh-0.4.0-rc.1.snapshot.json`）并在新基线上重拍 S01–S13；**不得覆盖本文件与 `tokens.snapshot.json`**，也不得把两版结论混用。要求与门禁见 `docs/kotlin-native-visual-alignment.md`。
 - **仓库目标 DSH**：`0.3.0-rc.2`（`package.json` 的 `dshVersion`；当前网关版本 `0.3.0-rc.2.3`）。是否跟进 0.4 属于单独决策（见 `docs/kotlin-native-visual-alignment.md` §9 D2），本轮未改。
 - **本机安装态**：只读检查为 `0.4.0-rc.1`。它尚未经过真实设备/真实 DOM 的 token 与截图实测，**不得混入本文件冻结的 0.3 基线**，也不能用它覆盖 0.3.0-rc.2 的结论；后续若要纳入，必须单独记录版本矩阵并重新提取/截图。（2026-12-28 起 0.4.0-rc.1 已是 Native 视觉对齐目标，但本文件基线本身保持 0.3 历史不变。）
-- **Android 实际入口**：`android/app/src/main/java/top/d1studio/dshremote/MainActivity.java` 注入 `window.__DSHR_MOBILE__ = { device, chrome:false, ui:'kimi' }`。
+- **Android 实际入口**：`android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java` 注入 `window.__DSHR_MOBILE__ = { device, chrome:false, ui:'kimi' }`。
   - `chrome:false` 命中 `officialAndroidShell()`，页面走严格 OFF 拆痕，不挂旧移动 chrome。
   - `ui:'kimi'` 命中 `kimiUiEnabled()`，在 `<html>` 上挂 `dshr-kimi` 与 `data-dshr-kimi-mode="phone|tablet"`，注入 `KIMI_CSS`。
   - 因此当前 Android 界面是 **官方 DeepSeek Harness + 当前生效的 Kimi 增强**。

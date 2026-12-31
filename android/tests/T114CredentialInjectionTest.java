@@ -1,4 +1,4 @@
-package top.d1studio.dshremote;
+package com.xiufeigo.dshremote;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -24,7 +24,7 @@ import java.nio.file.Paths;
  * 编译期符号）：
  * <pre>
  *   javac -encoding UTF-8 -cp &lt;android.jar&gt; -d &lt;out&gt; PinnedFetch.java CertPin.java T114CredentialInjectionTest.java
- *   java -cp "&lt;out&gt;;&lt;android.jar&gt;" top.d1studio.dshremote.T114CredentialInjectionTest &lt;repoRoot&gt;
+ *   java -cp "&lt;out&gt;;&lt;android.jar&gt;" com.xiufeigo.dshremote.T114CredentialInjectionTest &lt;repoRoot&gt;
  * </pre>
  * 说明：{@code isSameOriginUrl} 不碰任何 Android API，所以能在这里真跑；证书/HTTP 语义
  * 由 scratch/t114 的动态装置（两个真 HTTPS 服务器，服务端看请求头）覆盖。
@@ -46,7 +46,7 @@ public final class T114CredentialInjectionTest {
 
 	public static void main(String[] args) throws Exception {
 		final Path root = Paths.get(args.length > 0 ? args[0] : ".");
-		final Path pf = root.resolve("android/app/src/main/java/top/d1studio/dshremote/PinnedFetch.java");
+		final Path pf = root.resolve("android/app/src/main/java/com/xiufeigo/dshremote/PinnedFetch.java");
 		final String src = new String(Files.readAllBytes(pf), StandardCharsets.UTF_8);
 
 		// ── ① 同源判据（行为，真跑） ─────────────────────────────────────────
@@ -103,7 +103,7 @@ public final class T114CredentialInjectionTest {
 			src.indexOf("int status = conn.getResponseCode();") < src.indexOf("return new Result(status"), "");
 
 		// ── ④ 调用点契约：拿到 null 就不许落盘 ──────────────────────────────
-		final String main = read(root, "android/app/src/main/java/top/d1studio/dshremote/MainActivity.java");
+		final String main = read(root, "android/app/src/main/java/com/xiufeigo/dshremote/MainActivity.java");
 		int cursor = 0, sites = 0, guarded = 0;
 		while (true) {
 			int i = main.indexOf("PinnedFetch.Result r = PinnedFetch.get(", cursor);

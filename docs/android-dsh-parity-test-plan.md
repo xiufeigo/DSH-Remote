@@ -36,7 +36,7 @@
 
 ## 第一批回归用例索引
 
-| 实现位置（`android/app/src/testDebug/kotlin/top/d1studio/dshremote/nativeui/`） | 可重复的检查 |
+| 实现位置（`android/app/src/testDebug/kotlin/com/xiufeigo/dshremote/nativeui/`） | 可重复的检查 |
 |---|---|
 | `NativeParityTest.kt` | 1,200 条连续历史、重叠和空页、重连与轮次；部分进度、嵌套权重、移出及断链；排队保存与离队竞态；搜索、采样的协议空态及异常；中间回复后工具记录；显式交付按轮次和路径去重，拒绝目录越界；工具状态配对。 |
 | `NativeRightDockTest.kt` | 开始固定、批量关闭、失效预览、双栏打开相同页面、跨栏资源复用、合并、会话及服务器隔离、恢复时排除远端连接和预览内容。 |

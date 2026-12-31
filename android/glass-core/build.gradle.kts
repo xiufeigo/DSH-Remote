@@ -10,7 +10,7 @@ plugins {
 layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("build/gradle-spike/glass-core"))
 
 android {
-	namespace = "top.d1studio.dshremote.glasscore"
+	namespace = "com.xiufeigo.dshremote.glasscore"
 	compileSdk = 36
 
 	defaultConfig {
