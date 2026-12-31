@@ -4,7 +4,9 @@
 
 ---
 
-## 待发布
+## v20261231.1（2026-12-31）Kotlin 原生 Android 工作台，插件与 APK 同步升级
+
+本版将桌面插件、配套网关和 Android App 一并升级到 `20261231.1`。在 GitHub Release 下载 `dsh-remote-plugin-20261231.1.zip` 和 `dsh-remote-20261231.1.apk`。
 
   - **设计 token 快照校验（2026-12-31）**：`pnpm test:design-tokens` 在 Linux CI 上按内容比对，忽略 Git 检出造成的 CRLF/LF 差异，避免 Windows 工作区通过、Ubuntu 失败。
 
