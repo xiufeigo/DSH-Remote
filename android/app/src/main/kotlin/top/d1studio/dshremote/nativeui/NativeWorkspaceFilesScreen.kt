@@ -139,6 +139,64 @@ private enum class FileViewerMode(val label: String) {
 	CODE("代码"),
 }
 
+private fun downloadEntry(path: String) = NativeWorkspaceFileEntry(
+	name = path.substringAfterLast('/').substringAfterLast('\\'), path = path, type = "file",
+)
+
+@Composable
+private fun WorkspaceDownloadButton(entry: NativeWorkspaceFileEntry, enabled: Boolean, save: (NativeWorkspaceFileEntry) -> Unit) {
+	val dims = DshTheme.dimensions
+	DshIconButton(
+		contentDesc = "下载到本地：${entry.name}",
+		onClick = { save(entry) },
+		enabled = enabled,
+		tint = DshTheme.colors.labelSecondary,
+		iconSize = dims.iconSm,
+		containerSize = dims.sidebarActionButtonSize,
+	) { tint, size -> DshDownloadIcon(tint, size) }
+}
+
+@Composable
+private fun WorkspaceDownloadStatus(state: NativeTimelineUiState, actions: NativeRightActions) {
+	val path = state.savingWorkspaceFilePath
+	val notice = state.workspaceFileNotice
+	if (path == null && notice == null) return
+	val colors = DshTheme.colors
+	val dims = DshTheme.dimensions
+	val spacing = DshTheme.spacing
+	val typography = DshTheme.typography
+	Row(
+		modifier = Modifier.fillMaxWidth().padding(start = spacing.lg, end = spacing.sm, top = spacing.xs, bottom = spacing.xs),
+		verticalAlignment = Alignment.CenterVertically,
+		horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+	) {
+		if (path != null) {
+			val percent = state.workspaceDownloadPercent
+			DshSpinningArc(size = dims.iconSm, color = colors.stateBusinessPrimary)
+			BasicText(
+				text = if (percent < 100) "下载中 $percent% · ${nativeAttachmentName(path)}" else "正在保存…",
+				style = typography.caption12(colors.labelSecondary),
+				modifier = Modifier.weight(1f),
+				maxLines = 1, overflow = TextOverflow.Ellipsis,
+			)
+			if (percent < 100) DshButton(
+				label = NativeStrings.cancel, variant = DshButtonVariant.Ghost, size = DshButtonSize.Sm,
+				onClick = actions.cancelDownload,
+			)
+		} else if (notice != null) {
+			BasicText(
+				text = notice,
+				style = typography.caption12(if (notice.startsWith("已保存")) colors.stateSuccessPrimary else colors.stateErrorPrimary),
+				modifier = Modifier.weight(1f),
+				maxLines = 2, overflow = TextOverflow.Ellipsis,
+			)
+			DshIconButton("关闭下载提示", onClick = actions.dismissDownloadNotice, iconSize = dims.iconXs) { tint, size ->
+				DshCloseIcon(tint, size)
+			}
+		}
+	}
+}
+
 /**
  * Native right sidebar with a permanent first guide tab in each pane.
  * - `38dp` bottom-aligned dockkit strip with quiet sole guide tab, long-press close menu, overlaid `DshCloseFillIcon`.
@@ -205,6 +263,11 @@ internal fun NativeWorkspaceFilesOverlay(
 	fun openPreview(path: String) {
 		focusPane()
 		onOpenFilePreview(path)
+	}
+	val canDownload = state.savingWorkspaceFilePath == null
+	fun download(entry: NativeWorkspaceFileEntry) {
+		focusPane()
+		onSave(entry)
 	}
 
 	var filesSearchOpen by remember(sessionId) { mutableStateOf(false) }
@@ -571,15 +634,7 @@ internal fun NativeWorkspaceFilesOverlay(
 								}
 							}
 
-							state.workspaceFileNotice?.let { notice ->
-								BasicText(
-									text = notice,
-									style = typography.caption12(
-										if (notice.startsWith("已保存")) colors.stateSuccessPrimary else colors.stateErrorPrimary,
-									),
-									modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs),
-								)
-							}
+							if (!split || activeTab.id == state.activeRightTabId) WorkspaceDownloadStatus(state, actions)
 
 							if (filesSearchOpen && state.workspaceSearchQuery.isNotBlank()) {
 								val results = state.workspaceSearchResult?.matches.orEmpty()
@@ -655,10 +710,12 @@ internal fun NativeWorkspaceFilesOverlay(
 													}
 													BasicText(
 														text = highlighted,
+														modifier = Modifier.weight(1f),
 														style = typography.secondary13(colors.labelPrimary),
 														maxLines = 1,
 														overflow = TextOverflow.Ellipsis,
 													)
+													if (match.type == "file") WorkspaceDownloadButton(downloadEntry(resolved), canDownload, ::download)
 												}
 											}
 										}
@@ -724,7 +781,7 @@ internal fun NativeWorkspaceFilesOverlay(
 																	},
 																	onLongClick = { rowMenuEntry = row.entry },
 																)
-																.padding(horizontal = dims.fileTreeRowHorizPad, vertical = dims.fileTreeRowVertPad),
+																.padding(horizontal = dims.fileTreeRowHorizPad, vertical = if (isFile) spacing.xxs else dims.fileTreeRowVertPad),
 															verticalAlignment = Alignment.CenterVertically,
 															horizontalArrangement = Arrangement.spacedBy(dims.fileTreeIconGap),
 														) {
@@ -747,6 +804,7 @@ internal fun NativeWorkspaceFilesOverlay(
 																overflow = TextOverflow.Ellipsis,
 																modifier = Modifier.weight(1f),
 															)
+															if (isFile) WorkspaceDownloadButton(row.entry, canDownload, ::download)
 														}
 														if (row.loading) {
 															Row(
@@ -799,10 +857,11 @@ internal fun NativeWorkspaceFilesOverlay(
 														if (isFile) {
 															DshMenuRow(
 																label = "下载到本地",
+																enabled = canDownload,
 																leadingIcon = { DshDownloadIcon(it, dims.iconSm) },
 																onClick = {
 																	rowMenuEntry = null
-																	onSave(row.entry)
+																	download(row.entry)
 																},
 															)
 														}
@@ -921,6 +980,9 @@ internal fun NativeWorkspaceFilesOverlay(
 											}
 										}
 									}
+									if (textPreview != null || bitmap != null || pdfBytes != null || preview?.isLoading == true) {
+										WorkspaceDownloadButton(downloadEntry(path), canDownload, ::download)
+									}
 									DshIconButton(
 										contentDesc = "重新读取",
 										onClick = { actions.reload(path) },
@@ -939,6 +1001,7 @@ internal fun NativeWorkspaceFilesOverlay(
 								DshHairlineDivider(color = colors.borderL3)
 							}
 
+							if (!split || activeTab.id == state.activeRightTabId) WorkspaceDownloadStatus(state, actions)
 							when {
 								preview?.isLoading == true && textPreview == null && bitmap == null && pdfBytes == null -> {
 									Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1011,12 +1074,11 @@ internal fun NativeWorkspaceFilesOverlay(
 											if (path != null) {
 												DshButton(
 													label = "下载到本地",
+													enabled = canDownload,
 													variant = DshButtonVariant.Outline,
 													size = DshButtonSize.Sm,
 													leadingIcon = { DshDownloadIcon(it, dims.iconSm) },
-													onClick = {
-														onSave(NativeWorkspaceFileEntry(path.substringAfterLast('/').substringAfterLast('\\'), path, "file", null))
-													},
+													onClick = { download(downloadEntry(path)) },
 												)
 											}
 										}

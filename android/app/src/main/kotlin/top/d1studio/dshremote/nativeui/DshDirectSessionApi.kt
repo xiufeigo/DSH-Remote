@@ -823,7 +823,9 @@ class DshDirectSessionApi(
 			val rpcId = UUID.randomUUID().toString()
 			val args = JSONObject()
 				.put("workspaceFileScopeId", sessionId)
-				.put("location", JSONObject().put("path", path))
+				.put("location", JSONObject().put("path", path).apply {
+					cachedSessionHost[sessionId]?.let { put("hostId", it) }
+				})
 				.put("options", JSONObject().put("range", JSONObject().put("offset", offset).put("length", length)))
 			val payload = JSONObject()
 				.put("type", "client-request")
@@ -841,7 +843,7 @@ class DshDirectSessionApi(
 				.header("Cache-Control", "no-store")
 				.header("Cookie", config.cookieHeader())
 				.build()
-			uploadClient.newCall(request).execute().use { response ->
+			uploadClient.newCall(request).readWorkspaceChunk { response ->
 				val responseBody = response.body
 					?: throw NativeApiException("invalid-response", response.code, "Empty workspace file response")
 				val bytes = readBoundedBytes(responseBody.contentLength(), responseBody.source(), MAX_FILE_RPC_BYTES)
@@ -850,13 +852,12 @@ class DshDirectSessionApi(
 				}
 				val contentType = response.header("Content-Type").orEmpty()
 				if (contentType.substringBefore(';').trim().equals("multipart/form-data", ignoreCase = true)) {
-					return@withContext DshDirectWireParser.parseMultipartWorkspaceFileChunk(contentType, bytes, rpcId, offset, length)
+					return@readWorkspaceChunk DshDirectWireParser.parseMultipartWorkspaceFileChunk(contentType, bytes, rpcId, offset, length)
 				}
 				// JSON envelope error (e.g. ok=false)
 				DshDirectWireParser.unwrapRpcResult(bytes.toString(Charsets.UTF_8), rpcId)
 				throw NativeApiException("invalid-response", response.code, "Expected multipart file chunk")
 			}
-			throw NativeApiException("invalid-response", null, "Workspace file unavailable")
 		} catch (error: NativeApiException) {
 			throw mapWorkspaceFileError(error)
 		} catch (error: NativeContractException) {

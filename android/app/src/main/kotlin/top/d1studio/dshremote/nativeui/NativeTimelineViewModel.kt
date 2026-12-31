@@ -17,8 +17,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.InputStream
-import java.io.OutputStream
 import java.util.UUID
 
 enum class NativeRightTabKind {
@@ -254,6 +254,7 @@ data class NativeTimelineUiState(
 	val workspaceFilesError: String? = null,
 	val workspaceFileNotice: String? = null,
 	val savingWorkspaceFilePath: String? = null,
+	val workspaceDownloadPercent: Int = 0,
 	val workspaceFilePreviewPath: String? = null,
 	val workspaceFilePreviewText: NativeWorkspaceFileText? = null,
 	val isLoadingFilePreview: Boolean = false,
@@ -1504,34 +1505,42 @@ class NativeTimelineViewModel(
 		browseWorkspaceFiles(path)
 	}
 
-	fun saveWorkspaceFile(file: NativeWorkspaceFileEntry, output: OutputStream) {
-		if (file.type != "file" || mutableState.value.savingWorkspaceFilePath != null) {
-			output.close()
-			return
-		}
-		mutableState.update { it.copy(savingWorkspaceFilePath = file.path, workspaceFileNotice = null) }
+	internal fun saveWorkspaceFile(file: NativeWorkspaceFileEntry, cacheDir: File, save: suspend (File) -> Boolean) {
+		if (file.type != "file" || mutableState.value.savingWorkspaceFilePath != null) return
+		mutableState.update { it.copy(savingWorkspaceFilePath = file.path, workspaceDownloadPercent = 0, workspaceFileNotice = null) }
 		workspaceFileSaveJob = viewModelScope.launch {
 			try {
-				withContext(Dispatchers.IO) {
-					output.use { target ->
-						writeNativeWorkspaceFile(file, { path, offset, length ->
-							api.readWorkspaceFile(sessionId, path, offset, length)
-						}, target)
-					}
+				val saved = withContext(Dispatchers.IO) {
+					downloadNativeWorkspaceFile(
+						cacheDir, file,
+						reader = { path, offset, length -> api.readWorkspaceFile(sessionId, path, offset, length) },
+						onProgress = { percent -> mutableState.update { it.copy(workspaceDownloadPercent = percent) } },
+						save = save,
+					)
 				}
-				mutableState.update { it.copy(workspaceFileNotice = "已保存：${file.name}") }
-				showTransientControlsNotice("已保存：${file.name}")
+				if (saved) {
+					val notice = "已保存：${file.name}"
+					mutableState.update { it.copy(workspaceFileNotice = notice) }
+					showTransientControlsNotice(notice)
+				}
 			} catch (error: CancellationException) {
 				throw error
 			} catch (error: Exception) {
-				val notice = if ((error as? NativeApiException)?.code == "workspace-file-too-large")
-					"文件超过 32 MiB，无法保存" else "保存失败，请检查文件是否完整"
+				val notice = workspaceDownloadError(error)
 				mutableState.update { it.copy(workspaceFileNotice = notice) }
 				showTransientControlsNotice(notice)
 			} finally {
-				mutableState.update { it.copy(savingWorkspaceFilePath = null) }
+				mutableState.update { it.copy(savingWorkspaceFilePath = null, workspaceDownloadPercent = 0) }
 			}
 		}
+	}
+
+	internal fun cancelWorkspaceDownload() {
+		if (mutableState.value.workspaceDownloadPercent < 100) workspaceFileSaveJob?.cancel()
+	}
+
+	internal fun dismissWorkspaceDownloadNotice() {
+		mutableState.update { it.copy(workspaceFileNotice = null) }
 	}
 
 	fun openWorkspaceFilePreview(path: String) = loadWorkspacePreview(path, select = true)

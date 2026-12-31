@@ -4,6 +4,8 @@ package top.d1studio.dshremote.nativeui
 internal class NativeRightActions(vm: NativeTimelineViewModel) {
 	val launches = RightTerminalLaunches()
 	val retry = vm::retryWorkspaceFiles
+	val cancelDownload = vm::cancelWorkspaceDownload
+	val dismissDownloadNotice = vm::dismissWorkspaceDownloadNotice
 	val toggleDirectory = vm::toggleWorkspaceTreeDirectory
 	val toggleHidden = vm::toggleShowHiddenWorkspaceFiles
 	val focus = vm::focusRightSidebarTab

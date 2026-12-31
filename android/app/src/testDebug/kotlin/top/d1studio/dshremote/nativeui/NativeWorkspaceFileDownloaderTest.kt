@@ -1,13 +1,88 @@
 package top.d1studio.dshremote.nativeui
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 
 class NativeWorkspaceFileDownloaderTest {
+	@get:Rule val temporary = TemporaryFolder()
+
+	@Test fun `only complete validated bytes reach a chosen destination with progress`() = runBlocking {
+		val data = ByteArray(2 * NATIVE_WORKSPACE_FILE_CHUNK_BYTES) { (it * 7).toByte() }
+		val progress = mutableListOf<Int>()
+		val saved = downloadNativeWorkspaceFile(temporary.root, file(0).copy(size = null), { _, offset, length ->
+			val end = offset.toInt() + length
+			NativeWorkspaceFileChunk(data.copyOfRange(offset.toInt(), end), offset, data.size.toLong(), end == data.size, VERSION)
+		}, { progress += it }) { staged ->
+			assertEquals(listOf(50, 100), progress)
+			assertArrayEquals(data, staged.readBytes())
+			true
+		}
+		assertTrue(saved)
+		assertTrue(temporary.root.listFiles()!!.isEmpty())
+	}
+
+	@Test fun `changed file never opens the picker and releases the private staging file`() = runBlocking {
+		val failure = runCatching {
+			downloadNativeWorkspaceFile(temporary.root, file(300_000), { _, offset, length ->
+				NativeWorkspaceFileChunk(ByteArray(length), offset, 300_000, offset > 0, if (offset == 0L) VERSION else OTHER_VERSION)
+			}, {}) { error("opened picker too early") }
+		}.exceptionOrNull()
+		assertEquals("workspace-file-changed", (failure as? NativeApiException)?.code)
+		assertTrue(temporary.root.listFiles()!!.isEmpty())
+	}
+
+	@Test fun `user cancellation cleans a partially transferred file`() = runBlocking {
+		val waiting = CompletableDeferred<Unit>()
+		val job = launch {
+			downloadNativeWorkspaceFile(temporary.root, file(300_000), { _, offset, length ->
+				if (offset == 0L) NativeWorkspaceFileChunk(ByteArray(length), 0, 300_000, false, VERSION)
+				else {
+					waiting.complete(Unit)
+					awaitCancellation()
+				}
+			}, {}) { error("cancelled transfer was published") }
+		}
+		waiting.await()
+		job.cancelAndJoin()
+		assertTrue(temporary.root.listFiles()!!.isEmpty())
+	}
+
+	@Test fun `picker cancellation does not report success even for an empty file`() = runBlocking {
+		val saved = downloadNativeWorkspaceFile(temporary.root, file(0), { _, _, _ ->
+			NativeWorkspaceFileChunk(ByteArray(0), 0, 0, true, VERSION)
+		}, { assertEquals(100, it) }) { false }
+		assertFalse(saved)
+		assertTrue(temporary.root.listFiles()!!.isEmpty())
+	}
+
+	@Test fun `cancelling a suspended chunk aborts the underlying call`() = runBlocking {
+		val started = CompletableDeferred<Unit>()
+		val delegate = OkHttpClient().newCall(Request.Builder().url("https://example.invalid/").build())
+		val blocked = object : Call by delegate {
+			override fun enqueue(responseCallback: Callback) { started.complete(Unit) }
+		}
+		val job = launch { blocked.readWorkspaceChunk { error("no response") } }
+		started.await()
+		job.cancelAndJoin()
+		assertTrue(delegate.isCanceled())
+	}
+
 	@Test fun `preview downloads learn size on first chunk and reject oversize before writing`(): Unit = runBlocking {
 		val output = ByteArrayOutputStream()
 		val preview = file(1).copy(size = null)

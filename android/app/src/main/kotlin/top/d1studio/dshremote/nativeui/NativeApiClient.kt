@@ -754,7 +754,7 @@ class OkHttpNativeSessionApi(
 				.header("User-Agent", "DSHRemoteAndroid/native-v1")
 				.header("Cookie", config.cookieHeader())
 				.build()
-			uploadClient.newCall(request).execute().use { response ->
+			uploadClient.newCall(request).readWorkspaceChunk { response ->
 				val responseBody = response.body
 					?: throw NativeApiException("invalid-response", response.code, "Native file response has no body")
 				if (!response.isSuccessful) {
@@ -778,9 +778,8 @@ class OkHttpNativeSessionApi(
 					eof && offset + data.size != size || data.size < length && !eof) {
 					throw NativeApiException("invalid-response", response.code, "Native file range mismatch")
 				}
-				return@withContext NativeWorkspaceFileChunk(data, actualOffset, size, eof, version)
+				NativeWorkspaceFileChunk(data, actualOffset, size, eof, version)
 			}
-			throw NativeApiException("invalid-response", null, "Native file response is unavailable")
 		} catch (error: NativeApiException) {
 			throw error
 		} catch (_: SocketTimeoutException) {

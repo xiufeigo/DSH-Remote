@@ -41,19 +41,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 		importPickedAttachments(this, uris, viewModel)
 	}
 	private var pendingImageSave: NativePendingImageSave? = null
-	private var pendingWorkspaceFileSave: NativeWorkspaceFileEntry? = null
-	private val workspaceFileSaver = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-		val pending = pendingWorkspaceFileSave ?: return@registerForActivityResult
-		pendingWorkspaceFileSave = null
-		val uri = result.data?.data
-		if (result.resultCode != RESULT_OK || uri == null) return@registerForActivityResult
-		try {
-			val output = contentResolver.openOutputStream(uri, "wt") ?: throw IllegalStateException("No output stream")
-			nativeViewModel?.saveWorkspaceFile(pending, output) ?: output.close()
-		} catch (_: Exception) {
-			Toast.makeText(this, "文件保存失败", Toast.LENGTH_SHORT).show()
-		}
-	}
+	private val workspaceFileSaver = NativeWorkspaceDocumentSaver(this) { nativeViewModel }
 	private val imageSaver = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
 		val pending = pendingImageSave ?: return@registerForActivityResult
 		pendingImageSave = null
@@ -170,7 +158,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 					onToggleTimelineDock = viewModel::toggleTimelineDock,
 					onOpenWorkspaceFilePreview = viewModel::openWorkspaceFilePreview,
 					onSearchWorkspaceFiles = viewModel::searchWorkspaceFiles,
-					onSaveWorkspaceFile = ::saveWorkspaceFile,
+					onSaveWorkspaceFile = workspaceFileSaver::save,
 					onDraftChange = viewModel::updateDraft,
 					onSend = { mode -> viewModel.sendPrompt(mode) },
 					onCancel = viewModel::cancelTurn,
@@ -218,18 +206,6 @@ class NativeSessionDetailActivity : ComponentActivity() {
 		pausedAt = SystemClock.elapsedRealtime()
 		if (streamNotificationsAllowed) nativeViewModel?.onNotificationBackground()
 		super.onPause()
-	}
-
-	private fun saveWorkspaceFile(file: NativeWorkspaceFileEntry) {
-		if (file.type != "file" || file.size == null || file.size !in 0..NATIVE_WORKSPACE_FILE_MAX_BYTES ||
-			nativeViewModel?.state?.value?.savingWorkspaceFilePath != null) return
-		pendingWorkspaceFileSave = file
-		val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-			addCategory(Intent.CATEGORY_OPENABLE)
-			type = "application/octet-stream"
-			putExtra(Intent.EXTRA_TITLE, nativeAttachmentName(file.name))
-		}
-		workspaceFileSaver.launch(intent)
 	}
 
 	private fun saveImage(attachment: NativeTimelineAttachment, bytes: ByteArray) {
