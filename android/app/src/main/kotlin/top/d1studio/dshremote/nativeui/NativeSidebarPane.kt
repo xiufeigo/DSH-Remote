@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
@@ -90,7 +89,6 @@ import top.d1studio.dshremote.designsystem.DshTextField
 import top.d1studio.dshremote.designsystem.DshTheme
 import top.d1studio.dshremote.designsystem.DshToast
 import top.d1studio.dshremote.designsystem.DshTrashIcon
-import top.d1studio.dshremote.designsystem.DshUserIcon
 import top.d1studio.dshremote.designsystem.DshWarningIcon
 import top.d1studio.dshremote.designsystem.DshWhaleLogo
 import top.d1studio.dshremote.designsystem.dshHairlineWidth
@@ -176,7 +174,7 @@ internal fun NativeSidebarPane(
 	var railAccountMenuOpen by remember { mutableStateOf(false) }
 	var signOutConfirmOpen by remember { mutableStateOf(false) }
 	val signedIn = state.accountState?.status == "credential-stored"
-	val profileName = state.accountProfile?.name?.takeIf { it.isNotBlank() }
+	val profileName = state.accountProfile?.name?.takeIf { signedIn && it.isNotBlank() }
 
 	if (signOutConfirmOpen) {
 		DshModalDialog(onDismissRequest = { signOutConfirmOpen = false }, maxWidth = dims.modalFormWidth) {
@@ -208,7 +206,6 @@ internal fun NativeSidebarPane(
 			isConnectingServer = isConnectingServer,
 			activeCenterPane = activeCenterPane,
 			signedIn = signedIn,
-			profileName = profileName,
 			unpinnedPanels = unpinnedPanels,
 			railAccountMenuOpen = railAccountMenuOpen,
 			onRailAccountMenuOpenChange = { railAccountMenuOpen = it },
@@ -1031,30 +1028,9 @@ internal fun NativeSidebarPane(
 					.clickable { footerMenuOpen = true }
 					.padding(start = dims.sidebarRowInnerStartPad, end = dims.sidebarRowInnerEndPad, top = spacing.xs, bottom = spacing.xs),
 				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.spacedBy(dims.sidebarLabelGap),
+				horizontalArrangement = Arrangement.spacedBy(spacing.sm),
 			) {
-				Box(
-					modifier = Modifier.width(dims.sidebarLeadingSlotWidth),
-					contentAlignment = Alignment.Center,
-				) {
-					Box(
-						modifier = Modifier
-							.size(dims.avatarCircleSize)
-							.clip(CircleShape)
-							.background(if (colors.isDark) colors.bgLayer2 else colors.bgBase)
-							.border(dshHairlineWidth(), colors.borderL3, CircleShape),
-						contentAlignment = Alignment.Center,
-					) {
-						if (profileName != null) {
-							BasicText(
-								text = profileName.first().uppercase(),
-								style = typography.microStrong11(colors.labelPrimary),
-							)
-						} else {
-							DshUserIcon(color = colors.labelSecondary, size = dims.iconSm)
-						}
-					}
-				}
+				NativeAccountAvatar(state.accountProfile.takeIf { signedIn }, dims.avatarCircleSize, dims.iconSm)
 				BasicText(
 					text = profileName ?: if (signedIn) "DeepSeek 账号" else "设置与账号",
 					style = typography.body14(colors.labelPrimary),
@@ -1172,7 +1148,6 @@ private fun CollapsedSidebarRail(
 	isConnectingServer: Boolean,
 	activeCenterPane: NativeCenterPane,
 	signedIn: Boolean,
-	profileName: String?,
 	unpinnedPanels: Set<String>,
 	railAccountMenuOpen: Boolean,
 	onRailAccountMenuOpenChange: (Boolean) -> Unit,
@@ -1193,7 +1168,6 @@ private fun CollapsedSidebarRail(
 	val colors = DshTheme.colors
 	val dims = DshTheme.dimensions
 	val shapes = DshTheme.shapes
-	val typography = DshTheme.typography
 	Column(
 		modifier = Modifier
 			.fillMaxWidth()
@@ -1458,22 +1432,7 @@ private fun CollapsedSidebarRail(
 					},
 				contentAlignment = Alignment.Center,
 			) {
-				Box(
-					modifier = Modifier
-						.size(dims.avatarCircleSize)
-						.clip(CircleShape)
-						.background(colors.selectorBg),
-					contentAlignment = Alignment.Center,
-				) {
-					if (profileName != null) {
-						BasicText(
-							text = profileName.first().uppercase(),
-							style = typography.microStrong11(colors.labelPrimary),
-						)
-					} else {
-						DshUserIcon(color = colors.labelPrimary, size = dims.iconSm)
-					}
-				}
+				NativeAccountAvatar(state.accountProfile.takeIf { signedIn }, dims.avatarCircleSize, dims.iconSm)
 			}
 			DshAnchoredPopover(
 				expanded = railAccountMenuOpen,

@@ -508,7 +508,7 @@ private fun NativeMarkdownImageView(
 	}
 }
 
-private fun decodeDownsampledBitmap(bytes: ByteArray, maxEdgePx: Int): android.graphics.Bitmap? {
+internal fun decodeDownsampledBitmap(bytes: ByteArray, maxEdgePx: Int): android.graphics.Bitmap? {
 	if (bytes.isEmpty()) return null
 	return runCatching {
 		val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

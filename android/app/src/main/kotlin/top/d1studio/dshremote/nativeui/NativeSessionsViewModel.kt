@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -578,11 +579,20 @@ class NativeSessionsViewModel(
 		accountJob?.cancel()
 		accountJob = viewModelScope.launch {
 			val state = api.loadAccountState() ?: return@launch
+			ensureActive()
 			mutableState.update { it.copy(accountState = state) }
 			if (state.status == "credential-stored") {
 				val profile = api.loadAccountProfile("zh-CN")
+				ensureActive()
+				if (profile != null) {
+					if (!accountCacheNamespace.isNullOrBlank()) {
+						NativeAccountSnapshotCache.updateLiveProfile(accountCacheNamespace, profile)
+					}
+					mutableState.update { it.copy(accountProfile = profile) }
+				}
 				val balance = api.loadAccountBalance("zh-CN")
 				val notifications = api.loadAccountNotifications("zh-CN")
+				ensureActive()
 				mutableState.update { cur ->
 					val mergedProfile = profile ?: cur.accountProfile
 					val mergedBalance = balance ?: cur.accountBalance
@@ -643,6 +653,7 @@ class NativeSessionsViewModel(
 	fun signOutAccount() {
 		viewModelScope.launch {
 			if (api.signOutAccount()) {
+				accountJob?.cancel()
 				if (accountCache != null && !accountCacheNamespace.isNullOrBlank()) {
 					accountCache.clear(accountCacheNamespace)
 				}

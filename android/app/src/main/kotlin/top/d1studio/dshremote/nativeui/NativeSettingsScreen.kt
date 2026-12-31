@@ -62,7 +62,6 @@ import top.d1studio.dshremote.designsystem.DshTextField
 import top.d1studio.dshremote.designsystem.DshTheme
 import top.d1studio.dshremote.designsystem.DshTopBar
 import top.d1studio.dshremote.designsystem.DshTrashIcon
-import top.d1studio.dshremote.designsystem.DshUserIcon
 import top.d1studio.dshremote.designsystem.DshWarningIcon
 import top.d1studio.dshremote.designsystem.LocalDshGlassBackdrop
 import top.d1studio.dshremote.glassspike.GlassMode
@@ -373,7 +372,7 @@ fun NativeSettingsScreen(
 						// Group 1: DeepSeek 账号 (tri-state: never flash signed-out while accountState == null)
 						val accountLoading = state.accountState == null
 						val signedIn = state.accountState?.status == "credential-stored"
-						val profileName = state.accountProfile?.name?.takeIf { it.isNotBlank() }
+						val profileName = state.accountProfile?.name?.takeIf { signedIn && it.isNotBlank() }
 						val wallets = state.accountBalance?.wallets.orEmpty()
 						val paidWallets = wallets.filter { !it.bonus }
 						val bonusWallets = wallets.filter { it.bonus }
@@ -395,19 +394,7 @@ fun NativeSettingsScreen(
 								verticalAlignment = Alignment.CenterVertically,
 								horizontalArrangement = Arrangement.spacedBy(spacing.md),
 							) {
-								Box(
-									modifier = Modifier
-										.size(dims.settingsAvatarLargeSize)
-										.clip(CircleShape)
-										.background(colors.selectorBg),
-									contentAlignment = Alignment.Center,
-								) {
-									if (profileName != null) {
-										BasicText(profileName.first().uppercase(), style = typography.heading16(colors.labelPrimary))
-									} else {
-										DshUserIcon(colors.labelSecondary, dims.iconLg)
-									}
-								}
+								NativeAccountAvatar(state.accountProfile.takeIf { signedIn }, dims.settingsAvatarLargeSize, dims.iconLg)
 								Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
 									BasicText(
 										text = when {

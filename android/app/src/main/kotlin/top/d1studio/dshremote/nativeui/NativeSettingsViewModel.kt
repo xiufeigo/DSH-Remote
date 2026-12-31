@@ -89,8 +89,9 @@ class NativeSettingsViewModel(
 				?: if (initialAccountSignedIn) NativeAccountState(status = "credential-stored")
 				else cachedAccount?.state,
 			accountProfile = initialAccountProfile
-				?: if (initialAccountSignedIn && !initialAccountName.isNullOrBlank()) {
-					NativeAccountProfile(id = null, name = initialAccountName, contact = initialAccountContact)
+				?: if (initialAccountSignedIn) {
+					NativeAccountSnapshotCache.initialProfile(accountCacheNamespace, initialAccountName, initialAccountContact)
+						?: NativeAccountProfile(name = initialAccountName, contact = initialAccountContact)
 				} else {
 					cachedAccount?.profile
 				},
@@ -203,6 +204,7 @@ class NativeSettingsViewModel(
 					sessionLogDetail = sessionLogDef.await(),
 				)
 			}
+			if (generation != ticket) return@launch
 			val snapshot = loaded.snapshot
 			val accState = loaded.accState
 			val accProfile = loaded.accProfile
@@ -326,11 +328,14 @@ class NativeSettingsViewModel(
 	fun signOutAccount() {
 		viewModelScope.launch {
 			if (api.signOutAccount()) {
+				generation++
+				refreshJob?.cancel()
 				if (accountCache != null && !accountCacheNamespace.isNullOrBlank()) {
 					accountCache.clear(accountCacheNamespace)
 				}
 				mutableState.update {
 					it.copy(
+						isLoading = false,
 						accountState = it.accountState?.copy(status = "signed-out"),
 						accountProfile = null,
 						accountBalance = null,

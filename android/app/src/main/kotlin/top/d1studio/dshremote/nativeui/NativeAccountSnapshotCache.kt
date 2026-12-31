@@ -35,6 +35,9 @@ class NativeAccountSnapshotCache(
 		balance: NativeAccountBalance?,
 		savedAt: Long = System.currentTimeMillis(),
 	) {
+		// Avatar URLs may contain expiring query parameters. Share the live profile with
+		// the settings Activity, but never put the URL in JSON or an Intent.
+		updateLiveProfile(namespace, profile.takeIf { state.status == "credential-stored" })
 		try {
 			if (!rootDir.exists()) rootDir.mkdirs()
 			val target = fileFor(namespace)
@@ -50,6 +53,7 @@ class NativeAccountSnapshotCache(
 	}
 
 	fun clear(namespace: String) {
+		updateLiveProfile(namespace, null)
 		try {
 			fileFor(namespace).delete()
 		} catch (_: Exception) {
@@ -58,6 +62,24 @@ class NativeAccountSnapshotCache(
 
 	companion object {
 		private const val MAX_FILE_BYTES = 64 * 1024L
+		private var liveProfile: Pair<String, NativeAccountProfile>? = null
+
+		@Synchronized
+		internal fun updateLiveProfile(namespace: String, profile: NativeAccountProfile?) {
+			val previous = liveProfile
+			if (profile == null && previous?.first != namespace) return
+			if (previous?.first != namespace || previous.second.id != profile?.id ||
+				previous.second.avatarUrl != profile?.avatarUrl || profile == null) {
+				accountAvatarCache.clear()
+			}
+			liveProfile = profile?.let { namespace to it }
+		}
+
+		@Synchronized
+		internal fun initialProfile(namespace: String?, name: String?, contact: String?): NativeAccountProfile? =
+			liveProfile?.takeIf { (server, profile) ->
+				server == namespace && profile.name == name && profile.contact == contact
+			}?.second
 
 		internal fun encode(
 			state: NativeAccountState,

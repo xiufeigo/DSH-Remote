@@ -82,6 +82,7 @@ class NativeSessionsActivity : ComponentActivity() {
 	private var streamNotificationsAllowed = true
 
 	private val settingsLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+		sessionsViewModel?.refreshAccount()
 		if (result.resultCode == RESULT_OK) {
 			val prompt = result.data?.getStringExtra(NativeSettingsActivity.RESULT_EXTRA_DRAFT_PROMPT)?.takeIf { it.isNotBlank() }
 			val preset = result.data?.getStringExtra(NativeSettingsActivity.RESULT_EXTRA_DRAFT_PRESET)?.takeIf { it.isNotBlank() }
@@ -659,7 +660,10 @@ class NativeSessionsActivity : ComponentActivity() {
 			notificationSystemStatus = notificationSystemStatus,
 			appearance = appearanceSettings.copy(glassMode = effectiveGlassMode),
 			initialSectionId = settingsModalInitialSection,
-			onDismiss = { settingsModalOpen = false },
+			onDismiss = {
+				settingsModalOpen = false
+				sessionsViewModel?.refreshAccount()
+			},
 			onOpenConnectionSettings = {
 				settingsModalOpen = false
 				if (readySessionsState.errorCode == "unauthenticated" && !conn.isFixture) {

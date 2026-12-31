@@ -524,22 +524,7 @@ private fun OfficialAccountSection(
 				verticalAlignment = Alignment.CenterVertically,
 				horizontalArrangement = Arrangement.spacedBy(spacing.md + spacing.xxs),
 			) {
-				Box(
-					modifier = Modifier
-						.size(dims.settingsAvatarSize)
-						.clip(CircleShape)
-						.background(colors.selectorBg),
-					contentAlignment = Alignment.Center,
-				) {
-					if (state.accountProfile?.name?.isNotBlank() == true) {
-						BasicText(
-							text = profileName.first().uppercase(),
-							style = typography.secondaryStrong13(colors.labelPrimary),
-						)
-					} else {
-						DshUserIcon(colors.labelTertiary, dims.iconMd)
-					}
-				}
+				NativeAccountAvatar(state.accountProfile, dims.settingsAvatarSize, dims.iconMd)
 				Column(modifier = Modifier.weight(1f)) {
 					BasicText(
 						text = profileName,
