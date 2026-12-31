@@ -639,10 +639,7 @@ class NativeSessionsActivity : ComponentActivity() {
 			onNewAttempt = { inlineTimelineVm?.createNewAttempt() },
 			onToggleFeedback = { msgId, rating -> inlineTimelineVm?.toggleFeedback(msgId, rating) },
 			onSelectAgentPreset = { presetId -> inlineTimelineVm?.selectAgentPreset(presetId) },
-			onEditQueueItem = { itemId, text -> inlineTimelineVm?.editQueuedMessage(itemId, text) },
-			onRemoveQueueItem = { itemId -> inlineTimelineVm?.removeQueuedMessage(itemId) },
-			onSteerQueueItem = { itemId -> inlineTimelineVm?.steerQueuedMessage(itemId) },
-			onResumeQueue = { inlineTimelineVm?.resumeMessageQueue() },
+			queueActions = remember(inlineTimelineVm) { inlineTimelineVm?.let(::NativeQueueActions) },
 			onForkTimelineSession = { atSeq -> inlineTimelineVm?.forkSession(atSeq) },
 			onRenameTimelineSession = { title -> inlineTimelineVm?.renameSession(title) },
 			onLoadImage = { attachment ->

@@ -41,7 +41,7 @@ import top.d1studio.dshremote.designsystem.DshTopBar
  * and multi-tab right sidebar share one cohesive codebase with zero split-brain duplication.
  */
 @Composable
-fun NativeWorkspaceShellScreen(
+internal fun NativeWorkspaceShellScreen(
 	state: NativeSessionsUiState,
 	appearance: NativeAppearanceSettings,
 	serverSnapshot: NativeServerSnapshot,
@@ -194,10 +194,7 @@ fun NativeWorkspaceShellScreen(
 	onNewAttempt: () -> Unit,
 	onToggleFeedback: (String, String) -> Unit,
 	onSelectAgentPreset: (String) -> Unit = {},
-	onEditQueueItem: (itemId: String, text: String) -> Unit = { _, _ -> },
-	onRemoveQueueItem: (itemId: String) -> Unit = {},
-	onSteerQueueItem: (itemId: String) -> Unit = {},
-	onResumeQueue: () -> Unit = {},
+	queueActions: NativeQueueActions?,
 	onForkTimelineSession: (Long?) -> Unit,
 	onRenameTimelineSession: (String) -> Unit,
 	onLoadImage: suspend (NativeTimelineAttachment) -> ByteArray,
@@ -541,10 +538,7 @@ fun NativeWorkspaceShellScreen(
 						onDismissComposerPresetNotice = onDismissComposerPresetNotice,
 						onBrowsePlugins = onConvBrowsePlugins,
 						onCreatePluginDraft = onConvCreatePluginDraft,
-						onEditQueueItem = onEditQueueItem,
-						onRemoveQueueItem = onRemoveQueueItem,
-						onSteerQueueItem = onSteerQueueItem,
-						onResumeQueue = onResumeQueue,
+						queueActions = queueActions,
 					)
 				} else {
 					NativeHeroPane(
@@ -569,8 +563,9 @@ fun NativeWorkspaceShellScreen(
 
 /** Standalone timeline screen used by `NativeSessionDetailActivity` (deep links / recovery intents). */
 @Composable
-fun NativeTimelineScreen(
+internal fun NativeTimelineScreen(
 	fallbackTitle: String,
+	queueActions: NativeQueueActions,
 	state: NativeTimelineUiState,
 	appearance: NativeAppearanceSettings = NativeAppearanceSettings(),
 	onBack: () -> Unit,
@@ -710,6 +705,7 @@ fun NativeTimelineScreen(
 			onLoadLocalImage = onLoadLocalImage,
 			onSaveImage = onSaveImage,
 			onToggleTimelineDock = onToggleTimelineDock,
+			queueActions = queueActions,
 			onReconcile = onReconcile,
 			onNewAttempt = onNewAttempt,
 		)

@@ -238,6 +238,7 @@ data class NativeTimelineUiState(
 	val controlsNotice: String? = null,
 	val isChangingAgentPreset: Boolean = false,
 	val isUpdatingQueue: Boolean = false,
+	val queueEdit: NativeQueueEdit? = null,
 	val quotaReading: NativeQuotaReading? = null,
 	val isRefreshingQuota: Boolean = false,
 	val mutationNotice: String? = null,
@@ -338,6 +339,15 @@ class NativeTimelineViewModel(
 	private var replaceFlushJob: Job? = null
 
 	init {
+		viewModelScope.launch {
+			state.collect { current ->
+				if (current.queueEdit == null) return@collect
+				val recovered = current.recoverDepartedQueueEdit()
+				if (recovered !== current && mutableState.compareAndSet(current, recovered) && recovered.draft != current.draft) {
+					schedulePersist()
+				}
+			}
+		}
 		if (readCache != null) {
 			viewModelScope.launch(Dispatchers.IO) {
 				for (snapshot in timelineCacheWrites) {
@@ -904,12 +914,26 @@ class NativeTimelineViewModel(
 		}
 	}
 
-	fun editQueuedMessage(itemId: String, text: String) {
-		if (text.isBlank() || mutableState.value.isUpdatingQueue) return
+	fun editQueuedMessage(edit: NativeQueueEdit?) {
+		val current = mutableState.value
+		if (current.isUpdatingQueue) return
+		if (edit == null || !edit.saving) {
+			if (edit != null && current.queueEdit?.id != null && current.queueEdit.id != edit.id) return
+			mutableState.update { it.copy(queueEdit = edit) }
+			return
+		}
+		if (edit.text.isBlank() || current.queueEdit != edit.copy(saving = false) ||
+			current.projections.inboxItems.none { it.id == edit.id }) return
+		mutableState.update { it.copy(isUpdatingQueue = true, queueEdit = edit) }
 		viewModelScope.launch {
-			mutableState.update { it.copy(isUpdatingQueue = true) }
-			val ok = api.updateQueueItem(sessionId, itemId, "edit", text)
-			mutableState.update { it.copy(isUpdatingQueue = false) }
+			val ok = try {
+				api.updateQueueItem(sessionId, edit.id, "edit", edit.text)
+			} catch (cancel: CancellationException) {
+				throw cancel
+			} catch (_: Exception) {
+				false
+			}
+			mutableState.update { it.finishQueueEdit(ok) }
 			if (!ok) showTransientControlsNotice("编辑排队消息失败，可能已开始发送")
 			refreshProjections()
 		}
@@ -2331,7 +2355,7 @@ class NativeTimelineViewModel(
 	}
 }
 
-private const val MAX_DRAFT_LENGTH = 65_536
+internal const val MAX_DRAFT_LENGTH = 65_536
 private const val MAX_QUESTION_CUSTOM_LENGTH = 8_192
 private const val MAX_COMPOSER_ATTACHMENTS = 16
 private const val MAX_ATTACHMENT_NAME_LENGTH = 256

@@ -782,10 +782,7 @@ internal fun NativeConversationPane(
 	onDismissComposerPresetNotice: () -> Unit = {},
 	onBrowsePlugins: () -> Unit = {},
 	onCreatePluginDraft: (String) -> Unit = {},
-	onEditQueueItem: (itemId: String, text: String) -> Unit = { _, _ -> },
-	onRemoveQueueItem: (itemId: String) -> Unit = {},
-	onSteerQueueItem: (itemId: String) -> Unit = {},
-	onResumeQueue: () -> Unit = {},
+	queueActions: NativeQueueActions?,
 ) {
 	val colors = DshTheme.colors
 	val spacing = DshTheme.spacing
@@ -1678,10 +1675,7 @@ internal fun NativeConversationPane(
 					composerPresetNoticeDismissed = composerPresetNoticeDismissed,
 					onSelectAgentPreset = onSelectAgentPreset,
 					onDismissComposerPresetNotice = onDismissComposerPresetNotice,
-					onEditQueueItem = onEditQueueItem,
-					onRemoveQueueItem = onRemoveQueueItem,
-					onSteerQueueItem = onSteerQueueItem,
-					onResumeQueue = onResumeQueue,
+					queueActions = queueActions,
 					modifier = Modifier
 						.align(Alignment.BottomCenter)
 						.onSizeChanged { composerHeightPx = it.height },

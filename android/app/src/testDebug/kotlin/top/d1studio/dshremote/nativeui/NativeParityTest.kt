@@ -28,6 +28,27 @@ class NativeParityTest {
 		assertNull(deliveryPath("/work", "\\\\server\\file"))
 	}
 
+	@Test fun failedEditStaysOpenUntilDepartureAndReturnsToDraftOnce() {
+		val edit = NativeQueueEdit("q", "old", "  new\n ", saving = true)
+		val busy = NativeTimelineUiState(
+			isRestoringComposer = false, draft = "before", isUpdatingQueue = true, queueEdit = edit,
+			projections = NativeSessionProjections(hasInboxProjection = true),
+		)
+		assertSame(busy, busy.recoverDepartedQueueEdit())
+		assertNull(busy.finishQueueEdit(true).recoverDepartedQueueEdit().queueEdit)
+		assertEquals("before", busy.finishQueueEdit(true).recoverDepartedQueueEdit().draft)
+		val failed = busy.finishQueueEdit(false)
+		assertEquals(edit.copy(saving = false), failed.queueEdit)
+		val present = failed.copy(projections = failed.projections.copy(inboxItems = listOf(NativeQueuedMessageItem("q", "queue", "old"))))
+		assertSame(present, present.recoverDepartedQueueEdit())
+		val recovered = failed.recoverDepartedQueueEdit()
+		assertEquals("before\n  new\n ", recovered.draft)
+		assertNull(recovered.queueEdit)
+		assertSame(recovered, recovered.recoverDepartedQueueEdit())
+		assertNotNull(failed.copy(isSending = true).recoverDepartedQueueEdit().queueEdit)
+		assertNotNull(failed.copy(draft = "a".repeat(MAX_DRAFT_LENGTH)).recoverDepartedQueueEdit().queueEdit)
+	}
+
 	@Test fun searchAndCapturesDistinguishInvalidPartialAndEmptyLists() {
 		assertThrows(NativeContractException::class.java) { DshDirectWireParser.parseWorkspaceSearchResult(JSONObject()) }
 		val empty = DshDirectWireParser.parseWorkspaceSearchResult(JSONObject("""{"matches":[]}"""))

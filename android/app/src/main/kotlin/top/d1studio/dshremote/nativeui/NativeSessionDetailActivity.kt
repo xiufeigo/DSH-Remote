@@ -131,6 +131,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 			),
 		).get(NativeTimelineViewModel::class.java)
 		nativeViewModel = viewModel
+		val queueActions = NativeQueueActions(viewModel)
 		setContent {
 			val appearanceSettings by NativeAppearancePreferences.settingsFlow.collectAsState()
 			val state by viewModel.state.collectAsState()
@@ -148,6 +149,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 			) {
 				NativeTimelineScreen(
 					fallbackTitle = fallbackTitle,
+					queueActions = queueActions,
 					state = state,
 					appearance = appearanceSettings.copy(glassMode = effectiveGlassMode),
 					onBack = ::openSessionList,

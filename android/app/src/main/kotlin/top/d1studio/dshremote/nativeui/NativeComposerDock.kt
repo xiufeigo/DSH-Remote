@@ -183,10 +183,7 @@ internal fun NativeComposerDock(
 	composerPresetNoticeDismissed: Boolean = false,
 	onSelectAgentPreset: (String) -> Unit = {},
 	onDismissComposerPresetNotice: () -> Unit = {},
-	onEditQueueItem: (itemId: String, text: String) -> Unit = { _, _ -> },
-	onRemoveQueueItem: (itemId: String) -> Unit = {},
-	onSteerQueueItem: (itemId: String) -> Unit = {},
-	onResumeQueue: () -> Unit = {},
+	queueActions: NativeQueueActions?,
 	modifier: Modifier = Modifier,
 ) {
 	val colors = DshTheme.colors
@@ -522,15 +519,16 @@ internal fun NativeComposerDock(
 
 			// Official 0.4.1-alpha.1 QueueDock above Composer
 			val inboxItems = state.projections.inboxItems
-			if (inboxItems.isNotEmpty()) {
+			if (queueActions != null && (inboxItems.isNotEmpty() || state.queueEdit != null)) {
 				NativeQueueDock(
 					items = inboxItems,
 					isRunning = isRunning,
 					busy = state.isUpdatingQueue,
-					onEdit = onEditQueueItem,
-					onRemove = onRemoveQueueItem,
-					onSteer = onSteerQueueItem,
-					onResume = onResumeQueue,
+					edit = state.queueEdit,
+					onEdit = queueActions.edit,
+					onRemove = queueActions.remove,
+					onSteer = queueActions.steer,
+					onResume = queueActions.resume,
 					modifier = Modifier
 						.fillMaxWidth()
 						.padding(horizontal = dims.todoPanelHorizontalInset),
@@ -994,7 +992,7 @@ internal fun NativeComposerDock(
 
 									// SINGLE 32dp circular primary action slot (brand-blue Stop when running & empty, Send otherwise)
 									when {
-										state.isSending -> {
+										state.isSending && state.capabilities?.sessionCancel != true -> {
 											Box(
 												modifier = Modifier
 													.size(dims.composerCircleSize)
@@ -1005,7 +1003,7 @@ internal fun NativeComposerDock(
 												DshSpinningArc(size = dims.iconMd, color = colors.labelOnColor)
 											}
 										}
-										isRunning && !hasDraftOrAttachments -> {
+										state.isSending || (isRunning && !hasDraftOrAttachments && state.capabilities?.sessionCancel == true) -> {
 											Box(
 												modifier = Modifier
 													.size(dims.composerCircleSize)
@@ -1326,7 +1324,8 @@ private fun NativeQueueDock(
 	items: List<NativeQueuedMessageItem>,
 	isRunning: Boolean,
 	busy: Boolean,
-	onEdit: (itemId: String, text: String) -> Unit,
+	edit: NativeQueueEdit?,
+	onEdit: (NativeQueueEdit?) -> Unit,
 	onRemove: (itemId: String) -> Unit,
 	onSteer: (itemId: String) -> Unit,
 	onResume: () -> Unit,
@@ -1338,8 +1337,6 @@ private fun NativeQueueDock(
 	val shapes = DshTheme.shapes
 	val typography = DshTheme.typography
 	var expanded by remember { mutableStateOf(true) }
-	var editingId by remember { mutableStateOf<String?>(null) }
-	var editingText by remember { mutableStateOf("") }
 
 	DshSurfaceCard(
 		modifier = modifier,
@@ -1359,7 +1356,7 @@ private fun NativeQueueDock(
 				style = typography.captionStrong12(colors.labelPrimary),
 				modifier = Modifier.weight(1f),
 			)
-			if (!isRunning) {
+			if (!isRunning && items.isNotEmpty()) {
 				DshButton(
 					label = "继续发送",
 					variant = DshButtonVariant.Outline,
@@ -1380,8 +1377,12 @@ private fun NativeQueueDock(
 					.padding(start = spacing.lg, end = spacing.lg, bottom = spacing.sm),
 				verticalArrangement = Arrangement.spacedBy(spacing.xs),
 			) {
+				if (edit != null && !edit.saving && items.none { it.id == edit.id }) {
+					BasicText("消息已离队，草稿暂时无法追加。请缩短内容或稍后再试。", style = typography.caption12(colors.stateWarningPrimary))
+					DshTextField(value = edit.text, onValueChange = { onEdit(edit.copy(text = it)) }, placeholder = "未保存的编辑")
+					DshButton("放弃编辑", onClick = { onEdit(null) }, variant = DshButtonVariant.Ghost)
+				}
 				items.forEach { item ->
-					val isEditing = editingId == item.id
 					Row(
 						modifier = Modifier
 							.fillMaxWidth()
@@ -1391,28 +1392,26 @@ private fun NativeQueueDock(
 						verticalAlignment = Alignment.CenterVertically,
 						horizontalArrangement = Arrangement.spacedBy(spacing.xs),
 					) {
-						if (isEditing) {
+						if (edit != null && edit.id == item.id) {
 							DshTextField(
-								value = editingText,
-								onValueChange = { editingText = it },
+								value = edit.text,
+								onValueChange = { if (!busy) onEdit(edit.copy(text = it)) },
 								placeholder = "编辑排队消息",
 								compact = true,
 								modifier = Modifier.weight(1f),
 							)
 							DshIconButton(
 								contentDesc = "保存",
-								enabled = editingText.isNotBlank() && !busy,
-								onClick = {
-									onEdit(item.id, editingText.trim())
-									editingId = null
-								},
+								enabled = edit.text.isNotBlank() && !busy,
+								onClick = { onEdit(edit.copy(saving = true)) },
 								tint = colors.stateSuccessPrimary,
 								iconSize = dims.iconXs,
 								containerSize = dims.codeToolbarIconButtonSize,
 							) { tint, size -> DshCheckIcon(tint, size) }
 							DshIconButton(
 								contentDesc = "取消编辑",
-								onClick = { editingId = null },
+								enabled = !busy,
+								onClick = { onEdit(null) },
 								tint = colors.labelTertiary,
 								iconSize = dims.iconXs,
 								containerSize = dims.codeToolbarIconButtonSize,
@@ -1428,11 +1427,8 @@ private fun NativeQueueDock(
 							if (!item.hasNonText) {
 								DshIconButton(
 									contentDesc = "编辑排队消息",
-									enabled = !busy,
-									onClick = {
-										editingId = item.id
-										editingText = item.text
-									},
+									enabled = !busy && edit == null,
+									onClick = { onEdit(NativeQueueEdit(item.id, item.text)) },
 									tint = colors.labelSecondary,
 									iconSize = dims.iconXs,
 									containerSize = dims.codeToolbarIconButtonSize,
@@ -1705,12 +1701,10 @@ internal fun NativeModelEffortControl(
 		filteredModelEfforts(effModel.provider, selectedModelMeta)
 	}
 	val activeEffortId = effModel.reasoningEffort ?: selectedModelMeta?.defaultReasoningEffort
-	val activeEffortIdx = remember(efforts, activeEffortId) {
-		val idx = efforts.indexOfFirst { it.id == activeEffortId }
-		if (idx >= 0) idx else (efforts.size / 2).coerceIn(0, (efforts.size - 1).coerceAtLeast(0))
-	}
+	val activeEffortIdx = efforts.indexOfFirst { it.id == activeEffortId }
 	val isHighestActive = efforts.size >= 2 && activeEffortIdx == efforts.lastIndex
 	val chipEffortLabel = efforts.getOrNull(activeEffortIdx)?.let(::effortDisplayLabel)
+		?: activeEffortId?.takeIf { it.isNotBlank() }?.let(::effortLabelZh)
 	var dragPreviewIdx by remember(expanded, effModel) { mutableStateOf<Int?>(null) }
 
 	Box(modifier = modifier) {
@@ -1737,9 +1731,9 @@ internal fun NativeModelEffortControl(
 			offsetY = spacing.md,
 		) {
 			if (stage == "effort") {
-				val displayIdx = (dragPreviewIdx ?: activeEffortIdx).coerceIn(0, (efforts.size - 1).coerceAtLeast(0))
+				val displayIdx = dragPreviewIdx ?: activeEffortIdx
 				val isPreviewHighest = efforts.size >= 2 && displayIdx == efforts.lastIndex
-				val displayEffortTitle = efforts.getOrNull(displayIdx)?.let(::effortDisplayLabel) ?: "标准"
+				val displayEffortTitle = efforts.getOrNull(displayIdx)?.let(::effortDisplayLabel) ?: chipEffortLabel ?: "默认"
 				Column(
 					modifier = Modifier
 						.fillMaxWidth()
@@ -1801,7 +1795,12 @@ internal fun NativeModelEffortControl(
 							style = typography.caption12(colors.labelTertiary),
 						)
 					}
-					if (efforts.size >= 2) {
+					if (activeEffortIdx == -1 && efforts.isNotEmpty()) {
+						efforts.forEach { effort ->
+							DshButton(effortDisplayLabel(effort), enabled = !isChanging, variant = DshButtonVariant.Ghost,
+								onClick = { onSelectModel(effModel.copy(reasoningEffort = effort.id)) })
+						}
+					} else if (efforts.size >= 2) {
 						DshReasoningEffortSlider(
 							stopCount = efforts.size,
 							selectedIndex = activeEffortIdx,
