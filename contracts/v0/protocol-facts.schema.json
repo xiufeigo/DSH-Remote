@@ -1,0 +1,154 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://dsh-remote.local/contracts/v0/protocol-facts.schema.json",
+	"title": "DSH Remote native Phase 0 protocol facts v0",
+	"description": "最小 v0 协议事实账本：只允许 verified 与 unknown；真实探针可得并脱敏的事实才标 verified。",
+	"type": "object",
+	"required": [
+		"schemaVersion",
+		"generatedAt",
+		"probeVersion",
+		"host",
+		"isolation",
+		"allowWrites",
+		"statusVocabulary",
+		"facts",
+		"capabilityGaps"
+	],
+	"properties": {
+		"schemaVersion": {
+			"const": "native-p0-facts/v0"
+		},
+		"generatedAt": {
+			"type": "string",
+			"format": "date-time"
+		},
+		"probeVersion": {
+			"type": "string"
+		},
+		"host": {
+			"type": "object",
+			"required": ["dir", "flavor", "mode", "packages", "dshCliAvailable"],
+			"properties": {
+				"dir": { "type": "string" },
+				"flavor": { "enum": ["dsh-cli", "official-host-fixture", "unknown"] },
+				"mode": { "enum": ["fixture", "cli"] },
+				"packages": {
+					"type": "object",
+					"additionalProperties": { "type": ["string", "null"] }
+				},
+				"dshCliAvailable": { "type": "boolean" },
+				"gateway": { "type": "object" }
+			}
+		},
+		"isolation": {
+			"type": "object",
+			"required": [
+				"tempRoot",
+				"dshHome",
+				"dshRemoteHome",
+				"workspace",
+				"randomPort",
+				"forbiddenPortChecked",
+				"realUserConfigUsed"
+			],
+			"properties": {
+				"tempRoot": { "type": "string" },
+				"dshHome": { "type": "string" },
+				"dshRemoteHome": { "type": "string" },
+				"workspace": { "type": "string" },
+				"randomPort": {
+					"type": ["integer", "null"],
+					"minimum": 1,
+					"maximum": 65535,
+					"not": { "const": 18443 }
+				},
+				"hostRandomPort": {
+					"type": ["integer", "null"],
+					"minimum": 1,
+					"maximum": 65535,
+					"not": { "const": 18443 }
+				},
+				"forbiddenPortChecked": { "type": "boolean" },
+				"realUserConfigUsed": { "type": "boolean" },
+				"keptTemp": { "type": "boolean" }
+			}
+		},
+		"allowWrites": {
+			"type": "boolean"
+		},
+		"statusVocabulary": {
+			"type": "array",
+			"minItems": 2,
+			"maxItems": 2,
+			"uniqueItems": true,
+			"items": { "enum": ["verified", "unknown"] }
+		},
+		"facts": {
+			"type": "object",
+			"required": [
+				"auth",
+				"rpcEnvelope",
+				"remoteMuxFrameEnvelope",
+				"eventsStreamReady",
+				"sessionList",
+				"sessionCreate",
+				"sessionFollow",
+				"sessionPrompt",
+				"sessionCancel",
+				"approvalAnswer",
+				"liveModelTurn"
+			],
+			"properties": {
+				"auth": { "$ref": "#/$defs/Fact" },
+				"rpcEnvelope": { "$ref": "#/$defs/Fact" },
+				"remoteMuxFrameEnvelope": { "$ref": "#/$defs/Fact" },
+				"eventsStreamReady": { "$ref": "#/$defs/Fact" },
+				"sessionList": { "$ref": "#/$defs/Fact" },
+				"sessionCreate": { "$ref": "#/$defs/Fact" },
+				"sessionFollow": { "$ref": "#/$defs/Fact" },
+				"sessionPrompt": { "$ref": "#/$defs/Fact" },
+				"sessionCancel": { "$ref": "#/$defs/Fact" },
+				"approvalAnswer": { "$ref": "#/$defs/Fact" },
+				"liveModelTurn": { "$ref": "#/$defs/Fact" },
+				"sessionListAfterCreate": { "$ref": "#/$defs/Fact" },
+				"gatewayPairing": { "$ref": "#/$defs/Fact" },
+				"gatewaySameOrigin": { "$ref": "#/$defs/Fact" },
+				"gatewayLaunchTokenSession": { "$ref": "#/$defs/Fact" },
+				"gatewayMuxCookieLifecycle": { "$ref": "#/$defs/Fact" },
+				"directApiPeerControl": { "$ref": "#/$defs/Fact" }
+			},
+			"additionalProperties": { "$ref": "#/$defs/Fact" }
+		},
+		"capabilityGaps": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["capability", "status"],
+				"properties": {
+					"capability": { "type": "string" },
+					"status": { "type": "string" },
+					"observed": { "type": "string" },
+					"evidence": {
+						"type": ["string", "array", "object", "null"]
+					}
+				}
+			}
+		}
+	},
+	"$defs": {
+		"Fact": {
+			"type": "object",
+			"required": ["status", "observed", "source"],
+			"properties": {
+				"status": { "enum": ["verified", "unknown"] },
+				"observed": { "type": "string" },
+				"source": { "type": "string" },
+				"reason": { "type": "string" },
+				"evidence": {}
+			},
+			"additionalProperties": true
+		}
+	},
+	"additionalProperties": true
+}

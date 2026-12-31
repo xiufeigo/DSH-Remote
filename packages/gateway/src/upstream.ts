@@ -82,7 +82,7 @@ function listLoopbackListenersWindows(): ListenerEntry[] {
 				"ForEach-Object { " +
 				"  $proc = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; " +
 				"  if ($null -ne $proc) { " +
-				"    $dsh = ($proc.Path -like '*DSH Desktop*') -or ($proc.ProcessName -eq 'dsh-gui'); " +
+				"    $dsh = ($proc.Path -like '*DeepSeek Harness*') -or ($proc.Path -like '*DeepSeekHarness*') -or ($proc.Path -like '*DSH Desktop*') -or ($proc.ProcessName -in @('DeepSeek Harness','dsh-gui')); " +
 				"    \"{0}|{1}\" -f $_.LocalPort, $(if($dsh){1}else{0}) " +
 				"  } " +
 				"} | Sort-Object -Unique",

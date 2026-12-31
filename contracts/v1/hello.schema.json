@@ -1,0 +1,60 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://dsh-remote.local/contracts/v1/hello.schema.json",
+	"title": "DSH Remote Native API v1 hello",
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["ok", "apiVersion", "features", "fallbackToWebView", "upstream"],
+	"properties": {
+		"ok": { "const": true },
+		"apiVersion": { "const": "v1" },
+		"features": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["hello", "sessions", "eventAck", "eventResume", "realtimeTokenDelta", "approvals", "userQuestions", "sessionControls", "modelSelection", "permissionSelection", "attachmentUpload", "imageDownload", "directoryBrowser", "workspaceFiles", "hostSettings", "hostSettingsMutation"],
+			"properties": {
+				"hello": { "const": true },
+				"sessions": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["list", "detail", "history", "events", "create", "prompt", "cancel"],
+					"properties": {
+						"list": { "const": true },
+						"detail": { "const": true },
+						"history": { "const": true },
+						"events": { "const": true },
+						"create": { "type": "boolean" },
+						"prompt": { "type": "boolean" },
+						"cancel": { "type": "boolean" }
+					}
+				},
+				"eventAck": { "const": false },
+				"eventResume": { "const": false },
+				"realtimeTokenDelta": { "const": false },
+				"approvals": { "type": "boolean" },
+				"userQuestions": { "type": "boolean" },
+				"sessionControls": { "const": true },
+				"modelSelection": { "type": "boolean" },
+				"permissionSelection": { "type": "boolean" },
+				"attachmentUpload": { "type": "boolean" },
+				"imageDownload": { "const": true },
+				"directoryBrowser": { "const": true },
+				"workspaceFiles": { "const": true },
+				"hostSettings": { "const": true },
+				"hostSettingsMutation": { "type": "boolean" }
+			}
+		},
+		"fallbackToWebView": { "const": true },
+		"upstream": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["status", "managedSession"],
+			"properties": {
+				"status": {
+					"enum": ["idle", "no-token", "pending", "ready", "failed"]
+				},
+				"managedSession": { "type": "boolean" }
+			}
+		}
+	}
+}

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+	xmlns:tools="http://schemas.android.com/tools">
+	<!-- Gradle-only overlay for the independent debug package (top.d1studio.dshremote.debug).
+	     build.ps1 only reads src/main, so the legacy build script is untouched. -->
+	<application
+		android:label="DSH Remote Debug"
+		tools:replace="android:label">
+		<provider
+			android:name=".ChooserCacheProvider"
+			android:authorities="top.d1studio.dshremote.debug.choosercache"
+			tools:replace="android:authorities" />
+		<!-- Explicit adb/instrumentation entries for the Native interactive slice. Not present in
+		     release or debugSamePackage. Test credentials are supplied by an isolated fixture
+		     and are never loaded from the production WebView cookie jar. -->
+		<activity
+			android:name=".nativeui.NativeTunnelFixtureActivity"
+			android:exported="true"
+			android:excludeFromRecents="true" />
+		<activity
+			android:name=".nativeui.NativeSessionsActivity"
+			android:exported="true"
+			android:windowSoftInputMode="adjustResize"
+			tools:replace="android:exported" />
+		<activity
+			android:name=".nativeui.NativeSessionDetailActivity"
+			android:exported="true"
+			android:excludeFromRecents="true"
+			android:windowSoftInputMode="adjustResize"
+			tools:replace="android:exported" />
+		<activity
+			android:name=".nativeui.NativeSettingsActivity"
+			android:exported="true"
+			android:excludeFromRecents="true"
+			tools:replace="android:exported" />
+		<!-- Same fixed debug package as the Native slice: no new applicationId for glass tests. -->
+		<activity
+			android:name="top.d1studio.dshremote.glassspike.demo.GlassDemoActivity"
+			android:exported="true"
+			android:excludeFromRecents="true"
+			android:theme="@android:style/Theme.Material.NoActionBar"
+			android:windowSoftInputMode="adjustResize" />
+	</application>
+</manifest>

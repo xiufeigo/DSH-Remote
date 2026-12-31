@@ -1,0 +1,14 @@
+{
+	"ok": true,
+	"apiVersion": "v1",
+	"path": "/home/fixture",
+	"home": "/home/fixture",
+	"crumbs": [
+		{ "name": "fixture", "path": "/home/fixture", "hidden": false }
+	],
+	"entries": [
+		{ "name": "child", "path": "/home/fixture/child", "hidden": false },
+		{ "name": ".hidden", "path": "/home/fixture/.hidden", "hidden": true }
+	],
+	"truncated": false
+}

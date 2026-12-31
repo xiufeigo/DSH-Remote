@@ -1,0 +1,32 @@
+{
+	"ok": true,
+	"apiVersion": "v1",
+	"sessionId": "session-one",
+	"asOfSeq": 7,
+	"lastUsedModel": { "provider": "fixture", "model": "fast" },
+	"currentPermission": "workspace-write",
+	"defaultModel": { "provider": "fixture", "model": "fast" },
+	"modelGroups": [
+		{
+			"id": "fixture",
+			"name": "Fixture AI",
+			"models": [
+				{ "id": "fast", "name": "Fast model", "reasoningEfforts": [] },
+				{
+					"id": "pro",
+					"name": "Pro model",
+					"description": "Reasoning model",
+					"reasoningEfforts": [{ "id": "low", "name": "Low" }, { "id": "high", "name": "High" }],
+					"defaultReasoningEffort": "low"
+				}
+			]
+		}
+	],
+	"modelFailureCount": 1,
+	"defaultPermission": "workspace-write",
+	"permissionOptions": [
+		{ "value": "read-only", "name": "Read only", "description": "Read without writes" },
+		{ "value": "workspace-write", "name": "Workspace write" },
+		{ "value": "danger-full-access", "name": "Full access", "description": "Unrestricted access" }
+	]
+}

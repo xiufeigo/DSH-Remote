@@ -1,0 +1,14 @@
+{
+	"ok": true,
+	"apiVersion": "v1",
+	"sessionId": "session-one",
+	"path": "/example/workspace",
+	"root": true,
+	"entries": [
+		{ "name": "native-workspace-download.bin", "path": "/example/workspace/native-workspace-download.bin", "type": "file", "size": 11 },
+		{ "name": "child", "path": "/example/workspace/child", "type": "directory" },
+		{ "name": "socket", "path": "/example/workspace/socket", "type": "other" }
+	],
+	"count": 3,
+	"truncated": false
+}

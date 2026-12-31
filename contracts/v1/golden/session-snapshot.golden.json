@@ -1,0 +1,73 @@
+{
+	"ok": true,
+	"apiVersion": "v1",
+	"sessionId": "session-one",
+	"cursor": 11,
+	"hasMore": true,
+	"entries": [
+		{
+			"id": "user-message-1",
+			"seq": 1,
+			"role": "user",
+			"timestamp": 1800000000001,
+			"status": "completed",
+			"text": "Hello \nnative",
+			"textTruncated": false,
+			"requestId": "11111111-1111-4111-8111-111111111111"
+		},
+		{
+			"id": "system-notice",
+			"seq": 3,
+			"role": "system",
+			"timestamp": 1800000000003,
+			"status": "completed",
+			"text": "Notice one\nNotice two",
+			"textTruncated": false
+		},
+		{
+			"id": "assistant-message",
+			"seq": 5,
+			"role": "assistant",
+			"timestamp": 1800000000005,
+			"status": "interrupted",
+			"text": "Visible answer",
+			"textTruncated": false,
+			"reasoning": "Visible native reasoning",
+			"reasoningTruncated": false
+		},
+		{
+			"id": "tool-message",
+			"seq": 7,
+			"role": "tool",
+			"timestamp": 1800000000007,
+			"status": "completed",
+			"text": "Visible tool result",
+			"textTruncated": false,
+			"callId": "call",
+			"resultIsError": false
+		},
+		{
+			"id": "user-message-8",
+			"seq": 8,
+			"role": "user",
+			"timestamp": 1800000000008,
+			"status": "completed",
+			"text": "",
+			"textTruncated": false,
+			"attachments": [
+				{
+					"kind": "file",
+					"attachmentId": "attachment-file-1",
+					"name": "requirements.txt",
+					"bytes": 42
+				}
+			]
+		}
+	],
+	"count": 5,
+	"diagnostics": {
+		"ignoredRecords": 7,
+		"omittedEntries": 0,
+		"truncatedTextEntries": 0
+	}
+}

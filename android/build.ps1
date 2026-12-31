@@ -1,13 +1,17 @@
-﻿# DSH Remote Android APK 构建脚本（无 Gradle，直接编排 SDK 工具链）。
+﻿# DSH Remote Android APK 正式构建入口（默认委托已验证的 Gradle/AGP 路径）。
 #
 # 依赖：
 #   - JDK 17+：缺省用 Android Studio 自带 JBR（Windows）；CI 上走 JAVA_HOME
 #   - Android SDK：ANDROID_SDK_ROOT 或 %LOCALAPPDATA%\Android\Sdk
 #     （需要 build-tools 35.0.0 + platforms;android-36）
+#   - Gradle 8.11.1：DSH_GRADLE_8_11_1_BIN、本地 wrapper cache 或 PATH
+#     （CI 由 gradle/actions/setup-gradle@v4 提供）
 # 输出：android/dist/dsh-remote.apk（已签名，可直接侧载安装）
+# 紧急回退：显式传 -LegacyManual 才走下方原手工 AAPT/Javac 工具链。
 #
-# frpc 二进制：首次构建若缺少 android/jniLibs/arm64-v8a/libfrpc.so，
-# 自动从 GitHub Releases 下载 frp android_arm64 版打包进 APK
+# frpc 二进制：默认 Gradle 路径先运行 android/ensure-frpc.mjs；若缺少
+# android/jniLibs/arm64-v8a/libfrpc.so，从 frp 官方 Release 下载 package.json
+# 指定版本，校验官方 SHA-256 checksums 后原子就位。
 # （APK 内路径 lib/arm64-v8a/libfrpc.so，安装后由系统解压到 nativeLibraryDir，
 # Android 仅允许执行该目录——这也是把 frpc 改名为 lib*.so 的原因）。
 #
@@ -21,13 +25,12 @@
 #     CI 侧由 .github/workflows/release.yml 解码 GitHub secret 写入上述文件并设环境变量。
 #
 # 测试期可观测构建（-Debug，等价环境变量 DSH_DEBUG=1）：
-#   走 `aapt2 link --debug-mode --rename-manifest-package top.d1studio.dshremote.debug`
-#   产出可调试（debuggable）且可与现有正式包并存安装的 APK，产物另名为
-#   android/dist/dsh-remote-debug.apk，包名 top.d1studio.dshremote.debug，
+#   走 Gradle :app:assembleDebug，产出可调试且可与现有正式包并存安装的 APK，
+#   产物另名为 android/dist/dsh-remote-debug.apk，包名 top.d1studio.dshremote.debug，
 #   桌面显示名 DSH Remote Debug，版本名带 `+debug` 后缀。仅供真机/模拟器
 #   取证用——MainActivity 只在 FLAG_DEBUGGABLE 时开 WebView DevTools，发布包
-#   不带该 flag，因此发布包不暴露调试口。**默认（无开关）路径逐字节不变**：
-#   不加 --debug-mode、产物名仍是 dsh-remote.apk、包名 top.d1studio.dshremote。
+#   不带该 flag，因此发布包不暴露调试口。release 与独立 debug 均包含 Kotlin Native；
+#   -DebugSamePackage 是 WebView-only 对照变体。
 #   用法：pwsh -File android/build.ps1 -Debug
 #
 # T51（R3）：未知/拼错的参数**必须报错退出**（T50 §7.3 实测 `-DebugBuild` 会 exit 0
@@ -48,7 +51,9 @@ param(
 	# 但它让"改前/改后同机对比"无法成立——两个 applicationId 是两个 App，数据目录不同，
 	# 配对状态也不同（实测：.debug 装出来是空数据目录，连不上已有会话）。
 	# 需要真机取证又需要保留会话时，用这个开关。
-	[switch]$DebugSamePackage
+	[switch]$DebugSamePackage,
+	# 紧急回退：保留原手工 AAPT2/Javac/D8 工具链；日常与 CI 不应使用。
+	[switch]$LegacyManual
 )
 
 # ── T51（R3）：参数白名单 ──
@@ -59,7 +64,8 @@ if ($args -and $args.Count -gt 0) {
 	Write-Host "构建参数错误：未知的参数 $($args -join ' ')" -ForegroundColor Red
 	Write-Host "本脚本只接受以下参数：" -ForegroundColor Red
 	Write-Host "  -Debug    产出可调试且并存安装的 APK（android/dist/dsh-remote-debug.apk，包名 top.d1studio.dshremote.debug，版本名带 +debug）" -ForegroundColor Red
-	Write-Host "  -DebugSamePackage  产出可调试、**同包名**的 APK（android/dist/dsh-remote-debug-samepkg.apk，包名仍是 top.d1studio.dshremote，覆盖升级保留配对与配置）" -ForegroundColor Red
+	Write-Host "  -DebugSamePackage  产出可调试、**同包名**的 WebView-only 对照 APK（android/dist/dsh-remote-debug-samepkg.apk，覆盖升级保留配对与配置）" -ForegroundColor Red
+	Write-Host "  -LegacyManual      紧急回退到原手工 AAPT2/Javac/D8 构建（默认不启用）" -ForegroundColor Red
 	Write-Host "环境变量：DSH_DEBUG=1 等价于 -Debug；DSH_RELEASE=1 走发布签名（缺密钥即报错）。" -ForegroundColor Red
 	Write-Host "例如 -DebugBuild 会被拒绝——它拼错了，PowerShell 不会当成 -Debug，"
 	Write-Host "而旧版本会照常产出**发布包**并留下陈旧的 debug 包（T50 §7.3 实测）。" -ForegroundColor Red
@@ -79,6 +85,55 @@ if ($Debug -and $DebugSamePackage) {
 }
 $DebugBuild = [bool]($Debug -or $DebugSamePackage)
 $SamePkgDebug = [bool]$DebugSamePackage
+
+# ── 正式入口：默认委托已验证的 Gradle/AGP 路径，然后退出 ──
+# 旧手工工具链完整保留在后方，只有显式 -LegacyManual 才能到达。
+if (-not $LegacyManual) {
+	$ErrorActionPreference = "Stop"
+	Set-StrictMode -Version Latest
+
+	$GradleVariant = if ($SamePkgDebug) { "debugSamePackage" }
+		elseif ($DebugBuild) { "debug" }
+		else { "release" }
+	Write-Host "== 正式 Android 构建：Gradle / AGP（$GradleVariant，legacy 签名）=="
+
+	$nodeCommand = Get-Command node -ErrorAction SilentlyContinue
+	if (-not $nodeCommand) { throw "ensure-frpc 与 Gradle 资源同步需要 node>=24；未在 PATH 找到 node" }
+	$EnsureFrpc = Join-Path $PSScriptRoot "ensure-frpc.mjs"
+	if (-not (Test-Path -LiteralPath $EnsureFrpc)) { throw "frpc 准备脚本缺失：$EnsureFrpc" }
+	& $nodeCommand.Source $EnsureFrpc
+	if ($LASTEXITCODE -ne 0) { throw "ensure-frpc 失败（exit $LASTEXITCODE）" }
+
+	$GradleBuilder = Join-Path $PSScriptRoot "build-gradle-spike.ps1"
+	if (-not (Test-Path -LiteralPath $GradleBuilder)) { throw "Gradle 构建入口缺失：$GradleBuilder" }
+	# legacy 是唯一允许经过正式入口的签名模式：开发自动 dsh-remote.jks，
+	# DSH_RELEASE=1 强制环境密钥；绝不选择 spike 的 isolated 测试证书。
+	& $GradleBuilder -Variant $GradleVariant -SigningMode legacy
+	if ($LASTEXITCODE -ne 0) { throw "Gradle APK 构建失败（exit $LASTEXITCODE）" }
+
+	$GradleApkName = if ($GradleVariant -eq "release") { "dsh-remote-release.apk" }
+		elseif ($GradleVariant -eq "debug") { "dsh-remote-debug.apk" }
+		else { "dsh-remote-debug-samepkg.apk" }
+	$GradleApk = Join-Path $PSScriptRoot "build/gradle-spike/dist/$GradleApkName"
+	if (-not (Test-Path -LiteralPath $GradleApk) -or (Get-Item -LiteralPath $GradleApk).Length -le 0) {
+		throw "Gradle 未产出有效 APK：$GradleApk"
+	}
+
+	$DistDir = if ($env:DSHR_ANDROID_DIST_DIR) {
+		[System.IO.Path]::GetFullPath($env:DSHR_ANDROID_DIST_DIR)
+	} else { Join-Path $PSScriptRoot "dist" }
+	New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+	$ApkName = if ($SamePkgDebug) { "dsh-remote-debug-samepkg.apk" }
+		elseif ($DebugBuild) { "dsh-remote-debug.apk" }
+		else { "dsh-remote.apk" }
+	$Apk = Join-Path $DistDir $ApkName
+	Copy-Item -LiteralPath $GradleApk -Destination $Apk -Force
+	Write-Host ""
+	Write-Host "OK 构建完成：$Apk"
+	exit 0
+}
+
+Write-Host "== LegacyManual：紧急回退到原手工 AAPT2/Javac/D8 工具链 ==" -ForegroundColor Yellow
 if ($DebugBuild) {
 	Write-Host $(if ($SamePkgDebug) {
 		"== 测试期可观测构建（debuggable / 同包名覆盖升级 / dsh-remote-debug-samepkg.apk）=="
@@ -212,6 +267,18 @@ if ($DebugBuild) {
 	@LinkDebugArgs `
 	"$OutDir/res.zip"
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link 失败" }
+
+# LegacyManual has no Gradle-generated BuildConfig. Its emergency fallback is always
+# WebView-only; Native Kotlin sources and Compose dependencies are deliberately absent.
+$ManualBuildConfigDir = Join-Path $OutDir "gen/top/d1studio/dshremote"
+New-Item -ItemType Directory -Force -Path $ManualBuildConfigDir | Out-Null
+$ManualBuildConfig = Join-Path $ManualBuildConfigDir "BuildConfig.java"
+[System.IO.File]::WriteAllText($ManualBuildConfig, @"
+package top.d1studio.dshremote;
+public final class BuildConfig {
+    public static final boolean NATIVE_UI_ENABLED = false;
+}
+"@, [System.Text.UTF8Encoding]::new($false))
 
 Write-Host "== javac =="
 $sources = @(Get-ChildItem -Recurse (Join-Path $AppDir "src/main/java") -Filter *.java | ForEach-Object { $_.FullName })

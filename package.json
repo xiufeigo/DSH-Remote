@@ -1,8 +1,8 @@
 {
   "name": "dsh-remote",
   "private": true,
-  "version": "0.3.0-rc.2.3",
-  "dshVersion": "0.3.0-rc.2",
+  "version": "20261230.1",
+  "dshVersion": "0.4.1-alpha.1",
   "config": {
     "frpVersion": "0.61.1"
   },
@@ -25,6 +25,13 @@
     "test:install": "node --test scripts/test-install-lifecycle.mjs",
     "test:version": "node --test scripts/test-version.mjs",
     "test:official-host": "node scripts/test-official-host.mjs",
+    "test:native-p0": "node --test scripts/native-p0-selftest.mjs",
+    "test:native-p0-gateway": "node --test scripts/native-p0-gateway.test.mjs",
+    "test:native-api": "node --test scripts/test-native-api.mjs",
+    "test:design-tokens": "node scripts/extract-design-tokens.mjs --check",
+    "test:design-tokens:04": "node scripts/extract-official-04-tokens.mjs --check",
+    "test:native-design-system": "node scripts/check-native-design-tokens.mjs --strict-literals",
+    "test:specialization-toggle": "node --test scripts/test-visual-specialization-toggle.mjs",
     "test:visitor": "node --test scripts/test-visitor-login.mjs",
     "ver": "node scripts/version.mjs",
     "ver:next": "node scripts/version.mjs next",

@@ -680,9 +680,26 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-delete,body[data-ds-dark
 		if (observedFrame && observedFrame !== observedCol) observedFrame.addEventListener('transitionend', onColTransitionEnd);
 	}
 
+	function isSpecializationDisabled() {
+		try {
+			if (document.documentElement.getAttribute('data-dshr-specialization') === 'off') return true;
+			var cfg = window.__DSHR_MOBILE__;
+			return !!(cfg && cfg.specialization === false);
+		} catch (ignoredSpec) { return false; }
+	}
+
 	function sync() {
 		frame = 0;
 		if (destroyed) return;
+		if (isSpecializationDisabled()) {
+			style.disabled = true;
+			if (!root.hidden) root.hidden = true;
+			root.removeAttribute('data-dshr-kimi-nav');
+			root.removeAttribute('data-dshr-kimi-compact');
+			closeIfOpen();
+			return;
+		}
+		style.disabled = false;
 		var isKimi = document.documentElement.classList.contains('dshr-kimi');
 		var hit = (isKimi && anchor && anchor.isConnected && anchorMode === 'kimi-plugins'
 			&& root.parentElement === anchor.parentElement && root.nextElementSibling === anchor)
@@ -869,7 +886,12 @@ html[data-dshr-dark="1"] #dshr-server-menu .dshr-server-delete,body[data-ds-dark
 	(document.head || document.documentElement).appendChild(style);
 	document.body.appendChild(menu);
 	observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-sidebar-collapsed', 'data-animating'] });
-	htmlObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-dshr-kimi-mode'] });
-	window.__dshRemoteServerPicker = { update: update, destroy: destroy, closeIfOpen: closeIfOpen };
+	htmlObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-dshr-kimi-mode', 'data-dshr-specialization'] });
+	window.__dshRemoteServerPicker = {
+		update: update,
+		destroy: destroy,
+		closeIfOpen: closeIfOpen,
+		setSpecializationEnabled: function () { sync(); },
+	};
 	update(snapshot, switchServer, editServer);
 })

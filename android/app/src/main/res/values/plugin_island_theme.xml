@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<style name="PluginIslandWebLight" parent="@android:style/Theme.Material.Light.NoActionBar">
+		<item name="android:windowNoTitle">true</item>
+		<item name="android:fontFamily">sans</item>
+		<item name="android:windowActionModeOverlay">true</item>
+		<item name="android:colorAccent">#1B66FF</item>
+		<item name="android:windowBackground">@color/shell_background</item>
+	</style>
+	<style name="PluginIslandWebDark" parent="@android:style/Theme.Material.NoActionBar">
+		<item name="android:windowNoTitle">true</item>
+		<item name="android:fontFamily">sans</item>
+		<item name="android:windowActionModeOverlay">true</item>
+		<item name="android:colorAccent">#1B66FF</item>
+		<item name="android:windowBackground">@color/shell_background</item>
+	</style>
+</resources>

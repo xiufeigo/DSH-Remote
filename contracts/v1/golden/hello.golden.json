@@ -1,0 +1,35 @@
+{
+	"ok": true,
+	"apiVersion": "v1",
+	"features": {
+		"hello": true,
+		"sessions": {
+			"list": true,
+			"detail": true,
+			"history": true,
+			"events": true,
+			"create": false,
+			"prompt": false,
+			"cancel": false
+		},
+		"eventAck": false,
+		"eventResume": false,
+		"realtimeTokenDelta": false,
+		"approvals": false,
+		"userQuestions": false,
+		"sessionControls": true,
+		"modelSelection": false,
+		"permissionSelection": false,
+		"attachmentUpload": false,
+		"imageDownload": true,
+		"directoryBrowser": true,
+		"workspaceFiles": true,
+		"hostSettings": true,
+		"hostSettingsMutation": false
+	},
+	"fallbackToWebView": true,
+	"upstream": {
+		"status": "ready",
+		"managedSession": true
+	}
+}

@@ -244,6 +244,125 @@ const TAG = "[dsh-remote]";
 // 路由处理器工厂：依赖注入便于单测（真实接线见 apply）。
 // ============================================================================
 
+const UI_EXTENSIONS_FILE = "ui-extensions.json";
+const UI_EXTENSIONS_MAX_BODY = 128 * 1024;
+const UI_EXTENSIONS_MAX_ITEMS = 64;
+const UI_EXTENSIONS_MAX_TOOLS = 256;
+
+function boundStr(value, maxLen) {
+	if (typeof value !== "string") return "";
+	return value.trim().slice(0, maxLen);
+}
+
+function isIgnoredExtensionPackage(pkgName) {
+	if (typeof pkgName !== "string" || pkgName.length === 0) return true;
+	if (pkgName.startsWith("@deepseek-ai/")) return true;
+	return pkgName === "dsh-remote" || pkgName === "dsh-remote-plugin" || pkgName === "dsh-meter"
+		|| pkgName === "plugins" || pkgName === "automations";
+}
+
+function sanitizeSvgMarkup(value) {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	if (!trimmed.startsWith("<svg") || trimmed.length > 8192) return null;
+	if (/<script|on\w+\s*=|javascript:|<foreignObject/i.test(trimmed)) return null;
+	return trimmed;
+}
+
+export function sanitizeUiExtensionsCatalog(raw) {
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const bootRev = boundStr(raw.bootRev, 128);
+	const sidebarPanels = [];
+	const seenPanels = new Set();
+	if (Array.isArray(raw.sidebarPanels)) {
+		for (const item of raw.sidebarPanels) {
+			if (sidebarPanels.length >= UI_EXTENSIONS_MAX_ITEMS) break;
+			if (item === null || typeof item !== "object") continue;
+			const panelId = boundStr(item.panelId, 160);
+			const packageName = boundStr(item.packageName, 160) || panelId;
+			const label = boundStr(item.label, 80);
+			if (!panelId || !label || isIgnoredExtensionPackage(panelId) || isIgnoredExtensionPackage(packageName)) continue;
+			if (seenPanels.has(panelId)) continue;
+			seenPanels.add(panelId);
+			const order = Number.isFinite(item.order) ? Math.trunc(item.order) : 50;
+			const svgMarkup = sanitizeSvgMarkup(item.svgMarkup);
+			sidebarPanels.push({
+				panelId,
+				packageName,
+				label,
+				order,
+				...(svgMarkup !== null ? { svgMarkup } : {}),
+			});
+		}
+		sidebarPanels.sort((a, b) => a.order - b.order);
+	}
+	const rightTabs = [];
+	const seenTabs = new Set();
+	if (Array.isArray(raw.rightTabs)) {
+		for (const item of raw.rightTabs) {
+			if (rightTabs.length >= UI_EXTENSIONS_MAX_ITEMS) break;
+			if (item === null || typeof item !== "object") continue;
+			const tabKindId = boundStr(item.tabKindId, 160);
+			const packageName = boundStr(item.packageName, 160) || tabKindId;
+			const title = boundStr(item.title, 80);
+			if (!tabKindId || !title || seenTabs.has(tabKindId) || isIgnoredExtensionPackage(packageName)) continue;
+			seenTabs.add(tabKindId);
+			rightTabs.push({ tabKindId, packageName, title });
+		}
+	}
+	const detailActions = [];
+	const seenActions = new Set();
+	if (Array.isArray(raw.detailActions)) {
+		for (const item of raw.detailActions) {
+			if (detailActions.length >= UI_EXTENSIONS_MAX_ITEMS) break;
+			if (item === null || typeof item !== "object") continue;
+			const actionId = boundStr(item.actionId, 160);
+			const packageName = boundStr(item.packageName, 160) || actionId;
+			const label = boundStr(item.label, 80) || "配置";
+			const slotKind = boundStr(item.slotKind, 64) || "plugins.detail.actions";
+			if (!actionId || isIgnoredExtensionPackage(packageName)) continue;
+			const key = `${slotKind}:${packageName}:${actionId}`;
+			if (seenActions.has(key)) continue;
+			seenActions.add(key);
+			detailActions.push({ actionId, packageName, label, slotKind });
+		}
+	}
+	const toolViews = [];
+	const seenTools = new Set();
+	if (Array.isArray(raw.toolViews)) {
+		for (const item of raw.toolViews) {
+			if (toolViews.length >= UI_EXTENSIONS_MAX_TOOLS) break;
+			if (item === null || typeof item !== "object") continue;
+			const toolName = boundStr(item.toolName, 160);
+			const packageName = boundStr(item.packageName, 160);
+			if (!toolName || seenTools.has(toolName) || isIgnoredExtensionPackage(packageName)) continue;
+			seenTools.add(toolName);
+			const targetPanelId = boundStr(item.targetPanelId, 160) || null;
+			const targetRightTabId = boundStr(item.targetRightTabId, 160) || null;
+			toolViews.push({
+				toolName,
+				packageName,
+				...(targetPanelId !== null ? { targetPanelId } : {}),
+				...(targetRightTabId !== null ? { targetRightTabId } : {}),
+			});
+		}
+	}
+	return { bootRev, sidebarPanels, rightTabs, detailActions, toolViews };
+}
+
+function readUiExtensionsFile(home) {
+	try {
+		const raw = JSON.parse(readFileSync(join(home, "state", UI_EXTENSIONS_FILE), "utf8"));
+		if (raw === null || typeof raw !== "object") return { updatedAt: 0, catalog: null };
+		const catalog = sanitizeUiExtensionsCatalog(raw.catalog);
+		if (catalog === null) return { updatedAt: 0, catalog: null };
+		const updatedAt = Number.isFinite(raw.updatedAt) ? Math.trunc(raw.updatedAt) : 0;
+		return { updatedAt, catalog };
+	} catch {
+		return { updatedAt: 0, catalog: null };
+	}
+}
+
 /**
  * @param deps {{
  *   home: string,
@@ -264,6 +383,7 @@ export function createRouteHandlers(deps) {
 	// 网关启动诊断（apply 里注入；离线时把最近一次失败原因带给设置卡）
 	const gatewayDiagnostics = typeof deps.gatewayDiagnostics === "function" ? deps.gatewayDiagnostics : () => ({});
 	const clearGatewayError = typeof deps.clearGatewayError === "function" ? deps.clearGatewayError : () => {};
+	let cachedUiExtensions = null;
 	function sendJson(res, payload, status = 200) {
 		res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
 		res.end(JSON.stringify(payload));
@@ -387,6 +507,38 @@ export function createRouteHandlers(deps) {
 			} catch {
 				sendJson(res, { ok: false, error: "网关响应异常" }, 502);
 			}
+		},
+
+		/** GET /dsh-remote/ui-extensions —— 供原生客户端零 WebView 读取第三方插件 UI 槽位清单。 */
+		async handleUiExtensionsGet(_req, res) {
+			if (cachedUiExtensions === null) {
+				cachedUiExtensions = readUiExtensionsFile(deps.home);
+			}
+			sendJson(res, { ok: true, updatedAt: cachedUiExtensions.updatedAt, catalog: cachedUiExtensions.catalog });
+		},
+
+		/** POST /dsh-remote/ui-extensions —— 仅接受本机宿主浏览器上报第三方 UI 槽位快照。 */
+		async handleUiExtensionsPost(req, res) {
+			let payload;
+			try {
+				payload = JSON.parse(await readBody(req, UI_EXTENSIONS_MAX_BODY));
+			} catch (error) {
+				sendJson(res, { ok: false, error: `请求体非法：${String(error.message ?? error)}` }, 400);
+				return;
+			}
+			const catalog = sanitizeUiExtensionsCatalog(payload?.catalog ?? payload);
+			if (catalog === null) {
+				sendJson(res, { ok: false, error: "catalog 结构非法" }, 400);
+				return;
+			}
+			const updatedAt = Date.now();
+			cachedUiExtensions = { updatedAt, catalog };
+			try {
+				await writeJsonAtomic(join(deps.home, "state", UI_EXTENSIONS_FILE), cachedUiExtensions);
+			} catch (error) {
+				deps.log(`ui-extensions 落盘失败（已保留内存态）：${String(error.message ?? error)}`);
+			}
+			sendJson(res, { ok: true, updatedAt, catalog });
 		},
 	};
 }
@@ -806,6 +958,41 @@ var plugin_default = {
 			registerRoute("/dsh-remote/status", handlers.handleStatusGet, "dsh-remote: status route");
 			registerRoute("/dsh-remote/restart", handlers.handleRestartPost, "dsh-remote: restart route");
 			registerRoute("/dsh-remote/pair-code", handlers.handlePairCodePost, "dsh-remote: pair-code route");
+			try {
+				ctx.effect(() => webServer.register({
+					kind: "exact",
+					path: "/dsh-remote/ui-extensions",
+					handler: (req, res) => {
+						const isGet = req.method === "GET" || req.method === "HEAD";
+						if (!isGet) {
+							if (forwardedGatewayRequest(req.headers)) {
+								res.writeHead(403).end();
+								return;
+							}
+							const origin = req.headers.origin;
+							if (origin !== undefined) {
+								try {
+									const host = new URL(origin).hostname;
+									if (!(host === "127.0.0.1" || host === "localhost" || host === "[::1]")) {
+										res.writeHead(403).end();
+										return;
+									}
+								} catch {
+									res.writeHead(403).end();
+									return;
+								}
+							}
+						}
+						const task = isGet ? handlers.handleUiExtensionsGet(req, res) : handlers.handleUiExtensionsPost(req, res);
+						void task.catch((error) => {
+							console.error(`${TAG} ui-extensions route 失败`, error);
+							if (!res.headersSent) sendJsonSafe(res, { ok: false, error: String(error.message ?? error) }, 500);
+						});
+					},
+				}), "dsh-remote: ui-extensions route");
+			} catch (error) {
+				console.error(`${TAG} 路由注册失败 /dsh-remote/ui-extensions`, error);
+			}
 		} else {
 			console.warn(`${TAG} 未检测到宿主 webServer 服务，设置页路由未注册。${REPAIR_HINT}`);
 		}
@@ -825,7 +1012,14 @@ var plugin_default = {
 			}
 		} else if (settings !== undefined && typeof settings.configure === "function") {
 			try {
-				settings.configure({ auto: true });
+				if (typeof ctx.effect === "function") {
+					ctx.effect(() => {
+						const dispose = settings.configure({ auto: true });
+						return typeof dispose === "function" ? dispose : undefined;
+					}, "dsh-remote: settings policy");
+				} else {
+					settings.configure({ auto: true });
+				}
 			} catch (error) {
 				console.warn(`${TAG} settings.configure 失败（0.2+ 宿主设置页自动表单降级，不影响网关与设置卡）：${String(error.message ?? error)}`);
 			}

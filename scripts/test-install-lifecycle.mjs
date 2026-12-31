@@ -289,3 +289,84 @@ test("patch 或标记路径换成链接时，目标和三个安装链接均不�
 		renameSync(`${file}.old`, file);
 	}
 });
+
+test("0.4.x profile package.json：写入 bundles/link、清理重复 patch、搬迁修复、阻断陌生依赖并完整卸载", (t) => {
+	const f = fixture(t);
+	const desktop = f.profile("desktop");
+	const manifestPath = join(desktop.dir, "package.json");
+	const initialManifest = `${JSON.stringify({
+		name: "dsh-profile-desktop",
+		private: true,
+		dependencies: { "other-plugin": "1.2.3" },
+		dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "other-plugin"] } },
+	}, null, 2).replaceAll("\n", "\r\n")}\r\n`;
+	const initialPatch = [
+		"- insert:",
+		"    - id: keep-me",
+		"      name: keep-me",
+		`    - id: ${plugin}`,
+		`      name: ${plugin}`,
+		"",
+	].join("\r\n");
+	put(manifestPath, initialManifest);
+	put(desktop.patch, initialPatch);
+
+	// 1. 安装写入 dependencies 与 bundles，同时清理重复 insert
+	f.run("install");
+	const expectedSpec = `link:${join(f.repo, "packages", "plugin").replaceAll("\\", "/")}`;
+	const afterInstall = JSON.parse(text(manifestPath));
+	assert.equal(afterInstall.dependencies["other-plugin"], "1.2.3");
+	assert.equal(afterInstall.dependencies[plugin], expectedSpec);
+	assert.deepEqual(afterInstall.dsh.profile.bundles, ["@deepseek-ai/dsh-base", "other-plugin", plugin]);
+	assert.doesNotMatch(text(manifestPath), /(?<!\r)\n/);
+	assert.equal(text(desktop.patch), "- insert:\r\n    - id: keep-me\r\n      name: keep-me\r\n");
+	assert.ok(readdirSync(desktop.dir).some((file) => file.startsWith("cordis.patch.yml.bak-")));
+
+	// 重复执行保持幂等
+	const stableManifest = text(manifestPath);
+	const stablePatch = text(desktop.patch);
+	const backupCount = readdirSync(desktop.dir).filter((file) => file.startsWith("cordis.patch.yml.bak-")).length;
+	f.run("install", ["--repair"]);
+	assert.equal(text(manifestPath), stableManifest);
+	assert.equal(text(desktop.patch), stablePatch);
+	assert.equal(readdirSync(desktop.dir).filter((file) => file.startsWith("cordis.patch.yml.bak-")).length, backupCount);
+
+	// 2. 仓库搬迁后 repair 可依据 marker.repoRoot 一并更新 link 路径与软链
+	const moved = join(f.root, "previous repo");
+	const movedSpec = `link:${join(moved, "packages", "plugin").replaceAll("\\", "/")}`;
+	const previousMarker = JSON.parse(text(desktop.marker));
+	previousMarker.repoRoot = moved;
+	put(desktop.marker, JSON.stringify(previousMarker));
+	put(manifestPath, JSON.stringify({
+		...afterInstall,
+		dependencies: { ...afterInstall.dependencies, [plugin]: movedSpec },
+	}, null, 2));
+	for (const [key, file] of Object.entries(previousMarker.links)) {
+		unlinkSync(file);
+		link(join(moved, "packages", key === "farmGateway" ? "gateway" : "plugin"), file);
+	}
+	f.run("install", ["--repair"]);
+	assert.equal(JSON.parse(text(manifestPath)).dependencies[plugin], expectedSpec);
+	assert.ok(existsSync(desktop.slot));
+
+	// 3. 陌生依赖项阻断且零修改
+	for (const badSpec of ["1.0.0", `link:${join(f.root, "stranger", "packages", "plugin").replaceAll("\\", "/")}`]) {
+		const current = JSON.parse(text(manifestPath));
+		put(manifestPath, JSON.stringify({
+			...current,
+			dependencies: { ...current.dependencies, [plugin]: badSpec },
+		}, null, 2));
+		assert.match(f.blocked("install", ["--repair"]), /来源不明/);
+		assert.match(f.blocked("uninstall"), /来源不明/);
+	}
+
+	// 恢复合法依赖后完整卸载，保留用户原有依赖与 bundles
+	put(manifestPath, JSON.stringify(afterInstall, null, 2) + "\r\n");
+	f.run("uninstall");
+	const afterUninstall = JSON.parse(text(manifestPath));
+	assert.deepEqual(afterUninstall.dependencies, { "other-plugin": "1.2.3" });
+	assert.deepEqual(afterUninstall.dsh.profile.bundles, ["@deepseek-ai/dsh-base", "other-plugin"]);
+	assert.equal(existsSync(desktop.marker), false);
+	assert.equal(existsSync(desktop.slot), false);
+	assert.deepEqual(snapshot(f.farm), {});
+});

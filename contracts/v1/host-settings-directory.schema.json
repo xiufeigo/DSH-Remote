@@ -1,0 +1,33 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://dsh-remote.local/contracts/v1/host-settings-directory.schema.json",
+	"title": "DSH Remote Native API v1 Host settings directory",
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["ok", "apiVersion", "hostWritable", "mutationsEnabled", "namespaces", "count"],
+	"properties": {
+		"ok": { "const": true },
+		"apiVersion": { "const": "v1" },
+		"hostWritable": { "type": "boolean" },
+		"mutationsEnabled": { "type": "boolean" },
+		"namespaces": {
+			"type": "array", "maxItems": 128,
+			"items": { "$ref": "#/$defs/namespace" }
+		},
+		"count": { "type": "integer", "minimum": 0, "maximum": 128 }
+	},
+	"$defs": {
+		"namespace": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["ns", "autoGenerate", "revision", "userOverride", "secretCount"],
+			"properties": {
+				"ns": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]{0,255}$" },
+				"autoGenerate": { "type": "boolean" },
+				"revision": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+				"userOverride": { "type": "boolean" },
+				"secretCount": { "type": "integer", "minimum": 0, "maximum": 512 }
+			}
+		}
+	}
+}

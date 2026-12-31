@@ -3066,7 +3066,7 @@
 	function kimiUiEnabled() {
 		try {
 			var cfg = window.__DSHR_MOBILE__;
-			return !!(isAndroidShell() && cfg && cfg.ui === 'kimi');
+			return !!(isAndroidShell() && cfg && cfg.ui === 'kimi' && cfg.specialization !== false);
 		} catch (ignoredKimi) { return false; }
 	}
 
@@ -3225,12 +3225,12 @@
 			teardownHookTraces();
 			if (kimiUiEnabled()) {
 				document.documentElement.classList.add('dshr-kimi');
-				document.documentElement.setAttribute('data-dshr-kimi-mode', resolveKimiMode());
+				document.documentElement.setAttribute('data-dshr-kimi-mode', resolveKimiMode()); if (typeof window.__dshrSyncSpecMarker === 'function') window.__dshrSyncSpecMarker();
 				syncPageTheme();
 				if (typeof window.__dshrKimiSync === 'function') window.__dshrKimiSync();
 			} else {
 				document.documentElement.classList.remove('dshr-kimi');
-				document.documentElement.removeAttribute('data-dshr-kimi-mode');
+				document.documentElement.removeAttribute('data-dshr-kimi-mode'); if (typeof window.__dshrSyncSpecMarker === 'function') window.__dshrSyncSpecMarker();
 			}
 			return;
 		}
@@ -4147,7 +4147,7 @@
 	 */
 	function isSessionNavigationClick(target, sidebar) {
 		if (!isElement(target) || !isElement(sidebar) || !sidebar.contains(target)) return false;
-		if (target.closest('[data-dshr-official-toggle]')) return false;
+		if (target.closest('[data-dshr-official-toggle], #dshr-server-picker, .dshr-sp-menu, .dshr-sp-modal, [data-sidebar-workspace-header], [data-account-menu], [data-slot="sidebar.settings"]')) return false;
 		if (target.closest('input, textarea, select, [contenteditable="true"]')) return false;
 		var node = target;
 		var hit = null;
@@ -6433,7 +6433,7 @@
 			'  bottom: max(8px, var(--dshr-inset-bottom, 0px)) !important;',
 			'  right: calc(var(--dshr-inset-right, 0px) + 8px) !important;',
 			'  left: auto !important;',
-			'  width: calc(var(--dsh-sidebar-width, 100%) - var(--dshr-inset-right, 0px) - 12px) !important;',
+			'  width: calc(var(--dsh-sidebar-right-panel-width, var(--dsh-sidebar-width, 100%)) - var(--dshr-inset-right, 0px) - 12px) !important;',
 			'  box-sizing: border-box !important;',
 			'  border-radius: 14px !important;',
 			'  border: none !important;',
@@ -6622,6 +6622,13 @@
 			'  visibility: hidden !important;',
 			'  pointer-events: none !important;',
 			'}',
+			'html.dshr-kimi [data-shell-leading] {',
+			'  padding-top: var(--dshr-inset-top, 0px) !important;',
+			'}',
+			'html.dshr-kimi [data-global-panel] {',
+			'  padding-top: var(--dshr-inset-top, 0px) !important;',
+			'  box-sizing: border-box !important;',
+			'}',
 			'html.dshr-kimi[data-dshr-header-opener="1"] [data-sidebar-collapsed]:not([data-sidebar-drawer]) [data-slot="sidebar"] [data-window-drag]:has(> button[data-sidebar-toggle]):not(:has(button:not([data-sidebar-toggle]))),',
 			'html.dshr-kimi[data-dshr-header-opener="1"] [data-sidebar-collapsed]:not([data-sidebar-drawer]) [data-slot="sidebar"] button[data-sidebar-toggle] {',
 			'  display: none !important;',
@@ -6786,6 +6793,14 @@
 			'  background: var(--dshr-kimi-card-bg) !important;',
 			'  border: 1px solid var(--dshr-kimi-card-border) !important;',
 			'  box-sizing: border-box !important;',
+			'}',
+			'html.dshr-kimi [data-dshr-kimi-settings="1"][data-dshr-kimi-settings-view="detail"] > :nth-child(4):has(section, [data-slot="settings.general.group"]) {',
+			'  padding: 0 0 18px !important;',
+			'  background: transparent !important;',
+			'  border: 0 !important;',
+			'}',
+			'html.dshr-kimi [data-dshr-kimi-settings="1"][data-dshr-kimi-settings-view="detail"] > :nth-child(4) h2:first-child {',
+			'  display: none !important;',
 			'}',
 			'#dshr-kimi-settings-extra {',
 			'  order: 3;',
@@ -7056,6 +7071,10 @@
 						}
 					}
 				}
+				// Close the menu if no item matched so it is never stranded open.
+				if (accBtn.getAttribute('aria-expanded') === 'true') {
+					document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+				}
 				closeCleanup();
 				return false;
 			};
@@ -7193,7 +7212,7 @@
 				);
 				contactBtn.addEventListener('click', function () {
 					closeKimiSettings(dlg);
-					window.setTimeout(function () { triggerOfficialAccountMenuAction(/^(联系我们|Contact)/i); }, 40);
+					window.setTimeout(function () { triggerOfficialAccountMenuAction(/^(意见反馈|联系我们|Feedback|Contact)/i); }, 40);
 				});
 
 				var authBtn = makeExtraRow(
@@ -7264,6 +7283,12 @@
 				return true;
 			}
 			return false;
+		};
+
+		window.__dshrKimiCloseLeftSidebar = function () {
+			if (!kimiUiEnabled() || resolveKimiMode() !== 'phone') return false;
+			if (!isLeftSidebarOpen()) return false;
+			return toggleLeftSidebar(false);
 		};
 
 		// 手机端点击官方左侧栏内会话行或新会话 -> 自动关闭抽屉
@@ -7453,8 +7478,103 @@
 		else document.addEventListener('DOMContentLoaded', armKimiObs, { once: true });
 	}
 
+	// V1.5：特化层（SV-01–SV-06）整体开关。默认开启；当 __DSHR_MOBILE__.specialization === false
+	// 时关闭全部 Kimi/特化样式与注入节点，用于与官方 0.4 纯层做对照截图（Gate V2）。
+	function isSpecializationEnabled() {
+		try {
+			var cfg = window.__DSHR_MOBILE__;
+			return !(cfg && cfg.specialization === false);
+		} catch (ignoredSpec) { return true; }
+	}
+
+	function setStyleDisabled(selector, disabled) {
+		try {
+			if (!document.querySelectorAll) return;
+			var list = document.querySelectorAll(selector);
+			for (var i = 0; i < list.length; i++) {
+				if (list[i]) list[i].disabled = !!disabled;
+			}
+		} catch (ignoredStyleToggle) {}
+	}
+
+	function removeKimiArtifacts() {
+		var root = document.documentElement;
+		root.classList.remove('dshr-kimi');
+		root.classList.remove('dshr-kimi-silent-menu');
+		root.removeAttribute('data-dshr-kimi-mode');
+		var ids = ['dshr-kimi-settings-bar', 'dshr-kimi-settings-extra', 'dshr-kimi-header-sidebar-btn'];
+		for (var i = 0; i < ids.length; i++) {
+			var el = document.getElementById(ids[i]);
+			if (el && el.parentNode) el.parentNode.removeChild(el);
+		}
+		var attrs = [
+			'data-dshr-kimi-frame',
+			'data-dshr-kimi-sidebar-col',
+			'data-dshr-kimi-center-col',
+			'data-dshr-kimi-main-panel',
+			'data-dshr-kimi-rightbar-col',
+			'data-dshr-kimi-left-entering',
+			'data-dshr-kimi-settings',
+			'data-dshr-kimi-settings-view',
+			'data-dshr-kimi-overlay-open',
+			'data-dshr-kimi-has-account',
+			'data-dshr-kimi-account-tab',
+			'data-dshr-kimi-nav-bound',
+			'data-dshr-header-opener',
+		];
+		try {
+			if (document.querySelectorAll) {
+				for (var a = 0; a < attrs.length; a++) {
+					var markedNodes = document.querySelectorAll('[' + attrs[a] + ']');
+					for (var m = 0; m < markedNodes.length; m++) {
+						if (markedNodes[m] && markedNodes[m].removeAttribute) markedNodes[m].removeAttribute(attrs[a]);
+					}
+				}
+			}
+		} catch (ignoredAttrClean) {}
+	}
+
+	function syncSpecializationMarker() {
+		var enabled = isSpecializationEnabled();
+		var root = document.documentElement;
+		if (enabled) {
+			root.removeAttribute('data-dshr-specialization');
+			setStyleDisabled('style[data-dshr-kimi-css]', false);
+			setStyleDisabled('#dshr-android-session', false);
+		} else {
+			root.setAttribute('data-dshr-specialization', 'off');
+			removeKimiArtifacts();
+			setStyleDisabled('style[data-dshr-kimi-css]', true);
+			setStyleDisabled('#dshr-android-session', true);
+		}
+	}
+	window.__dshrSyncSpecMarker = syncSpecializationMarker;
+
+	function setSpecializationEnabled(enabled) {
+		var next = !!enabled;
+		window.__DSHR_MOBILE__ = Object.assign(window.__DSHR_MOBILE__ || {}, { specialization: next });
+		syncSpecializationMarker();
+		if (next) {
+			applyWidthScope();
+			if (kimiUiEnabled()) {
+				installKimiUi();
+				if (typeof window.__dshrKimiSync === 'function') window.__dshrKimiSync();
+			}
+		} else {
+			applyWidthScope();
+		}
+		try {
+			var picker = window.__dshRemoteServerPicker;
+			if (picker && typeof picker.setSpecializationEnabled === 'function') {
+				picker.setSpecializationEnabled(next);
+			}
+		} catch (ignoredPickerToggle) {}
+		return next;
+	}
+
 	var bootTicks = 0;
 	function boot() {
+		syncSpecializationMarker();
 		// 平板档：官方 DOM 探针与 hook 无关，不做有界重试（否则白烧 12s 定时器）。
 		// 但状态仍要报给原生（on=false），否则「平板档装上了没生效」在原生侧不可见。
 		if (isStrictOff()) {
@@ -8666,6 +8786,9 @@
 				return true;
 			}
 			if (isOfficialShellSubpage()) return dismissOfficialShellSubpage();
+			if (typeof window.__dshrKimiCloseLeftSidebar === 'function' && window.__dshrKimiCloseLeftSidebar()) {
+				return true;
+			}
 			if (isSidebarOpen() || toggleBusy) return setSidebarOpen(false);
 			return false;
 		},
@@ -8692,6 +8815,8 @@
 			applyWidthScope();
 			syncDom();
 		},
+		isSpecializationEnabled: isSpecializationEnabled,
+		setSpecializationEnabled: setSpecializationEnabled,
 		clampFloatingMenus: clampFloatingMenus,
 		applyImeLift: applyImeLift,
 		readSessionNotice: collectSessionNotice,

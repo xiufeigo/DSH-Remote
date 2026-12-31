@@ -243,8 +243,8 @@ function Row({ label, hint, children }) {
 * 渲染在 <ul> 里（语义根 <li>），0.2.x 的 settings.plugins.tab 渲染在
 * div.panel 里（语义根 <div>）——见 apply() 的双槽位注册。
 */
-function DshRemoteSettingsCard({ as = "li" } = {}) {
-	const [open, setOpen] = (0, react.useState)(false);
+function DshRemoteSettingsCard({ as = "li", defaultOpen = false } = {}) {
+	const [open, setOpen] = (0, react.useState)(defaultOpen);
 	const [form, setForm] = (0, react.useState)(null);
 	const [status, setStatus] = (0, react.useState)(null);
 	const [busy, setBusy] = (0, react.useState)(null);
@@ -689,6 +689,20 @@ function DshRemoteSettingsCard({ as = "li" } = {}) {
 function DshRemoteSettingsTab() {
 	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(DshRemoteSettingsCard, { as: "div" });
 }
+/** 0.4.x+ 插件管理详情页（插件 → 已安装 → dsh-remote-plugin → 设置）：直接展开渲染。 */
+function DshRemoteBundleConfig() {
+	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(DshRemoteSettingsCard, {
+		as: "div",
+		defaultOpen: true
+	});
+}
+/** 0.4.x+ 全局设置页（设置 → DSH Remote）：直接展开渲染。 */
+function DshRemoteSettingsSection() {
+	return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(DshRemoteSettingsCard, {
+		as: "div",
+		defaultOpen: true
+	});
+}
 /** 必需服务：槽位注册器。移动端适配由 Android App 注入完成（见 android 壳），插件不再参与。 */
 const inject = ["slots"];
 const name = "dsh-remote-plugin";
@@ -729,6 +743,178 @@ function apply(ctx) {
 		});
 	} catch (error) {
 		console.error("dsh-remote: settings tab inject failed", error);
+	}
+	try {
+		ctx.slots.inject("plugins.bundle.config", () => {
+			try {
+				return ctx.slots.register({
+					name: "plugins.bundle.config",
+					key: "dsh-remote-plugin"
+				}, DshRemoteBundleConfig);
+			} catch (error) {
+				console.error("dsh-remote: bundle config register failed", error);
+				return () => {};
+			}
+		});
+	} catch (error) {
+		console.error("dsh-remote: bundle config inject failed", error);
+	}
+	try {
+		ctx.slots.inject("settings.section", () => {
+			try {
+				return ctx.slots.register({
+					name: "settings.section",
+					id: "dsh-remote",
+					order: 90,
+					label: "DSH Remote"
+				}, DshRemoteSettingsSection);
+			} catch (error) {
+				console.error("dsh-remote: settings section register failed", error);
+				return () => {};
+			}
+		});
+	} catch (error) {
+		console.error("dsh-remote: settings section inject failed", error);
+	}
+	if (typeof window !== "undefined" && typeof fetch === "function" && typeof ctx.slots?.entriesOfSlot === "function") {
+		const EXCLUDED = /* @__PURE__ */ new Set([
+			"plugins",
+			"plugin-manager",
+			"automations",
+			"schedules",
+			"schedule",
+			"dsh-remote",
+			"dsh-remote-plugin",
+			"dsh-meter"
+		]);
+		const isExcluded = (id) => !id || id.startsWith("@deepseek-ai/") || EXCLUDED.has(id);
+		const resolveLabel = (label, fallback) => {
+			try {
+				if (typeof label === "function") {
+					const out = label();
+					if (typeof out === "string" && out.trim()) return out.trim().slice(0, 80);
+				} else if (typeof label === "string" && label.trim()) return label.trim().slice(0, 80);
+			} catch {}
+			return fallback;
+		};
+		const readEntries = (slotName) => {
+			try {
+				const raw = ctx.slots.entriesOfSlot?.(slotName);
+				return Array.isArray(raw) ? raw : [];
+			} catch {
+				return [];
+			}
+		};
+		const collectCatalog = () => {
+			const bootRev = String(window.__DSH_BOOT__?.rev ?? "").slice(0, 128);
+			const sidebarPanels = readEntries("sidebar.panellist").map((entry) => {
+				const opt = entry?.options ?? {};
+				const panelId = typeof opt.id === "string" ? opt.id.trim() : "";
+				if (isExcluded(panelId)) return null;
+				const label = resolveLabel(opt.label, panelId);
+				const order = typeof opt.order === "number" && Number.isFinite(opt.order) ? Math.trunc(opt.order) : 50;
+				let svgMarkup;
+				if (typeof document !== "undefined") {
+					const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(label) : label.replace(/"/g, "\\\"");
+					const svg = document.querySelector(`nav button[aria-label="${escaped}"] svg`);
+					if (svg && typeof svg.outerHTML === "string" && svg.outerHTML.length <= 8192) svgMarkup = svg.outerHTML;
+				}
+				return {
+					panelId,
+					packageName: panelId,
+					label,
+					order,
+					...svgMarkup ? { svgMarkup } : {}
+				};
+			}).filter((x) => x !== null).sort((a, b) => a.order - b.order);
+			const rightTabs = [];
+			try {
+				const ctxGet = ctx.get;
+				const entries = (typeof ctxGet === "function" ? ctxGet("sidebarRightTabs") : void 0)?.entries?.();
+				if (Array.isArray(entries)) for (const item of entries) {
+					if (!item || typeof item !== "object") continue;
+					const rec = item;
+					if (rec.priority !== "extension") continue;
+					const tabKindId = typeof rec.id === "string" ? rec.id.trim() : "";
+					if (isExcluded(tabKindId)) continue;
+					rightTabs.push({
+						tabKindId,
+						packageName: tabKindId,
+						title: resolveLabel(rec.title, tabKindId)
+					});
+				}
+			} catch {}
+			const detailActions = [];
+			for (const slotKind of ["plugins.detail.actions", "plugins.bundle.config"]) for (const entry of readEntries(slotKind)) {
+				const opt = entry?.options ?? {};
+				const key = typeof opt.key === "string" ? opt.key.trim() : "";
+				const id = typeof opt.id === "string" ? opt.id.trim() : key;
+				const pkg = key || id;
+				if (isExcluded(pkg) || !id) continue;
+				detailActions.push({
+					actionId: id,
+					packageName: pkg,
+					label: resolveLabel(opt.label, "配置"),
+					slotKind
+				});
+			}
+			return {
+				bootRev,
+				sidebarPanels,
+				rightTabs,
+				detailActions,
+				toolViews: readEntries("tool.call.toolview").map((entry) => {
+					const opt = entry?.options ?? {};
+					const toolName = typeof opt.key === "string" ? opt.key.trim() : "";
+					if (!toolName) return null;
+					return {
+						toolName,
+						packageName: "extension"
+					};
+				}).filter((x) => x !== null)
+			};
+		};
+		let timer;
+		let disposed = false;
+		let lastHash = "";
+		const postCatalog = () => {
+			if (disposed) return;
+			try {
+				const catalog = collectCatalog();
+				const json = JSON.stringify({ catalog });
+				if (json === lastHash) return;
+				lastHash = json;
+				fetch("/dsh-remote/ui-extensions", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: json
+				}).catch(() => {});
+			} catch {}
+		};
+		const scheduleSync = () => {
+			if (disposed) return;
+			if (timer !== void 0) clearTimeout(timer);
+			timer = setTimeout(postCatalog, 700);
+		};
+		const unsubs = [];
+		const subscribe = ctx.slots.subscribe;
+		if (typeof subscribe === "function") for (const slot of [
+			"sidebar.panellist",
+			"plugins.detail.actions",
+			"plugins.bundle.config",
+			"tool.call.toolview"
+		]) {
+			const off = subscribe(slot, scheduleSync);
+			if (typeof off === "function") unsubs.push(off);
+		}
+		scheduleSync();
+		ctx.effect?.(() => () => {
+			disposed = true;
+			if (timer !== void 0) clearTimeout(timer);
+			for (const off of unsubs) try {
+				off();
+			} catch {}
+		}, "dsh-remote-plugin: ui-extensions sync");
 	}
 }
 //#endregion

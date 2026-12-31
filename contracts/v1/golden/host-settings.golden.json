@@ -1,0 +1,17 @@
+{
+	"ok": true,
+	"apiVersion": "v1",
+	"ns": "native-settings",
+	"revision": 7,
+	"hostWritable": true,
+	"mutationsEnabled": false,
+	"fields": [
+		{ "path": ["enabled"], "label": "enabled", "description": "Enable the native fixture", "kind": "boolean", "value": true, "overridden": false },
+		{ "path": ["nested", "mode"], "label": "mode", "kind": "enum", "value": "safe", "options": [{ "value": "safe", "label": "safe" }, { "value": "fast", "label": "fast" }], "overridden": true },
+		{ "path": ["nested", "retries"], "label": "retries", "kind": "number", "value": 2, "overridden": false },
+		{ "path": ["nested", "token"], "label": "token", "kind": "secret", "secretSet": true, "overridden": false },
+		{ "path": ["nested", "tags"], "label": "tags", "kind": "unsupported", "overridden": false },
+		{ "path": ["name"], "label": "Display name", "description": "Visible fixture name", "kind": "string", "value": "fixture", "overridden": false }
+	],
+	"truncated": false
+}

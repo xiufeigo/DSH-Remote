@@ -55,6 +55,9 @@ jobs:
           pnpm test:client
           pnpm test:install
           pnpm test:version
+          pnpm test:native-p0
+          pnpm test:native-api
+          pnpm test:design-tokens
           pnpm test:mobile-ws
           pnpm test:proxy
           pnpm test:ws

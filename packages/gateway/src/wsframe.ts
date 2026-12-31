@@ -41,6 +41,41 @@ export function encodePingFrame(payload: Buffer = EMPTY): Buffer {
 }
 
 /**
+ * 编码一个 **服务端 → 客户端** 方向的完整 WebSocket 帧（RFC6455 §5.1，不得掩码）。
+ */
+export function encodeServerFrame(opcode: number, payload: Buffer = EMPTY): Buffer {
+	const len = payload.length;
+	let head: Buffer;
+	if (len < 126) {
+		head = Buffer.alloc(2);
+		head[0] = 0x80 | (opcode & 0x0f);
+		head[1] = len;
+	} else if (len < 65536) {
+		head = Buffer.alloc(4);
+		head[0] = 0x80 | (opcode & 0x0f);
+		head[1] = 126;
+		head.writeUInt16BE(len, 2);
+	} else {
+		head = Buffer.alloc(10);
+		head[0] = 0x80 | (opcode & 0x0f);
+		head[1] = 127;
+		head.writeBigUInt64BE(BigInt(len), 2);
+	}
+	return len === 0 ? head : Buffer.concat([head, payload]);
+}
+
+/**
+ * 编码一个 **服务端 → 客户端** 的 CLOSE 控制帧（RFC6455 §5.5.1）。
+ */
+export function encodeCloseFrame(code = 1000, reason = ""): Buffer {
+	const reasonBuf = reason.length > 0 ? Buffer.from(reason, "utf8").subarray(0, 123) : EMPTY;
+	const payload = Buffer.alloc(2 + reasonBuf.length);
+	payload.writeUInt16BE(code, 0);
+	if (reasonBuf.length > 0) reasonBuf.copy(payload, 2);
+	return encodeServerFrame(OPCODE_CLOSE, payload);
+}
+
+/**
  * 找到 HTTP 响应头结束位置（`\r\n\r\n`）之后的第一字节下标；找不到返回 -1。
  * 用于把上游的 101 响应头与随后的 WS 帧流切开。
  */

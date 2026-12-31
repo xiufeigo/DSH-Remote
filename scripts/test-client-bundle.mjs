@@ -84,7 +84,7 @@ for (const marker of ["DSH Remote", "手机远程访问本机 DSH", "xtcp + stcp
 }
 console.log("✓ SSR 渲染通过（折叠态头部完整，长度", html.length, "字符）");
 
-// 模拟槽位上下文，验证设置卡片注册（双槽位：0.1.x item 卡片 + 0.2.x plugins.tab）。
+// 模拟槽位上下文，验证设置卡片注册（四槽位：0.1.x item 卡片 + 0.2.x plugins.tab + 0.4.x bundle.config + settings.section）。
 const registrations = [];
 const injected = [];
 const ctx = {
@@ -101,9 +101,13 @@ const ctx = {
 };
 exports.apply(ctx);
 
-assert.deepEqual(injected, ["settings.plugin.item", "settings.plugins.tab"], "应双槽位注册（0.1.x 卡片 + 0.2.x tab）");
-assert.equal(registrations.length, 2);
-const [legacyItem, modernTab] = registrations;
+assert.deepEqual(
+	injected,
+	["settings.plugin.item", "settings.plugins.tab", "plugins.bundle.config", "settings.section"],
+	"应四槽位注册（0.1.x 卡片 + 0.2.x tab + 0.4.x bundle.config + settings.section）",
+);
+assert.equal(registrations.length, 4);
+const [legacyItem, modernTab, bundleConfig, settingsSection] = registrations;
 // 0.1.x：卡片 key 必须等于宿主半边 settings.register 的命名空间（dsh-remote），
 // 否则设置页 describe() 对不上 key，卡片会被整个过滤掉。
 assert.equal(legacyItem.options.name, "settings.plugin.item");
@@ -116,5 +120,19 @@ assert.equal(modernTab.options.id, "dsh-remote");
 assert.equal(modernTab.options.order, 40);
 assert.equal(modernTab.options.label, "DSH Remote");
 assert.equal(typeof modernTab.component, "function", "tab 容器应为 React 组件函数");
+// 0.4.x+：插件详情页 config 槽（key 须等于包名 dsh-remote-plugin）且默认展开。
+assert.equal(bundleConfig.options.name, "plugins.bundle.config");
+assert.equal(bundleConfig.options.key, "dsh-remote-plugin");
+assert.equal(typeof bundleConfig.component, "function", "bundle config 应为 React 组件函数");
+const bundleHtml = renderToString(React.createElement(bundleConfig.component));
+assert.ok(bundleHtml.includes('aria-expanded="true"'), "0.4.x 插件详情页应直接展开渲染");
+// 0.4.x+：全局设置页 section 槽且默认展开。
+assert.equal(settingsSection.options.name, "settings.section");
+assert.equal(settingsSection.options.id, "dsh-remote");
+assert.equal(settingsSection.options.order, 90);
+assert.equal(settingsSection.options.label, "DSH Remote");
+assert.equal(typeof settingsSection.component, "function", "settings section 应为 React 组件函数");
+const sectionHtml = renderToString(React.createElement(settingsSection.component));
+assert.ok(sectionHtml.includes('aria-expanded="true"'), "0.4.x 设置页应直接展开渲染");
 
 console.log("✅ 客户端 bundle 与设置卡片注册全部通过");

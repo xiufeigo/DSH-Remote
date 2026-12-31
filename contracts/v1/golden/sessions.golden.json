@@ -1,0 +1,17 @@
+{
+	"ok": true,
+	"apiVersion": "v1",
+	"sessions": [
+		{
+			"id": "session-example",
+			"title": "Example session",
+			"updatedAt": "2026-12-27T00:00:00.000Z",
+			"cwd": "/example/workspace",
+			"agentAvailable": true,
+			"running": false,
+			"blank": true,
+			"formatStatus": "idle"
+		}
+	],
+	"count": 1
+}

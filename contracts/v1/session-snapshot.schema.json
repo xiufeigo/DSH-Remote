@@ -1,0 +1,96 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://dsh-remote.local/contracts/v1/session-snapshot.schema.json",
+	"title": "DSH Remote Native API v1 single-session timeline page",
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["ok", "apiVersion", "sessionId", "cursor", "hasMore", "entries", "count", "diagnostics"],
+	"properties": {
+		"ok": { "const": true },
+		"apiVersion": { "const": "v1" },
+		"sessionId": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 256,
+			"pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]{0,255}$"
+		},
+		"cursor": {
+			"type": "integer",
+			"minimum": -1,
+			"maximum": 9007199254740991,
+			"description": "Inclusive upstream Session sequence cursor at this opening snapshot. It is not a Native resume token."
+		},
+		"hasMore": {
+			"type": "boolean",
+			"description": "Whether the upstream opening window or fixed-cut history page has older records. Native history uses beforeSeq/throughSeq; it is not a resume token."
+		},
+		"entries": {
+			"type": "array",
+			"maxItems": 100,
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["id", "seq", "role", "timestamp", "status", "text", "textTruncated"],
+				"properties": {
+					"id": { "type": "string", "minLength": 1, "maxLength": 256 },
+					"seq": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+					"role": { "enum": ["user", "assistant", "system", "tool"] },
+					"timestamp": {
+						"type": "integer",
+						"minimum": 0,
+						"maximum": 9007199254740991,
+						"description": "Upstream Session event.time: Unix epoch milliseconds."
+					},
+					"status": { "enum": ["running", "completed", "interrupted", "error"] },
+					"text": {
+						"type": "string",
+						"maxLength": 16384,
+						"description": "Visible text blocks joined by LF. Empty when no visible text body exists."
+					},
+					"textTruncated": { "type": "boolean" },
+					"reasoning": { "type": "string", "maxLength": 16384 },
+					"reasoningTruncated": { "type": "boolean" },
+					"toolName": { "type": "string", "minLength": 1, "maxLength": 256 },
+					"callId": { "type": "string", "minLength": 1, "maxLength": 256 },
+					"arguments": { "type": "string", "maxLength": 16384 },
+					"argumentsTruncated": { "type": "boolean" },
+					"resultIsError": { "type": "boolean" },
+					"requestId": {
+						"type": "string",
+						"pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+						"description": "Durable client-minted prompt identity used only for outbox reconciliation."
+					},
+					"attachments": {
+						"type": "array",
+						"maxItems": 16,
+						"items": {
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["kind", "attachmentId", "bytes"],
+							"properties": {
+								"kind": { "enum": ["file", "image"] },
+								"attachmentId": { "type": "string", "minLength": 1, "maxLength": 256 },
+								"name": { "type": "string", "minLength": 1, "maxLength": 256 },
+								"bytes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+								"mediaType": { "enum": ["image/png", "image/jpeg", "image/webp", "image/gif"] },
+								"width": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+								"height": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+							}
+						}
+					}
+				}
+			}
+		},
+		"count": { "type": "integer", "minimum": 0, "maximum": 100 },
+		"diagnostics": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["ignoredRecords", "omittedEntries", "truncatedTextEntries"],
+			"properties": {
+				"ignoredRecords": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+				"omittedEntries": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+				"truncatedTextEntries": { "type": "integer", "minimum": 0, "maximum": 100 }
+			}
+		}
+	}
+}

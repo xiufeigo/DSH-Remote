@@ -527,3 +527,78 @@ test("DISPLAY_DEFAULTS 与网关 DEFAULT_CONFIG 对齐抽查", async () => {
 	assert.equal(DEFAULT_CONFIG.frp.mode, "entry", "网关文件缺省仍为 entry，避免未写 mode 的历史部署被改写");
 	assert.equal(DISPLAY_DEFAULTS.autoFixUpstreamPort, DEFAULT_CONFIG.autoFixUpstreamPort);
 });
+
+test("ui-extensions：校验消毒、落盘读取与网关转发读放行", async () => {
+	const dir = await makeTempHome("dshr-uiext-");
+	const handlers = createRouteHandlers({
+		home: dir, log: () => {}, readConfig: () => ({}), writeConfig: async () => {}, restartGateway: () => {},
+		adminRequest: async () => undefined,
+	});
+	// 初始为空
+	const resEmpty = fakeRes();
+	await handlers.handleUiExtensionsGet(fakeReq(), resEmpty);
+	assert.deepEqual(JSON.parse(resEmpty.calls.body), { ok: true, updatedAt: 0, catalog: null });
+
+	// POST 消毒：剔除内置项与不安全 SVG，保留合法第三方项
+	const resPost = fakeRes();
+	await handlers.handleUiExtensionsPost(fakeReq(JSON.stringify({
+		catalog: {
+			bootRev: "abc123",
+			sidebarPanels: [
+				{ panelId: "diagnostic-tutor-board", packageName: "dsh-grind", label: "学习", order: 42, svgMarkup: '<svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="9" rx="1.5"/></svg>' },
+				{ panelId: "@deepseek-ai/builtin", packageName: "@deepseek-ai/builtin", label: "内置", order: 1 },
+				{ panelId: "evil-svg", packageName: "evil-pkg", label: "坏图标", order: 50, svgMarkup: '<svg onload="alert(1)"></svg>' },
+			],
+			rightTabs: [{ tabKindId: "diagnostic-tutor-mirror", packageName: "dsh-grind", title: "导师白板" }],
+			detailActions: [{ actionId: "pstack", packageName: "dsh-pstack", label: "配置", slotKind: "plugins.detail.actions" }],
+			toolViews: [{ toolName: "tutor_ask", packageName: "dsh-grind", targetPanelId: "diagnostic-tutor-board" }],
+		},
+	})), resPost);
+	assert.equal(resPost.calls.status, 200);
+	const saved = JSON.parse(resPost.calls.body).catalog;
+	assert.equal(saved.bootRev, "abc123");
+	assert.equal(saved.sidebarPanels.length, 2);
+	assert.equal(saved.sidebarPanels[0].label, "学习");
+	assert.ok(saved.sidebarPanels[0].svgMarkup.startsWith("<svg"));
+	assert.equal(saved.sidebarPanels[1].svgMarkup, undefined);
+	assert.equal(saved.rightTabs[0].title, "导师白板");
+	assert.equal(saved.detailActions[0].label, "配置");
+	assert.equal(saved.toolViews[0].toolName, "tutor_ask");
+
+	// 通过模拟 webServer 验证 GET 允许 x-forwarded-host、POST 拒绝 x-forwarded-host
+	const routes = new Map();
+	const disposers = [];
+	const prevHome = process.env.DSH_REMOTE_HOME;
+	process.env.DSH_REMOTE_HOME = dir;
+	try {
+		plugin.apply({
+			get(name) {
+				if (name === "webServer") return { register(route) { routes.set(route.path, route.handler); return () => {}; } };
+				return undefined;
+			},
+			effect(fn) { disposers.push(fn()); },
+		});
+		const routeHandler = routes.get("/dsh-remote/ui-extensions");
+		assert.equal(typeof routeHandler, "function");
+		const fwdGetRes = fakeRes();
+		await new Promise((resolve) => {
+			const res = {
+				headersSent: false,
+				writeHead(s, h) { fwdGetRes.writeHead(s, h); this.headersSent = true; return this; },
+				end(b) { fwdGetRes.end(b); resolve(); },
+			};
+			routeHandler({ method: "GET", headers: { "x-forwarded-host": "remote.example.com" } }, res);
+		});
+		assert.equal(fwdGetRes.calls.status, 200);
+		assert.equal(JSON.parse(fwdGetRes.calls.body).catalog.sidebarPanels[0].label, "学习");
+
+		const fwdPostRes = fakeRes();
+		routeHandler({ method: "POST", headers: { "x-forwarded-host": "remote.example.com" } }, fwdPostRes);
+		assert.equal(fwdPostRes.calls.status, 403);
+	} finally {
+		for (const d of disposers) d?.();
+		if (prevHome === undefined) delete process.env.DSH_REMOTE_HOME;
+		else process.env.DSH_REMOTE_HOME = prevHome;
+		await rm(dir, { recursive: true, force: true });
+	}
+});
