@@ -7,8 +7,8 @@
  *            且网关按 "configured" 采纳（日志无"上游端口漂移"）。
  *            config.upstreamPort 故意指向死端口 1：交接断了就会走回环扫描，
  *            而扫描命中必然打"上游端口漂移"日志 —— 以此区分两条路径。
- *   DESK-02  settings 双路径：0.1.x register(ns, schema, {applies:'live'})；
- *            0.2.x（register 被移除）降级 configure({auto:true})；两者皆无不炸。
+ *   DESK-02  0.4.1 settings：可选 inject 后 configure({ auto: false })；
+ *            无 settings 服务不炸；settings 存在但没有 configure 则抛错。
  *   DESK-03  upstreamPortHintFrom 纯函数钉桩（合法透传 / 非法回落 undefined）。
  *   DESK-04  0.3 Token Provider 延迟注册，已配对设备首次 HTTP 和 WS 共用一次交换。
  */
@@ -59,6 +59,7 @@ function makeCtx(settingsService, extra = {}) {
 		on() {},
 		inject(names, run) {
 			if (extra.connection && names.includes("connection")) run(this);
+			if (settingsService != null && names.includes("settings")) run(this);
 		},
 		emit: extra.emit,
 		get(name) {
@@ -75,32 +76,31 @@ const quietHome = await makeTempHome("dshr-desk-quiet-");
 await writeFile(join(quietHome, "config.json"), JSON.stringify({ autoStart: false, listenPort: 0 }), "utf8");
 process.env.DSH_REMOTE_HOME = quietHome;
 
-// ---------- DESK-02：settings 双路径 ----------
+// ---------- DESK-02：0.4.1 settings 策略 ----------
 try {
-	const registerCalls = [];
-	plugin.apply(makeCtx({ register: (...args) => registerCalls.push(args) }));
-	check("DESK-02  0.1.x：register(dsh-remote, schema, {applies:'live'})",
-		registerCalls.length === 1
-		&& registerCalls[0][0] === "dsh-remote"
-		&& typeof registerCalls[0][1] === "function"
-		&& registerCalls[0][1].toJSON !== undefined
-		&& registerCalls[0][2]?.applies === "live");
-
 	const configureCalls = [];
 	plugin.apply(makeCtx({ configure: (...args) => configureCalls.push(args) }));
-	check("DESK-02  0.2.x（register 已移除）：降级 configure({auto:true})",
+	check("DESK-02  0.4.1：configure({ auto: false })",
 		configureCalls.length === 1
-		&& JSON.stringify(configureCalls[0][0]) === JSON.stringify({ auto: true }));
+		&& JSON.stringify(configureCalls[0][0]) === JSON.stringify({ auto: false }));
 
-	let threw = false;
+	let threwMissing = false;
 	try {
 		plugin.apply(makeCtx({}));
 	} catch {
-		threw = true;
+		threwMissing = true;
 	}
-	check("DESK-02  两者皆无：不抛错", !threw);
+	check("DESK-02  settings 无 configure：抛错", threwMissing);
+
+	let threwAbsent = false;
+	try {
+		plugin.apply(makeCtx(undefined));
+	} catch {
+		threwAbsent = true;
+	}
+	check("DESK-02  无 settings 服务：不抛错", !threwAbsent);
 } catch (error) {
-	check("DESK-02  settings 双路径", false, String(error.message ?? error));
+	check("DESK-02  settings 策略", false, String(error.message ?? error));
 }
 
 // ---------- DESK-01：上游端口精确交接（真网关端到端） ----------
@@ -153,7 +153,7 @@ const disposers = [];
 try {
 	process.env.DSH_REMOTE_HOME = home;
 	const webServer = { port: upstreamPort, register() {} };
-	plugin.apply(makeCtx({}, {
+	plugin.apply(makeCtx(undefined, {
 		webServer, disposers, connection: {},
 		emit(source, name, base, entries) {
 			if (source === webServer && name === "webserver/entry-url" && providerReady) {
