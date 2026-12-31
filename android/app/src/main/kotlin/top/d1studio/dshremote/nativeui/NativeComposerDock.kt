@@ -407,15 +407,8 @@ internal fun NativeComposerDock(
 			val timelineProj = state.projections.timeline
 			val activeTree = timelineProj?.trees?.firstOrNull { it.id == timelineProj.activeTreeId }
 				?: timelineProj?.trees?.firstOrNull()
-			if (activeTree != null && activeTree.tasks.isNotEmpty()) {
-				val leafTasks = activeTree.tasks.filter { candidate ->
-					activeTree.tasks.none { it.parent == candidate.id }
-				}.ifEmpty { activeTree.tasks }
-				val totalWeight = leafTasks.sumOf { it.timeShare.coerceAtLeast(0.01) }.coerceAtLeast(0.01)
-				val doneFrac = leafTasks.filter { it.status == "done" }.sumOf { it.timeShare.coerceAtLeast(0.01) } / totalWeight
-				val activeFrac = leafTasks.filter { it.status == "active" }.sumOf { it.timeShare.coerceAtLeast(0.01) } / totalWeight
-				val blockedFrac = leafTasks.filter { it.status == "blocked" }.sumOf { it.timeShare.coerceAtLeast(0.01) } / totalWeight
-				val pct = (doneFrac * 100.0).coerceIn(0.0, 100.0)
+			val progress = remember(activeTree?.tasks) { measureNativeTasks(activeTree?.tasks.orEmpty()) }
+			if (activeTree != null && progress.count > 0) {
 				Row(
 					modifier = Modifier
 						.fillMaxWidth()
@@ -443,13 +436,13 @@ internal fun NativeComposerDock(
 						modifier = Modifier.widthIn(max = dims.tableCellWidth),
 					)
 					DshSegmentedTaskProgressBar(
-						doneFraction = doneFrac.toFloat(),
-						activeFraction = activeFrac.toFloat(),
-						blockedFraction = blockedFrac.toFloat(),
+						doneFraction = progress.done.toFloat(),
+						activeFraction = progress.active.toFloat(),
+						blockedFraction = progress.blocked.toFloat(),
 						modifier = Modifier.weight(1f),
 					)
 					BasicText(
-						text = String.format(Locale.US, "%.2f%%", pct),
+						text = progress.label,
 						style = typography.micro11(colors.labelSecondary),
 						maxLines = 1,
 					)

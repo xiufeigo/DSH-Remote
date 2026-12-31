@@ -82,6 +82,8 @@ import top.d1studio.dshremote.designsystem.DshButton
 import top.d1studio.dshremote.designsystem.DshButtonSize
 import top.d1studio.dshremote.designsystem.DshButtonVariant
 import top.d1studio.dshremote.designsystem.DshCheckIcon
+import top.d1studio.dshremote.designsystem.DshBackIcon
+import top.d1studio.dshremote.designsystem.DshChevronRightIcon
 import top.d1studio.dshremote.designsystem.DshChevronDownIcon
 import top.d1studio.dshremote.designsystem.DshCloseFillIcon
 import top.d1studio.dshremote.designsystem.DshCloseIcon
@@ -1279,6 +1281,7 @@ internal fun NativeWorkspaceFilesOverlay(
 						val timeline = state.projections.timeline
 						val trees = timeline?.trees.orEmpty()
 						val reports = timeline?.reports.orEmpty()
+						val reportCount = reports.count { it.source != "no-activity" }
 						Column(
 							modifier = Modifier
 								.weight(1f)
@@ -1317,12 +1320,12 @@ internal fun NativeWorkspaceFilesOverlay(
 											BasicText(
 												text = tab.label,
 												style = typography.secondary13(
-													if (selected) colors.labelPrimary else colors.labelTertiary,
+													if (selected) colors.stateBusinessPrimary else colors.labelTertiary,
 												).copy(fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal),
 											)
-											if (tab == TimelineSubTab.REPORTS && reports.isNotEmpty()) {
+											if (tab == TimelineSubTab.REPORTS && reportCount > 0) {
 												BasicText(
-													text = reports.size.toString(),
+													text = reportCount.toString(),
 													style = typography.micro11(colors.labelTertiary),
 												)
 											}
@@ -1331,7 +1334,7 @@ internal fun NativeWorkspaceFilesOverlay(
 											modifier = Modifier
 												.fillMaxWidth()
 												.height(dims.tabUnderlineHeight)
-												.background(if (selected) colors.labelPrimary else colors.transparent),
+												.background(if (selected) colors.stateBusinessPrimary else colors.transparent),
 										)
 									}
 								}
@@ -1357,23 +1360,33 @@ internal fun NativeWorkspaceFilesOverlay(
 											}
 										}
 									} else {
+										var chosenTree by remember(timeline?.activeTreeId) { mutableStateOf(timeline?.activeTreeId) }
+										val index = trees.indexOfFirst { it.id == chosenTree }.coerceAtLeast(0)
+										val tree = trees[index]
+										val progress = remember(tree.tasks) { measureNativeTasks(tree.tasks) }
+										var collapsed by remember(sessionId, tree.id) { mutableStateOf(emptySet<String>()) }
+										val rows = remember(progress, collapsed) { progress.visibleRows(collapsed) }
+										Row(
+											modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.xl, vertical = spacing.md),
+											verticalAlignment = Alignment.CenterVertically,
+										) {
+											DshIconButton("上一棵任务树", enabled = index > 0, onClick = { chosenTree = trees[index - 1].id }) { c, s -> DshBackIcon(c, s) }
+											Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+												BasicText(trees[index].title, style = typography.body14(colors.labelPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+												BasicText("${index + 1} / ${trees.size}", style = typography.micro11(colors.labelSecondary))
+											}
+											DshIconButton("下一棵任务树", enabled = index < trees.lastIndex, onClick = { chosenTree = trees[index + 1].id }) { c, s -> DshChevronRightIcon(c, s) }
+										}
 										LazyColumn(
 											modifier = Modifier.weight(1f).fillMaxWidth().padding(spacing.lg),
 											verticalArrangement = Arrangement.spacedBy(spacing.lg),
 										) {
-											items(trees, key = { it.id }) { tree ->
-												val total = tree.tasks.sumOf { it.totalUnits.coerceAtLeast(0.0) }.takeIf { it > 0.0 } ?: 1.0
-												val done = tree.tasks.sumOf { it.doneUnits.coerceAtLeast(0.0) }
-												val doneFrac = (done / total).toFloat().coerceIn(0f, 1f)
-												val activeUnits = tree.tasks.filter { it.status == "running" || it.status == "in_progress" }
-													.sumOf { (it.totalUnits - it.doneUnits).coerceAtLeast(0.0) }
-												val activeFrac = (activeUnits / total).toFloat().coerceIn(0f, 1f - doneFrac)
+											item(key = "tree:${tree.id}") {
 												Column(
 													modifier = Modifier
 														.fillMaxWidth()
 														.clip(shapes.lg)
-														.background(colors.bgLayer1)
-														.border(dshHairlineWidth(), colors.borderL2, shapes.lg)
+														.background(if (progress.overall.status == "done") colors.stateSuccessPrimary.copy(alpha = .04f) else colors.bgLayer1)
 														.padding(spacing.lg),
 													verticalArrangement = Arrangement.spacedBy(spacing.sm),
 												) {
@@ -1382,49 +1395,25 @@ internal fun NativeWorkspaceFilesOverlay(
 														horizontalArrangement = Arrangement.SpaceBetween,
 														verticalAlignment = Alignment.CenterVertically,
 													) {
-														BasicText(tree.title, style = typography.secondaryStrong13(colors.labelPrimary), modifier = Modifier.weight(1f))
+														BasicText("进度", style = typography.secondaryStrong13(colors.labelPrimary), modifier = Modifier.weight(1f))
 														BasicText(
-															text = String.format(Locale.US, "%.0f%%", doneFrac * 100f),
-															style = typography.microStrong11(colors.labelSecondary),
+															text = progress.label,
+															style = typography.display24(colors.labelPrimary),
 														)
 													}
-													if (tree.description.isNotBlank()) {
-														BasicText(tree.description, style = typography.caption12(colors.labelTertiary))
-													}
 													DshSegmentedTaskProgressBar(
-														doneFraction = doneFrac,
-														activeFraction = activeFrac,
+														doneFraction = progress.done.toFloat(),
+														activeFraction = progress.active.toFloat(),
+														blockedFraction = progress.blocked.toFloat(),
 														modifier = Modifier.fillMaxWidth(),
 													)
-													tree.tasks.forEach { task ->
-														val indent = if (task.parent != null) dims.treeIndentStep else spacing.zero
-														val dotColor = when (task.status) {
-															"done", "completed" -> colors.stateSuccessPrimary
-															"running", "in_progress" -> colors.stateBusinessPrimary
-															"blocked", "failed" -> colors.stateErrorPrimary
-															else -> colors.labelCaption
-														}
-														Row(
-															modifier = Modifier
-																.fillMaxWidth()
-																.padding(start = indent, top = spacing.xxs, bottom = spacing.xxs),
-															verticalAlignment = Alignment.CenterVertically,
-															horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-														) {
-															Box(
-																modifier = Modifier
-																	.size(dims.smallDotSize)
-																	.clip(CircleShape)
-																	.background(dotColor),
-															)
-															Column(modifier = Modifier.weight(1f)) {
-																BasicText(task.title, style = typography.caption12(colors.labelPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-																if (task.note.isNotBlank()) {
-																	BasicText(task.note, style = typography.micro11(colors.labelTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-																}
-															}
-														}
-													}
+													BasicText("${progress.completed}/${progress.count} 项任务已完成", style = typography.micro11(colors.labelSecondary))
+												}
+											}
+											items(rows, key = { "task:${tree.id}:${it.task.id}" }) { row ->
+												val id = row.task.id
+												NativeTimelineTaskRow(row, progress.byId.getValue(id), id in collapsed) {
+													collapsed = if (id in collapsed) collapsed - id else collapsed + id
 												}
 											}
 										}
@@ -1463,6 +1452,12 @@ internal fun NativeWorkspaceFilesOverlay(
 													}
 													report.uncertainties.forEach { item ->
 														BasicText("? $item", style = typography.caption12(colors.stateWarningPrimary))
+													}
+													if (report.userActions.isNotEmpty()) {
+														BasicText("你可以做的事", style = typography.captionStrong12(colors.labelPrimary))
+														report.userActions.forEach { action ->
+															BasicText("• $action", style = typography.caption12(colors.labelPrimary))
+														}
 													}
 												}
 											}
@@ -1633,6 +1628,45 @@ private fun DockStripTabChip(
 				DshCloseIcon(color = colors.labelTertiary, size = dims.iconXs)
 			}
 		}
+	}
+}
+
+@Composable
+private fun NativeTimelineTaskRow(row: NativeTaskRow, value: NativeTaskMeasure, collapsed: Boolean, toggle: () -> Unit) {
+	val colors = DshTheme.colors
+	val dims = DshTheme.dimensions
+	val spacing = DshTheme.spacing
+	val typography = DshTheme.typography
+	val tint = when (value.status) {
+		"done" -> colors.stateSuccessPrimary
+		"active" -> colors.stateBusinessPrimary
+		"blocked" -> colors.stateErrorPrimary
+		else -> colors.labelSecondary
+	}
+	Row(
+		modifier = Modifier.fillMaxWidth().then(if (row.group) Modifier.clickable(onClick = toggle) else Modifier)
+			.padding(start = dims.treeIndentStep * row.depth.coerceAtMost(5), top = spacing.xxs, bottom = spacing.xxs),
+		verticalAlignment = Alignment.CenterVertically,
+		horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+	) {
+		when {
+			row.group && collapsed -> DshChevronRightIcon(tint, dims.iconSm)
+			row.group -> DshChevronDownIcon(tint, dims.iconSm)
+			value.status == "done" -> DshCheckIcon(tint, dims.iconSm)
+			else -> Box(Modifier.size(dims.smallDotSize).clip(CircleShape).background(tint))
+		}
+		Column(Modifier.weight(1f)) {
+			BasicText(row.task.title, style = typography.secondary13(colors.labelPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+			Row(horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
+				BasicText(value.statusLabel, style = typography.micro11(tint), maxLines = 1)
+				if (row.task.note.isNotBlank()) BasicText(row.task.note, style = typography.micro11(colors.labelTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+			}
+		}
+		DshSegmentedTaskProgressBar(
+			doneFraction = value.done.toFloat(), activeFraction = value.active.toFloat(), blockedFraction = value.blocked.toFloat(),
+			modifier = Modifier.width(dims.filesHeaderHeight),
+		)
+		BasicText(value.label, style = typography.micro11(colors.labelTertiary))
 	}
 }
 

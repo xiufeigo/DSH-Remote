@@ -92,4 +92,37 @@ class NativeParityTest {
 		assertEquals("completed", merged.last().status)
 		assertEquals(320L, merged.last().endedAt)
 	}
+
+	private fun task(id: String, status: String, parent: String? = null, weight: Double = 1.0, units: Double = 0.0) =
+		NativeTimelineTask(id, parent, id, status = status, doneUnits = units, totalUnits = 5.0, timeShare = weight)
+
+	@Test fun partialLeafAndRetiredTasksHaveOfficialWeights() {
+		val progress = measureNativeTasks(listOf(task("a", "done"), task("b", "active", units = 3.0), task("c", "retired")))
+		assertEquals(.8, progress.done, .00001)
+		assertEquals(.2, progress.active, .00001)
+		assertEquals(1, progress.completed)
+		assertEquals(2, progress.count)
+		assertEquals("80.00%", progress.label)
+	}
+
+	@Test fun nestedWeightsApplyWithinSiblingsAndIgnoreRetiredSubtrees() {
+		val progress = measureNativeTasks(listOf(
+			task("g", "active", weight = 3.0), task("x", "done", "g", 5.0),
+			task("y", "blocked", "g", 5.0), task("z", "paused"), task("old", "retired"), task("child", "done", "old"),
+		))
+		assertEquals(.375, progress.done, .00001)
+		assertEquals(.375, progress.blocked, .00001)
+		assertEquals(3, progress.count)
+		assertEquals(.5, progress.byId.getValue("g").done, .00001)
+		assertEquals(listOf("g", "x", "y", "z"), progress.rows.map { it.task.id })
+	}
+
+	@Test fun unfinishedNeverRoundsUpAndInvalidGraphsTerminate() {
+		assertEquals("99.99%", measureNativeTasks(listOf(task("a", "active", units = 5.0))).label)
+		assertEquals("100.00%", measureNativeTasks(listOf(task("a", "done"))).label)
+		assertEquals(0, measureNativeTasks(listOf(task("a", "retired"))).count)
+		val invalid = listOf(task("x", "active", "y"), task("y", "blocked", "x"), task("z", "done", "missing"))
+		assertEquals(0, measureNativeTasks(invalid).count)
+		assertEquals("100.00%", measureNativeTasks(listOf(task("a", "done", weight = Double.NaN), task("a", "active"))).label)
+	}
 }
