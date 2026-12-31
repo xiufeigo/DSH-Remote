@@ -431,7 +431,7 @@ class NativeSessionsActivity : ComponentActivity() {
 				appearancePreferences.setLeftSidebarWidthDp(leftDp)
 				appearancePreferences.setRightPanelWidthDp(rightDp)
 			},
-			onToggleMobileDrawer = { mobileDrawerOpen = !mobileDrawerOpen },
+			onOpenMobileDrawer = { mobileDrawerOpen = true },
 			onDismissMobileDrawer = { mobileDrawerOpen = false },
 			onToggleServerPicker = {
 				serverSnapshot = loadNativeServerSnapshot(this@NativeSessionsActivity, conn.config.baseUrl.toString())

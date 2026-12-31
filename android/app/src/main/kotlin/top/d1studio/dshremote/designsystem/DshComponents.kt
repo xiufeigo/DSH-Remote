@@ -16,8 +16,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -58,6 +56,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -65,6 +64,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -82,6 +82,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -125,6 +126,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -1821,6 +1823,7 @@ fun DshTabletShellFrame(
 	leftSidebarCollapsedProvider: (() -> Boolean)? = null,
 	stabilizeCenterMinWidth: Dp? = null,
 	mobileDrawerOpen: Boolean = false,
+	onOpenMobileDrawer: () -> Unit = {},
 	onDismissMobileDrawer: () -> Unit = {},
 	rightPanel: (@Composable BoxScope.() -> Unit)? = null,
 	rightPanelOpen: Boolean = rightPanel != null,
@@ -1862,17 +1865,36 @@ fun DshTabletShellFrame(
 	val tappableBottomPx = WindowInsets.tappableElement.getBottom(density)
 	val navBottomDp = with(density) { navBottomPx.toDp() }
 
-	DshPopoverPortalHost(
-		modifier = modifier
-			.fillMaxSize()
-			.background(if (spec.tabletFrameEnabled) colors.sidebarFill else colors.bgBase)
-			// Exclude WindowInsets.ime so opening the soft keyboard never squeezes the 3-column shell!
-			.windowInsetsPadding(topAndHorizontalInsets),
-	) {
-		BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-		val viewportMaxWidth = maxWidth
-		val isTablet = viewportMaxWidth >= dims.drawerBreakpoint
-		val useFrames = isTablet && spec.tabletFrameEnabled
+	// Keep the original portal inset/coordinate space (including popup bounds), but choose its
+	// backdrop from the same inset-safe width used by the columns. The shell background remains
+	// outside the insets so landscape cutouts never expose a transparent strip.
+	val horizontalInsets = topAndHorizontalInsets.only(WindowInsetsSides.Horizontal)
+	val layoutDirection = LocalLayoutDirection.current
+	val topInsetPx = topAndHorizontalInsets.getTop(density)
+	val drawerDrag = remember { DshMobileDrawerDragState(mobileDrawerOpen) }
+	BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+		val availableWidthPx = dshShellAvailableWidthPx(
+			constraints.maxWidth,
+			horizontalInsets.getLeft(density, layoutDirection),
+			horizontalInsets.getRight(density, layoutDirection),
+		)
+		val availableWidthDp = with(density) { availableWidthPx.toDp() }
+		val shellPolicy = computeDshShellFramePolicy(availableWidthDp.value, dims.drawerBreakpoint.value, spec.tabletFrameEnabled)
+		val drawerMaxWidthDp = (availableWidthDp - 48.dp)
+			.coerceAtMost(dims.mobileDrawerMaxWidth)
+			.coerceAtLeast(0.dp)
+		val drawerWidthPx = with(density) { drawerMaxWidthDp.toPx() }
+		DshPopoverPortalHost(
+			modifier = Modifier
+				.fillMaxSize()
+				.background(if (shellPolicy.useFrames) colors.sidebarFill else colors.bgBase)
+				// Only the compact layout below follows the keyboard; tablet columns keep their height.
+				.windowInsetsPadding(topAndHorizontalInsets),
+		) {
+		Box(modifier = Modifier.fillMaxSize()) {
+		val viewportMaxWidth = availableWidthDp
+		val isTablet = shellPolicy.isTablet
+		val useFrames = shellPolicy.useFrames
 		val outerInset = if (useFrames) dims.tabletOuterInset else DshTheme.spacing.zero
 		val topInset = if (useFrames) dims.tabletTopInset else DshTheme.spacing.zero
 		val bottomInset = when {
@@ -1886,7 +1908,7 @@ fun DshTabletShellFrame(
 
 		if (isTablet) {
 			val requestedLeftCollapsed = leftSidebarCollapsedProvider?.invoke() ?: leftSidebarCollapsed
-			val innerWidthDp = (maxWidth - outerInset * 2).value.coerceAtLeast(0f)
+			val innerWidthDp = (viewportMaxWidth - outerInset * 2).value.coerceAtLeast(0f)
 			val closedCols = computeDshTabletColumns(
 				viewportDp = innerWidthDp,
 				leftCollapsed = requestedLeftCollapsed,
@@ -2499,6 +2521,22 @@ fun DshTabletShellFrame(
 			}
 			}
 		} else {
+			val systemGestureLeftPx = WindowInsets.systemGestures.getLeft(density, LocalLayoutDirection.current)
+			val drawerEdgeWidthPx = dshDrawerEdgeWidthPx(density.density, systemGestureLeftPx)
+			val drawerEnabled = leftSidebar != null && !(rightPanel != null && rightPanelOpen) &&
+				LocalDshPopoverPortal.current?.entries.isNullOrEmpty()
+			val openDrawer by rememberUpdatedState(onOpenMobileDrawer)
+			val dismissDrawer by rememberUpdatedState(onDismissMobileDrawer)
+			val drawerSwipeModifier = if (drawerEnabled) {
+				Modifier.pointerInput(mobileDrawerOpen, drawerWidthPx, drawerEdgeWidthPx) {
+					detectDshMobileDrawerGestures(drawerDrag, mobileDrawerOpen, drawerWidthPx, drawerEdgeWidthPx) {
+						if (it) openDrawer() else dismissDrawer()
+					}
+				}
+			} else Modifier
+			LaunchedEffect(mobileDrawerOpen, reducedMotion, drawerDrag.releases) {
+				drawerDrag.settle(mobileDrawerOpen, reducedMotion)
+			}
 			CompositionLocalProvider(
 				LocalDshLeftSidebarEffectiveCollapsed provides (if (leftSidebar == null) true else !mobileDrawerOpen),
 				LocalDshShellStableMaxCenterWidthPx provides 0,
@@ -2508,30 +2546,54 @@ fun DshTabletShellFrame(
 				modifier = Modifier
 					.fillMaxSize()
 					.background(colors.bgBase)
-					.padding(bottom = navBottomDp),
+					.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+					.imePadding()
+					.then(drawerSwipeModifier),
 			) {
 				mainContent()
-				if (leftSidebar != null && mobileDrawerOpen) {
-					Box(
-						modifier = Modifier
-							.fillMaxSize()
-							.background(colors.bgMask1)
-							.clickable(onClick = onDismissMobileDrawer)
-							.semantics { this.contentDescription = closeSidebarDesc },
-					)
-				}
 				if (leftSidebar != null) {
-					AnimatedVisibility(
-						visible = mobileDrawerOpen,
-						enter = if (reducedMotion) fadeIn(tween(0)) else slideInHorizontally(tween(200)) { -it },
-						exit = if (reducedMotion) fadeOut(tween(0)) else slideOutHorizontally(tween(180)) { -it },
-					) {
+					// Closed-state exclusion: only a vertically centered 200dp x 32dp segment
+					// at the physical left edge, never the full height or other back gestures.
+					if (drawerEnabled && !mobileDrawerOpen) {
 						Box(
 							modifier = Modifier
-								.widthIn(max = (viewportMaxWidth - 48.dp).coerceAtMost(dims.mobileDrawerMaxWidth))
+								.align(AbsoluteAlignment.CenterLeft)
+								.width(DshMobileDrawerMotion.EXCLUSION_WIDTH_DP.dp)
+								.height(DshMobileDrawerMotion.EXCLUSION_HEIGHT_DP.dp)
+								.systemGestureExclusion(),
+						)
+					}
+					if (mobileDrawerOpen || drawerDrag.visible) {
+						Box(
+							modifier = Modifier
+								.fillMaxSize()
+								.graphicsLayer { alpha = drawerDrag.progress }
+								.background(colors.bgMask1)
+								.then(
+									if (mobileDrawerOpen) {
+										Modifier
+											.clickable(onClick = onDismissMobileDrawer)
+											.semantics { this.contentDescription = closeSidebarDesc }
+									} else Modifier,
+								),
+						)
+						Box(
+							modifier = Modifier
+								.align(AbsoluteAlignment.TopLeft)
+								.width(drawerMaxWidthDp)
 								.fillMaxHeight()
+								.graphicsLayer {
+									val p = drawerDrag.progress
+									translationX = -drawerWidthPx * (1f - p)
+									alpha = if (p <= 0.001f) 0f else 1f
+								}
+								.then(if (!mobileDrawerOpen) Modifier.clearAndSetSemantics {} else Modifier)
 								.background(colors.sidebarFill)
-								.border(hairline, colors.borderL3),
+								.drawBehind {
+									val stroke = hairline.toPx()
+									val edge = size.width - stroke / 2f
+									drawLine(colors.borderL3, Offset(edge, 0f), Offset(edge, size.height), stroke)
+								},
 							content = { leftSidebar(false) },
 						)
 					}
@@ -2542,6 +2604,28 @@ fun DshTabletShellFrame(
 			}
 			}
 		}
+		}
+		}
+		if (!shellPolicy.isTablet && leftSidebar != null && topInsetPx > 0) {
+			// The portal keeps its original safe top coordinate space. This non-interactive strip
+			// paints only the status-bar region, reading progress in draw scope (no recomposition
+			// per frame), so drawer and scrim continue seamlessly above the content inset.
+			Box(
+				modifier = Modifier
+					.windowInsetsPadding(horizontalInsets)
+					.fillMaxWidth()
+					.height(with(density) { topInsetPx.toDp() })
+					.drawBehind {
+						val strip = dshDrawerStatusStrip(drawerDrag.progress, drawerWidthPx)
+						if (strip.maskAlpha > 0f) {
+							drawRect(color = colors.bgMask1, alpha = strip.maskAlpha)
+							val sidebarWidth = strip.sidebarWidthPx.coerceAtMost(size.width)
+							if (sidebarWidth > 0f) {
+								drawRect(color = colors.sidebarFill, size = Size(sidebarWidth, size.height))
+							}
+						}
+					},
+			)
 		}
 	}
 }

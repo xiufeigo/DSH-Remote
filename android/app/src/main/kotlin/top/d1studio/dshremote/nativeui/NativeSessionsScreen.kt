@@ -58,7 +58,7 @@ internal fun NativeWorkspaceShellScreen(
 	initialLeftWidthDp: Float? = null,
 	initialRightWidthDp: Float? = null,
 	onPaneWidthsChanged: (leftDp: Float?, rightDp: Float?) -> Unit = { _, _ -> },
-	onToggleMobileDrawer: () -> Unit,
+	onOpenMobileDrawer: () -> Unit,
 	onDismissMobileDrawer: () -> Unit,
 	onToggleServerPicker: () -> Unit,
 	onDismissServerPicker: () -> Unit,
@@ -424,6 +424,7 @@ internal fun NativeWorkspaceShellScreen(
 			null
 		},
 		mobileDrawerOpen = mobileDrawerOpen,
+		onOpenMobileDrawer = onOpenMobileDrawer,
 		onDismissMobileDrawer = onDismissMobileDrawer,
 		rightPanelExpanded = rightPanelExpanded,
 		initialLeftWidthDp = initialLeftWidthDp,
@@ -476,7 +477,7 @@ internal fun NativeWorkspaceShellScreen(
 		rightPanelOpen = isRightPanelOpen,
 	) {
 		val isCompact = LocalConfiguration.current.screenWidthDp < DshTheme.dimensions.drawerBreakpoint.value.toInt()
-		val toggleSidebarAction = if (isCompact) onToggleMobileDrawer else onOpenCollapsedLeftSidebar
+		val toggleSidebarAction = if (isCompact) onOpenMobileDrawer else onOpenCollapsedLeftSidebar
 		val headerNewSessionAction = if (isCompact) null else onHeaderNewSession
 		when (val pane = activeCenterPane) {
 			NativeCenterPane.Plugins -> {
