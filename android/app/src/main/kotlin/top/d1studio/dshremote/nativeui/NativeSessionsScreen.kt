@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +49,7 @@ internal fun NativeWorkspaceShellScreen(
 	serverPickerOpen: Boolean,
 	tunnelRunning: Boolean,
 	isConnectingServer: Boolean,
-	sidebarCollapsed: Boolean,
+	initialSidebarCollapsed: Boolean = false,
 	mobileDrawerOpen: Boolean,
 	activeSessionId: String?,
 	activeSessionTitle: String,
@@ -57,7 +58,6 @@ internal fun NativeWorkspaceShellScreen(
 	initialLeftWidthDp: Float? = null,
 	initialRightWidthDp: Float? = null,
 	onPaneWidthsChanged: (leftDp: Float?, rightDp: Float?) -> Unit = { _, _ -> },
-	onToggleSidebar: () -> Unit,
 	onToggleMobileDrawer: () -> Unit,
 	onDismissMobileDrawer: () -> Unit,
 	onToggleServerPicker: () -> Unit,
@@ -168,6 +168,8 @@ internal fun NativeWorkspaceShellScreen(
 	onToggleTimelineDock: () -> Unit = {},
 	onAddRightSidebarGuideTab: () -> Unit = {},
 	onOpenRightSidebarKind: (NativeRightTabKind, String?) -> Unit = { _, _ -> },
+	onLivePluginCatalogHarvested: (String) -> Unit = {},
+	onNavigateFromPluginToSession: (String) -> Unit = {},
 	onOpenWorkspaceFilePreview: (String) -> Unit,
 	onReloadWorkspaceFilePreview: (String) -> Unit = {},
 	onCloseWorkspaceFilePreview: () -> Unit,
@@ -217,6 +219,88 @@ internal fun NativeWorkspaceShellScreen(
 	}
 	val currentOnToggleWorkspaceFiles by rememberUpdatedState(onToggleWorkspaceFiles)
 	val currentOnSeedHeroDraft by rememberUpdatedState(onSeedHeroDraft)
+	val screenWidthDp = LocalConfiguration.current.screenWidthDp
+	val sidebarCollapsedState = rememberSaveable { mutableStateOf(initialSidebarCollapsed) }
+	val onToggleSidebar = remember(sidebarCollapsedState) {
+		{ sidebarCollapsedState.value = !sidebarCollapsedState.value }
+	}
+	val leftSidebarCollapsedProvider = remember(sidebarCollapsedState) {
+		{ sidebarCollapsedState.value }
+	}
+	val currentOnDismissMobileDrawer by rememberUpdatedState(onDismissMobileDrawer)
+	val currentOnNewSessionHero by rememberUpdatedState(onNewSessionHero)
+	val currentScreenWidthDp by rememberUpdatedState(screenWidthDp)
+	val currentOnFindTunnelProfile by rememberUpdatedState(onFindTunnelProfile)
+	val currentOnFindDirectNode by rememberUpdatedState(onFindDirectNode)
+	val currentOnOpenSession by rememberUpdatedState(onOpenSession)
+	val currentOnCreateSessionInWorkspace by rememberUpdatedState(onCreateSessionInWorkspace)
+	val onHeaderNewSession = remember {
+		{
+			rightPanelExpanded = false
+			activeCenterPane = NativeCenterPane.WORKSPACE
+			currentOnDismissMobileDrawer()
+			currentOnNewSessionHero()
+		}
+	}
+	val onSidebarOpenCenterPane = remember {
+		{ pane: NativeCenterPane ->
+			activeCenterPane = pane
+			currentOnDismissMobileDrawer()
+		}
+	}
+	val onSidebarAddServer = remember {
+		{ serverFormTarget = NativeServerFormTarget(isTunnel = true) }
+	}
+	val onSidebarEditServer = remember<(NativeServerEntry) -> Unit> {
+		{ entry: NativeServerEntry ->
+			if (entry.kind == NativeExistingSessionResolver.KIND_TUNNEL) {
+				currentOnFindTunnelProfile(entry.id)?.let { p ->
+					serverFormTarget = NativeServerFormTarget(isTunnel = true, tunnel = p)
+				}
+			} else {
+				currentOnFindDirectNode(entry.id)?.let { d ->
+					serverFormTarget = NativeServerFormTarget(isTunnel = false, direct = d)
+				}
+			}
+		}
+	}
+	val onSidebarPasteImport = remember { { pasteImportOpen = true } }
+	val onSidebarOpenSession = remember {
+		{ session: NativeSessionSummary ->
+			activeCenterPane = NativeCenterPane.WORKSPACE
+			currentOnDismissMobileDrawer()
+			currentOnOpenSession(session)
+		}
+	}
+	val onSidebarCreateSessionInWorkspace = remember {
+		{ cwd: String?, wsId: String? ->
+			activeCenterPane = NativeCenterPane.WORKSPACE
+			currentOnDismissMobileDrawer()
+			currentOnCreateSessionInWorkspace(cwd, wsId, null)
+		}
+	}
+	val onSidebarCreatePluginDraft = remember {
+		{ prompt: String ->
+			activeCenterPane = NativeCenterPane.WORKSPACE
+			currentOnDismissMobileDrawer()
+			currentOnSeedHeroDraft(prompt, "cordis")
+		}
+	}
+	val onOpenCollapsedLeftSidebar = remember(sidebarCollapsedState) {
+		{
+			val collapsedNow = sidebarCollapsedState.value
+			if (!collapsedNow && rightPanelOpenState.value) {
+				rightPanelExpanded = false
+				currentOnToggleWorkspaceFiles()
+			} else {
+				if (collapsedNow && rightPanelOpenState.value && currentScreenWidthDp < 1024) {
+					rightPanelExpanded = false
+					currentOnToggleWorkspaceFiles()
+				}
+				sidebarCollapsedState.value = !collapsedNow
+			}
+		}
+	}
 	val onCloseRightPanel = remember {
 		{
 			rightPanelExpanded = false
@@ -234,13 +318,13 @@ internal fun NativeWorkspaceShellScreen(
 		{ prompt: String ->
 			rightPanelExpanded = false
 			activeCenterPane = NativeCenterPane.WORKSPACE
-			currentOnSeedHeroDraft(prompt, "ptc")
+			currentOnSeedHeroDraft(prompt, "cordis")
 		}
 	}
 	val onRightJumpToSeq = remember { { seq: Long -> jumpToSeq = seq } }
 	val onConvJumpConsumed = remember { { jumpToSeq = null } }
 	val onConvBrowsePlugins = remember { { activeCenterPane = NativeCenterPane.PLUGINS } }
-	val onConvCreatePluginDraft = remember { { prompt: String -> currentOnSeedHeroDraft(prompt, "ptc") } }
+	val onConvCreatePluginDraft = remember { { prompt: String -> currentOnSeedHeroDraft(prompt, "cordis") } }
 	LaunchedEffect(isRightPanelOpen) {
 		if (isRightPanelOpen) rightPanelMounted = true
 	}
@@ -360,7 +444,12 @@ internal fun NativeWorkspaceShellScreen(
 		}
 
 	DshTabletShellFrame(
-		leftSidebarCollapsed = sidebarCollapsed,
+		leftSidebarCollapsedProvider = leftSidebarCollapsedProvider,
+		stabilizeCenterMinWidth = if (activeCenterPane == NativeCenterPane.WORKSPACE) {
+			DshTheme.dimensions.chatContentMaxWidth + DshTheme.spacing.section * 2
+		} else {
+			null
+		},
 		mobileDrawerOpen = mobileDrawerOpen,
 		onDismissMobileDrawer = onDismissMobileDrawer,
 		rightPanelExpanded = rightPanelExpanded,
@@ -378,31 +467,14 @@ internal fun NativeWorkspaceShellScreen(
 				activeCenterPane = activeCenterPane,
 				activeSessionId = activeSessionId,
 				onToggleCollapse = onToggleSidebar,
-				onNewSession = {
-					activeCenterPane = NativeCenterPane.WORKSPACE
-					onDismissMobileDrawer()
-					onNewSessionHero()
-				},
-				onOpenCenterPane = { pane ->
-					activeCenterPane = pane
-					onDismissMobileDrawer()
-				},
+				onNewSession = onHeaderNewSession,
+				onOpenCenterPane = onSidebarOpenCenterPane,
 				onToggleServerPicker = onToggleServerPicker,
 				onDismissServerPicker = onDismissServerPicker,
 				onSelectServer = onSelectServer,
-				onAddServer = { serverFormTarget = NativeServerFormTarget(isTunnel = true) },
-				onEditServer = { entry ->
-					if (entry.kind == NativeExistingSessionResolver.KIND_TUNNEL) {
-						onFindTunnelProfile(entry.id)?.let { p ->
-							serverFormTarget = NativeServerFormTarget(isTunnel = true, tunnel = p)
-						}
-					} else {
-						onFindDirectNode(entry.id)?.let { d ->
-							serverFormTarget = NativeServerFormTarget(isTunnel = false, direct = d)
-						}
-					}
-				},
-				onPasteImport = { pasteImportOpen = true },
+				onAddServer = onSidebarAddServer,
+				onEditServer = onSidebarEditServer,
+				onPasteImport = onSidebarPasteImport,
 				onStopTunnel = onStopTunnel,
 				onManageServers = onOpenConnectionSettings,
 				onOpenSettings = onOpenSettings,
@@ -410,16 +482,8 @@ internal fun NativeWorkspaceShellScreen(
 				onQueryChange = onQueryChange,
 				onSetArchiveFilter = onSetArchiveFilter,
 				onOpenDirectoryPicker = onToggleDirectoryBrowser,
-				onOpenSession = { session ->
-					activeCenterPane = NativeCenterPane.WORKSPACE
-					onDismissMobileDrawer()
-					onOpenSession(session)
-				},
-				onCreateSessionInWorkspace = { cwd, wsId ->
-					activeCenterPane = NativeCenterPane.WORKSPACE
-					onDismissMobileDrawer()
-					onCreateSessionInWorkspace(cwd, wsId, null)
-				},
+				onOpenSession = onSidebarOpenSession,
+				onCreateSessionInWorkspace = onSidebarCreateSessionInWorkspace,
 				onRenameWorkspace = onRenameWorkspace,
 				onDeleteWorkspace = onDeleteWorkspace,
 				onArchiveAllWorkspaceSessions = onArchiveAllWorkspaceSessions,
@@ -431,11 +495,7 @@ internal fun NativeWorkspaceShellScreen(
 				onSignOutAccount = onSignOutAccount,
 				unpinnedPanels = appearance.unpinnedSidebarPanels,
 				onSetPanelPinned = onSetSidebarPanelPinned,
-				onCreatePluginDraft = { prompt ->
-					activeCenterPane = NativeCenterPane.WORKSPACE
-					onDismissMobileDrawer()
-					onSeedHeroDraft(prompt, "ptc")
-				},
+				onCreatePluginDraft = onSidebarCreatePluginDraft,
 				onDismissAccountNotification = onDismissAccountNotification,
 			)
 		},
@@ -443,14 +503,16 @@ internal fun NativeWorkspaceShellScreen(
 		rightPanelOpen = isRightPanelOpen,
 	) {
 		val isCompact = LocalConfiguration.current.screenWidthDp < DshTheme.dimensions.drawerBreakpoint.value.toInt()
-		val showSidebarToggle = if (isCompact) !mobileDrawerOpen else sidebarCollapsed
-		val toggleSidebarAction = if (isCompact) onToggleMobileDrawer else onToggleSidebar
-		when (activeCenterPane) {
-			NativeCenterPane.PLUGINS -> {
+		val toggleSidebarAction = if (isCompact) onToggleMobileDrawer else onOpenCollapsedLeftSidebar
+		val headerNewSessionAction = if (isCompact) null else onHeaderNewSession
+		when (val pane = activeCenterPane) {
+			NativeCenterPane.Plugins -> {
 				NativePluginManagerPane(
 					state = state,
-					showSidebarToggle = showSidebarToggle,
+					showSidebarToggle = true,
 					onToggleSidebar = toggleSidebarAction,
+					onNewSession = headerNewSessionAction,
+					observeSidebarCollapse = true,
 					onLoadPlugins = onLoadPlugins,
 					onLoadBundleDetail = onLoadBundleDetail,
 					onToggleBundle = onTogglePluginBundle,
@@ -467,15 +529,61 @@ internal fun NativeWorkspaceShellScreen(
 					onMutateQuotaGateway = onMutateQuotaGateway,
 					onLoadAutoReviewSafeCalls = onLoadAutoReviewSafeCalls,
 					onSetAutoReviewSafeCalls = onSetAutoReviewSafeCalls,
+					connectionConfig = connectionConfig,
+					chatFontSizeSp = appearance.chatFontSizeSp,
+					onOpenExtensionPanel = { panel ->
+						activeCenterPane = NativeCenterPane.ExtensionPanel(
+							panelId = panel.panelId,
+							packageName = panel.packageName,
+							label = panel.label,
+							targetSessionId = activeSessionId,
+						)
+					},
+					onNavigateFromPluginToSession = { sid ->
+						activeCenterPane = NativeCenterPane.WORKSPACE
+						onNavigateFromPluginToSession(sid)
+					},
+					onLivePluginCatalogHarvested = onLivePluginCatalogHarvested,
 					onOpenSettings = onOpenSettings,
 					onOpenWebView = onOpenWebView,
 				)
 			}
-			NativeCenterPane.AUTOMATIONS -> {
+			is NativeCenterPane.ExtensionPanel -> {
+				if (connectionConfig != null) {
+					NativePluginWebIsland(
+						config = connectionConfig,
+						target = NativePluginIslandTarget.MainPanel(
+							panelId = pane.panelId,
+							packageName = pane.packageName,
+							label = pane.label,
+							sessionId = pane.targetSessionId ?: activeSessionId,
+						),
+						chatFontSizeSp = appearance.chatFontSizeSp,
+						onNavigateToSession = { sid ->
+							activeCenterPane = NativeCenterPane.Workspace
+							onNavigateFromPluginToSession(sid)
+						},
+						onLiveCatalogHarvested = onLivePluginCatalogHarvested,
+						onExit = { activeCenterPane = NativeCenterPane.Workspace },
+						onToggleLeftSidebar = toggleSidebarAction,
+						onNewSession = headerNewSessionAction,
+					)
+				} else {
+					Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+						NativeMessagePanel(
+							title = pane.label,
+							body = "当前连接未就绪，请先连接服务器后再打开该插件面板。",
+						)
+					}
+				}
+			}
+			NativeCenterPane.Automations -> {
 				NativeAutomationsPane(
 					state = state,
-					showSidebarToggle = showSidebarToggle,
+					showSidebarToggle = true,
 					onToggleSidebar = toggleSidebarAction,
+					onNewSession = headerNewSessionAction,
+					observeSidebarCollapse = true,
 					onLoadSchedules = onLoadSchedules,
 					onCreateSchedule = onCreateSchedule,
 					onEditSchedule = onEditSchedule,
@@ -489,17 +597,19 @@ internal fun NativeWorkspaceShellScreen(
 					},
 				)
 			}
-			NativeCenterPane.WORKSPACE -> {
+			NativeCenterPane.Workspace -> {
 				if (contentTimelineState != null && activeSessionId != null) {
 					NativeConversationPane(
 						fallbackTitle = activeSessionTitle.ifBlank { activeSessionId },
 						state = contentTimelineState,
 						appearance = appearance,
-						showSidebarToggle = showSidebarToggle,
+						showSidebarToggle = true,
 						rightbarOpenProvider = rightbarOpenProvider,
 						jumpToSeq = jumpToSeq,
 						onJumpConsumed = onConvJumpConsumed,
 						onToggleSidebar = toggleSidebarAction,
+						onNewSession = headerNewSessionAction,
+						observeSidebarCollapse = true,
 						onToggleRightbar = onToggleWorkspaceFiles,
 						onOpenFilePreview = onOpenWorkspaceFilePreview,
 						onSaveDelivery = onSaveWorkspaceFile,
@@ -539,12 +649,23 @@ internal fun NativeWorkspaceShellScreen(
 						onBrowsePlugins = onConvBrowsePlugins,
 						onCreatePluginDraft = onConvCreatePluginDraft,
 						queueActions = queueActions,
+						pluginUiCatalog = state.pluginUiCatalog,
+						onOpenExtensionPanelForSession = { panel, sid ->
+							activeCenterPane = NativeCenterPane.ExtensionPanel(
+								panelId = panel.panelId,
+								packageName = panel.packageName,
+								label = panel.label,
+								targetSessionId = sid,
+							)
+						},
 					)
 				} else {
 					NativeHeroPane(
 						state = state,
-						showSidebarToggle = showSidebarToggle,
+						showSidebarToggle = true,
 						onToggleSidebar = toggleSidebarAction,
+						onNewSession = headerNewSessionAction,
+						observeSidebarCollapse = true,
 						onOpenDirectoryPicker = onToggleDirectoryBrowser,
 						onHeroSend = onHeroSend,
 						onHeroModelSelect = onHeroModelSelect,

@@ -63,6 +63,7 @@ import top.d1studio.dshremote.designsystem.DshClockIcon
 import top.d1studio.dshremote.designsystem.DshCloseFillIcon
 import top.d1studio.dshremote.designsystem.DshCloseIcon
 import top.d1studio.dshremote.designsystem.DshCopyIcon
+import top.d1studio.dshremote.designsystem.DshDynamicPluginSvgIcon
 import top.d1studio.dshremote.designsystem.DshEditIcon
 import top.d1studio.dshremote.designsystem.DshFolderIcon
 import top.d1studio.dshremote.designsystem.DshFolderOpenIcon
@@ -94,10 +95,22 @@ import top.d1studio.dshremote.designsystem.DshWarningIcon
 import top.d1studio.dshremote.designsystem.DshWhaleLogo
 import top.d1studio.dshremote.designsystem.dshHairlineWidth
 
-internal enum class NativeCenterPane {
-	WORKSPACE,
-	PLUGINS,
-	AUTOMATIONS,
+internal sealed interface NativeCenterPane {
+	data object Workspace : NativeCenterPane
+	data object Plugins : NativeCenterPane
+	data object Automations : NativeCenterPane
+	data class ExtensionPanel(
+		val panelId: String,
+		val packageName: String,
+		val label: String,
+		val targetSessionId: String? = null,
+	) : NativeCenterPane
+
+	companion object {
+		val WORKSPACE: NativeCenterPane = Workspace
+		val PLUGINS: NativeCenterPane = Plugins
+		val AUTOMATIONS: NativeCenterPane = Automations
+	}
 }
 
 private data class RenameDialogTarget(
@@ -188,259 +201,34 @@ internal fun NativeSidebarPane(
 	}
 
 	if (collapsed) {
-		Column(
-			modifier = Modifier
-				.fillMaxWidth()
-				.fillMaxHeight()
-				.background(colors.sidebarFill)
-				.padding(
-					top = dims.railTopPad,
-					bottom = dims.railBottomPad,
-					start = dims.railHorizPad,
-					end = dims.railHorizPad,
-				),
-			horizontalAlignment = Alignment.CenterHorizontally,
-			verticalArrangement = Arrangement.spacedBy(dims.railItemGap),
-		) {
-			// Single whale expand button (no duplicate whale + toggle)
-			Box(
-				modifier = Modifier
-					.size(dims.sidebarRailButtonSize)
-					.clip(shapes.md)
-					.clickable(onClick = onToggleCollapse)
-					.semantics {
-						role = Role.Button
-						contentDescription = "打开侧边栏"
-					},
-				contentAlignment = Alignment.Center,
-			) {
-				DshWhaleLogo(size = dims.iconBrandWidth, color = colors.labelPrimary)
-			}
-			Box(
-				modifier = Modifier
-					.size(dims.sidebarRailButtonSize)
-					.clip(shapes.md)
-					.clickable(onClick = onNewSession)
-					.semantics {
-						role = Role.Button
-						contentDescription = NativeStrings.newSession
-					},
-				contentAlignment = Alignment.Center,
-			) {
-				DshNewChatIcon(color = colors.labelPrimary, size = dims.iconLg)
-			}
-			Box {
-				Box(
-					modifier = Modifier
-						.size(dims.sidebarRailButtonSize)
-						.clip(shapes.md)
-						.clickable(onClick = onToggleServerPicker)
-						.semantics {
-							role = Role.Button
-							contentDescription = NativeStrings.switchServer
-						},
-					contentAlignment = Alignment.Center,
-				) {
-					DshStatusDot(
-						color = when {
-							state.errorCode != null -> colors.stateErrorPrimary
-							isConnectingServer -> colors.stateWarningPrimary
-							else -> colors.stateSuccessPrimary
-						},
-						size = dims.statusDotSize,
-					)
-				}
-				DshAnchoredPopover(
-					expanded = serverPickerOpen,
-					onDismissRequest = onDismissServerPicker,
-					width = dims.popoverCompactWidth,
-				) {
-					DshMenuSectionHeader(NativeStrings.switchServer)
-					serverSnapshot.entries.forEach { entry ->
-						DshMenuRow(
-							label = entry.name,
-							subtitle = entry.detail,
-							selected = entry.isCurrent,
-							enabled = entry.enabled,
-							onClick = {
-								onDismissServerPicker()
-								onSelectServer(entry)
-							},
-						)
-					}
-					DshMenuDivider()
-					DshMenuRow(label = "添加服务器", leadingIcon = { DshPlusIcon(it, dims.iconSm) }, onClick = {
-						onDismissServerPicker()
-						onAddServer()
-					})
-					DshMenuRow(label = "服务器管理…", leadingIcon = { DshSettingsIcon(it, dims.iconSm) }, onClick = {
-						onDismissServerPicker()
-						onManageServers()
-					})
-				}
-			}
-			if ("plugins" !in unpinnedPanels) {
-				Box(
-					modifier = Modifier
-						.size(dims.sidebarRailButtonSize)
-						.clip(shapes.md)
-						.background(if (activeCenterPane == NativeCenterPane.PLUGINS) colors.interactiveBgHover else colors.transparent)
-						.clickable { onOpenCenterPane(NativeCenterPane.PLUGINS) }
-						.semantics {
-							role = Role.Button
-							contentDescription = "插件"
-						},
-					contentAlignment = Alignment.Center,
-				) {
-					DshPluginPinwheelIcon(color = colors.labelPrimary, size = dims.iconLg)
-				}
-			}
-			if ("automations" !in unpinnedPanels) {
-				Box(
-					modifier = Modifier
-						.size(dims.sidebarRailButtonSize)
-						.clip(shapes.md)
-						.background(if (activeCenterPane == NativeCenterPane.AUTOMATIONS) colors.interactiveBgHover else colors.transparent)
-						.clickable { onOpenCenterPane(NativeCenterPane.AUTOMATIONS) }
-						.semantics {
-							role = Role.Button
-							contentDescription = "自动化任务"
-						},
-					contentAlignment = Alignment.Center,
-				) {
-					DshClockIcon(color = colors.labelPrimary, size = dims.iconLg)
-				}
-			}
-			Box {
-				var railMoreOpen by remember { mutableStateOf(false) }
-				Box(
-					modifier = Modifier
-						.size(dims.sidebarRailButtonSize)
-						.clip(shapes.md)
-						.clickable { railMoreOpen = true }
-						.semantics {
-							role = Role.Button
-							contentDescription = "更多"
-						},
-					contentAlignment = Alignment.Center,
-				) {
-					DshAppsAddIcon(color = colors.labelPrimary, size = dims.iconLg)
-				}
-				DshAnchoredPopover(
-					expanded = railMoreOpen,
-					onDismissRequest = { railMoreOpen = false },
-					width = dims.popoverNarrowWidth,
-				) {
-					if ("plugins" in unpinnedPanels) {
-						DshMenuRow(
-							label = "插件",
-							leadingIcon = { DshPluginPinwheelIcon(it, dims.iconSm) },
-							onClick = { railMoreOpen = false; onOpenCenterPane(NativeCenterPane.PLUGINS) },
-						)
-					}
-					if ("automations" in unpinnedPanels) {
-						DshMenuRow(
-							label = "自动化任务",
-							leadingIcon = { DshClockIcon(it, dims.iconSm) },
-							onClick = { railMoreOpen = false; onOpenCenterPane(NativeCenterPane.AUTOMATIONS) },
-						)
-					}
-					if (unpinnedPanels.isNotEmpty()) DshMenuDivider()
-					DshMenuRow(
-						label = "浏览更多插件",
-						leadingIcon = { DshPluginPinwheelIcon(it, dims.iconSm) },
-						onClick = { railMoreOpen = false; onOpenCenterPane(NativeCenterPane.PLUGINS) },
-					)
-					DshMenuRow(
-						label = "创建你的插件",
-						leadingIcon = { DshPlusIcon(it, dims.iconSm) },
-						onClick = { railMoreOpen = false; onCreatePluginDraft("创建一个带左侧栏入口的 DSH 插件。") },
-					)
-				}
-			}
-			Box(
-				modifier = Modifier
-					.size(dims.sidebarRailButtonSize)
-					.clip(shapes.md)
-					.clickable(onClick = onOpenDirectoryPicker)
-					.semantics {
-						role = Role.Button
-						contentDescription = "添加工作区"
-					},
-				contentAlignment = Alignment.Center,
-			) {
-				DshProjectAddIcon(color = colors.labelPrimary, size = dims.iconLg)
-			}
-			Box(
-				modifier = Modifier
-					.size(dims.sidebarRailButtonSize)
-					.clip(shapes.md)
-					.clickable {
-						pendingSearchExpand = true
-						onToggleCollapse()
-					}
-					.semantics {
-						role = Role.Button
-						contentDescription = "搜索会话"
-					},
-				contentAlignment = Alignment.Center,
-			) {
-				DshSearchIcon(color = colors.labelPrimary, size = dims.iconLg)
-			}
-			Spacer(Modifier.weight(1f))
-			Box {
-				Box(
-					modifier = Modifier
-						.size(dims.sidebarRailButtonSize)
-						.clip(shapes.md)
-						.clickable { railAccountMenuOpen = true }
-						.semantics {
-							role = Role.Button
-							contentDescription = "账号与设置"
-						},
-					contentAlignment = Alignment.Center,
-				) {
-					Box(
-						modifier = Modifier
-							.size(dims.avatarCircleSize)
-							.clip(CircleShape)
-							.background(colors.selectorBg),
-						contentAlignment = Alignment.Center,
-					) {
-						if (profileName != null) {
-							BasicText(
-								text = profileName.first().uppercase(),
-								style = typography.microStrong11(colors.labelPrimary),
-							)
-						} else {
-							DshUserIcon(color = colors.labelPrimary, size = dims.iconSm)
-						}
-					}
-				}
-				DshAnchoredPopover(
-					expanded = railAccountMenuOpen,
-					onDismissRequest = { railAccountMenuOpen = false },
-					width = dims.popoverNarrowWidth,
-					preferAbove = true,
-				) {
-					DshMenuRow(label = "设置", leadingIcon = { DshSettingsIcon(it, dims.iconSm) }, onClick = {
-						railAccountMenuOpen = false
-						onOpenSettings()
-					})
-					DshMenuRow(label = "服务器管理", leadingIcon = { DshServerIcon(it, dims.iconSm) }, onClick = {
-						railAccountMenuOpen = false
-						onManageServers()
-					})
-					if (signedIn) {
-						DshMenuDivider()
-						DshMenuRow(label = "退出登录", destructive = true, onClick = {
-							railAccountMenuOpen = false
-							signOutConfirmOpen = true
-						})
-					}
-				}
-			}
-		}
+		CollapsedSidebarRail(
+			state = state,
+			serverSnapshot = serverSnapshot,
+			serverPickerOpen = serverPickerOpen,
+			isConnectingServer = isConnectingServer,
+			activeCenterPane = activeCenterPane,
+			signedIn = signedIn,
+			profileName = profileName,
+			unpinnedPanels = unpinnedPanels,
+			railAccountMenuOpen = railAccountMenuOpen,
+			onRailAccountMenuOpenChange = { railAccountMenuOpen = it },
+			onToggleCollapse = onToggleCollapse,
+			onNewSession = onNewSession,
+			onOpenCenterPane = onOpenCenterPane,
+			onToggleServerPicker = onToggleServerPicker,
+			onDismissServerPicker = onDismissServerPicker,
+			onSelectServer = onSelectServer,
+			onAddServer = onAddServer,
+			onManageServers = onManageServers,
+			onOpenSettings = onOpenSettings,
+			onOpenDirectoryPicker = onOpenDirectoryPicker,
+			onExpandForSearch = {
+				pendingSearchExpand = true
+				onToggleCollapse()
+			},
+			onRequestSignOut = { signOutConfirmOpen = true },
+			onCreatePluginDraft = onCreatePluginDraft,
+		)
 		return
 	}
 
@@ -605,7 +393,7 @@ internal fun NativeSidebarPane(
 				verticalAlignment = Alignment.CenterVertically,
 				horizontalArrangement = Arrangement.SpaceBetween,
 			) {
-				DshBrandHeader()
+				DshBrandHeader(modifier = Modifier.clickable(onClickLabel = "新会话", onClick = onNewSession))
 				DshIconButton(
 					contentDesc = NativeStrings.collapseSidebar,
 					onClick = onToggleCollapse,
@@ -659,107 +447,16 @@ internal fun NativeSidebarPane(
 
 			Spacer(Modifier.height(spacing.md))
 
-			Column(
-				modifier = Modifier.padding(horizontal = dims.sidebarRowOuterInset),
-				verticalArrangement = Arrangement.spacedBy(spacing.xxs),
-			) {
-				if ("plugins" !in unpinnedPanels) {
-					SidebarNavRow(
-						label = "插件",
-						selected = activeCenterPane == NativeCenterPane.PLUGINS,
-						icon = { tint -> DshPluginPinwheelIcon(tint, dims.iconMd) },
-						onClick = { onOpenCenterPane(NativeCenterPane.PLUGINS) },
-					)
-				}
-				if ("automations" !in unpinnedPanels) {
-					SidebarNavRow(
-						label = "自动化任务",
-						selected = activeCenterPane == NativeCenterPane.AUTOMATIONS,
-						icon = { tint -> DshClockIcon(tint, dims.iconMd) },
-						onClick = { onOpenCenterPane(NativeCenterPane.AUTOMATIONS) },
-					)
-				}
-				Box {
-					SidebarNavRow(
-						label = "更多",
-						selected = panelMoreMenuOpen,
-						icon = { tint -> DshAppsAddIcon(tint, dims.iconMd) },
-						onClick = { panelMoreMenuOpen = true },
-					)
-					DshAnchoredPopover(
-						expanded = panelMoreMenuOpen,
-						onDismissRequest = { panelMoreMenuOpen = false },
-						width = dims.popoverNarrowWidth,
-					) {
-						val showUnpinnedPlugins = "plugins" in unpinnedPanels
-						val showUnpinnedAuto = "automations" in unpinnedPanels
-						if (showUnpinnedPlugins) {
-							DshMenuRow(
-								label = "插件",
-								selected = activeCenterPane == NativeCenterPane.PLUGINS,
-								leadingIcon = { DshPluginPinwheelIcon(it, dims.iconSm) },
-								trailing = {
-									DshIconButton(
-										contentDesc = "固定到左侧栏",
-										onClick = { panelMoreMenuOpen = false; onSetPanelPinned("plugins", true) },
-										tint = colors.labelTertiary,
-										iconSize = dims.iconXs,
-										containerSize = dims.codeToolbarIconButtonSize,
-									) { tint, size -> DshPinIcon(tint, size, filled = false) }
-								},
-								onClick = { panelMoreMenuOpen = false; onOpenCenterPane(NativeCenterPane.PLUGINS) },
-							)
-						}
-						if (showUnpinnedAuto) {
-							DshMenuRow(
-								label = "自动化任务",
-								selected = activeCenterPane == NativeCenterPane.AUTOMATIONS,
-								leadingIcon = { DshClockIcon(it, dims.iconSm) },
-								trailing = {
-									DshIconButton(
-										contentDesc = "固定到左侧栏",
-										onClick = { panelMoreMenuOpen = false; onSetPanelPinned("automations", true) },
-										tint = colors.labelTertiary,
-										iconSize = dims.iconXs,
-										containerSize = dims.codeToolbarIconButtonSize,
-									) { tint, size -> DshPinIcon(tint, size, filled = false) }
-								},
-								onClick = { panelMoreMenuOpen = false; onOpenCenterPane(NativeCenterPane.AUTOMATIONS) },
-							)
-						}
-						if (showUnpinnedPlugins || showUnpinnedAuto) {
-							DshMenuDivider()
-						}
-						DshMenuRow(
-							label = "浏览更多插件",
-							leadingIcon = { DshPluginPinwheelIcon(it, dims.iconSm) },
-							onClick = {
-								panelMoreMenuOpen = false
-								onOpenCenterPane(NativeCenterPane.PLUGINS)
-							},
-						)
-						DshMenuRow(
-							label = "创建你的插件",
-							leadingIcon = { DshPlusIcon(it, dims.iconSm) },
-							onClick = {
-								panelMoreMenuOpen = false
-								onCreatePluginDraft("创建一个带左侧栏入口的 DSH 插件。")
-							},
-						)
-						if (!showUnpinnedAuto) {
-							DshMenuDivider()
-							DshMenuRow(
-								label = "取消固定自动化任务",
-								leadingIcon = { DshPinIcon(it, dims.iconSm, filled = true) },
-								onClick = {
-									panelMoreMenuOpen = false
-									onSetPanelPinned("automations", false)
-								},
-							)
-						}
-					}
-				}
-			}
+			ExpandedSidebarPanelsSection(
+				extensionPanels = state.pluginUiCatalog.sidebarPanels,
+				activeCenterPane = activeCenterPane,
+				unpinnedPanels = unpinnedPanels,
+				panelMoreMenuOpen = panelMoreMenuOpen,
+				onPanelMoreMenuOpenChange = { panelMoreMenuOpen = it },
+				onOpenCenterPane = onOpenCenterPane,
+				onSetPanelPinned = onSetPanelPinned,
+				onCreatePluginDraft = onCreatePluginDraft,
+			)
 
 			Spacer(Modifier.height(spacing.sm))
 
@@ -1466,3 +1163,523 @@ private fun formatCompactAge(raw: String?): String? {
 }
 
 private const val MAX_VISIBLE_SESSIONS_PER_GROUP = 5
+
+@Composable
+private fun CollapsedSidebarRail(
+	state: NativeSessionsUiState,
+	serverSnapshot: NativeServerSnapshot,
+	serverPickerOpen: Boolean,
+	isConnectingServer: Boolean,
+	activeCenterPane: NativeCenterPane,
+	signedIn: Boolean,
+	profileName: String?,
+	unpinnedPanels: Set<String>,
+	railAccountMenuOpen: Boolean,
+	onRailAccountMenuOpenChange: (Boolean) -> Unit,
+	onToggleCollapse: () -> Unit,
+	onNewSession: () -> Unit,
+	onOpenCenterPane: (NativeCenterPane) -> Unit,
+	onToggleServerPicker: () -> Unit,
+	onDismissServerPicker: () -> Unit,
+	onSelectServer: (NativeServerEntry) -> Unit,
+	onAddServer: () -> Unit,
+	onManageServers: () -> Unit,
+	onOpenSettings: () -> Unit,
+	onOpenDirectoryPicker: () -> Unit,
+	onExpandForSearch: () -> Unit,
+	onRequestSignOut: () -> Unit,
+	onCreatePluginDraft: (String) -> Unit,
+) {
+	val colors = DshTheme.colors
+	val dims = DshTheme.dimensions
+	val shapes = DshTheme.shapes
+	val typography = DshTheme.typography
+	Column(
+		modifier = Modifier
+			.fillMaxWidth()
+			.fillMaxHeight()
+			.background(colors.sidebarFill)
+			.padding(
+				top = dims.railTopPad,
+				bottom = dims.railBottomPad,
+				start = dims.railHorizPad,
+				end = dims.railHorizPad,
+			),
+		horizontalAlignment = Alignment.CenterHorizontally,
+		verticalArrangement = Arrangement.spacedBy(dims.railItemGap),
+	) {
+		Box(
+			modifier = Modifier
+				.size(dims.sidebarRailButtonSize)
+				.clip(shapes.md)
+				.clickable(onClick = onToggleCollapse)
+				.semantics {
+					role = Role.Button
+					contentDescription = "打开侧边栏"
+				},
+			contentAlignment = Alignment.Center,
+		) {
+			DshWhaleLogo(size = dims.iconBrandWidth, color = colors.labelPrimary)
+		}
+		Box(
+			modifier = Modifier
+				.size(dims.sidebarRailButtonSize)
+				.clip(shapes.md)
+				.clickable(onClick = onNewSession)
+				.semantics {
+					role = Role.Button
+					contentDescription = NativeStrings.newSession
+				},
+			contentAlignment = Alignment.Center,
+		) {
+			DshNewChatIcon(color = colors.labelPrimary, size = dims.iconLg)
+		}
+		Box {
+			Box(
+				modifier = Modifier
+					.size(dims.sidebarRailButtonSize)
+					.clip(shapes.md)
+					.clickable(onClick = onToggleServerPicker)
+					.semantics {
+						role = Role.Button
+						contentDescription = NativeStrings.switchServer
+					},
+				contentAlignment = Alignment.Center,
+			) {
+				DshStatusDot(
+					color = when {
+						state.errorCode != null -> colors.stateErrorPrimary
+						isConnectingServer -> colors.stateWarningPrimary
+						else -> colors.stateSuccessPrimary
+					},
+					size = dims.statusDotSize,
+				)
+			}
+			DshAnchoredPopover(
+				expanded = serverPickerOpen,
+				onDismissRequest = onDismissServerPicker,
+				width = dims.popoverCompactWidth,
+			) {
+				DshMenuSectionHeader(NativeStrings.switchServer)
+				serverSnapshot.entries.forEach { entry ->
+					DshMenuRow(
+						label = entry.name,
+						subtitle = entry.detail,
+						selected = entry.isCurrent,
+						enabled = entry.enabled,
+						onClick = {
+							onDismissServerPicker()
+							onSelectServer(entry)
+						},
+					)
+				}
+				DshMenuDivider()
+				DshMenuRow(label = "添加服务器", leadingIcon = { DshPlusIcon(it, dims.iconSm) }, onClick = {
+					onDismissServerPicker()
+					onAddServer()
+				})
+				DshMenuRow(label = "服务器管理…", leadingIcon = { DshSettingsIcon(it, dims.iconSm) }, onClick = {
+					onDismissServerPicker()
+					onManageServers()
+				})
+			}
+		}
+		if ("plugins" !in unpinnedPanels) {
+			Box(
+				modifier = Modifier
+					.size(dims.sidebarRailButtonSize)
+					.clip(shapes.md)
+					.background(if (activeCenterPane == NativeCenterPane.PLUGINS) colors.interactiveBgHover else colors.transparent)
+					.clickable { onOpenCenterPane(NativeCenterPane.PLUGINS) }
+					.semantics {
+						role = Role.Button
+						contentDescription = "插件"
+					},
+				contentAlignment = Alignment.Center,
+			) {
+				DshPluginPinwheelIcon(color = colors.labelPrimary, size = dims.iconLg)
+			}
+		}
+		if ("automations" !in unpinnedPanels) {
+			Box(
+				modifier = Modifier
+					.size(dims.sidebarRailButtonSize)
+					.clip(shapes.md)
+					.background(if (activeCenterPane == NativeCenterPane.AUTOMATIONS) colors.interactiveBgHover else colors.transparent)
+					.clickable { onOpenCenterPane(NativeCenterPane.AUTOMATIONS) }
+					.semantics {
+						role = Role.Button
+						contentDescription = "自动化任务"
+					},
+				contentAlignment = Alignment.Center,
+			) {
+				DshClockIcon(color = colors.labelPrimary, size = dims.iconLg)
+			}
+		}
+		state.pluginUiCatalog.sidebarPanels.forEach { panel ->
+			if (panel.panelId !in unpinnedPanels) {
+				val selected = (activeCenterPane as? NativeCenterPane.ExtensionPanel)?.panelId == panel.panelId
+				Box(
+					modifier = Modifier
+						.size(dims.sidebarRailButtonSize)
+						.clip(shapes.md)
+						.background(if (selected) colors.interactiveBgHover else colors.transparent)
+						.clickable {
+							onOpenCenterPane(
+								NativeCenterPane.ExtensionPanel(
+									panelId = panel.panelId,
+									packageName = panel.packageName,
+									label = panel.label,
+								),
+							)
+						}
+						.semantics {
+							role = Role.Button
+							contentDescription = panel.label
+						},
+					contentAlignment = Alignment.Center,
+				) {
+					DshDynamicPluginSvgIcon(
+						svgMarkup = panel.svgMarkup,
+						tint = colors.labelPrimary,
+						size = dims.iconLg,
+						selected = selected,
+					)
+				}
+			}
+		}
+		Box {
+			var railMoreOpen by remember { mutableStateOf(false) }
+			Box(
+				modifier = Modifier
+					.size(dims.sidebarRailButtonSize)
+					.clip(shapes.md)
+					.clickable { railMoreOpen = true }
+					.semantics {
+						role = Role.Button
+						contentDescription = "更多"
+					},
+				contentAlignment = Alignment.Center,
+			) {
+				DshAppsAddIcon(color = colors.labelPrimary, size = dims.iconLg)
+			}
+			DshAnchoredPopover(
+				expanded = railMoreOpen,
+				onDismissRequest = { railMoreOpen = false },
+				width = dims.popoverNarrowWidth,
+			) {
+				if ("plugins" in unpinnedPanels) {
+					DshMenuRow(
+						label = "插件",
+						leadingIcon = { DshPluginPinwheelIcon(it, dims.iconSm) },
+						onClick = { railMoreOpen = false; onOpenCenterPane(NativeCenterPane.PLUGINS) },
+					)
+				}
+				if ("automations" in unpinnedPanels) {
+					DshMenuRow(
+						label = "自动化任务",
+						leadingIcon = { DshClockIcon(it, dims.iconSm) },
+						onClick = { railMoreOpen = false; onOpenCenterPane(NativeCenterPane.AUTOMATIONS) },
+					)
+				}
+				state.pluginUiCatalog.sidebarPanels.forEach { panel ->
+					if (panel.panelId in unpinnedPanels) {
+						DshMenuRow(
+							label = panel.label,
+							leadingIcon = {
+								DshDynamicPluginSvgIcon(
+									svgMarkup = panel.svgMarkup,
+									tint = it,
+									size = dims.iconSm,
+								)
+							},
+							onClick = {
+								railMoreOpen = false
+								onOpenCenterPane(
+									NativeCenterPane.ExtensionPanel(
+										panelId = panel.panelId,
+										packageName = panel.packageName,
+										label = panel.label,
+									),
+								)
+							},
+						)
+					}
+				}
+				if (unpinnedPanels.isNotEmpty()) DshMenuDivider()
+				DshMenuRow(
+					label = "浏览更多插件",
+					leadingIcon = { DshPluginPinwheelIcon(it, dims.iconSm) },
+					onClick = { railMoreOpen = false; onOpenCenterPane(NativeCenterPane.PLUGINS) },
+				)
+				DshMenuRow(
+					label = "创建你的插件",
+					leadingIcon = { DshPlusIcon(it, dims.iconSm) },
+					onClick = { railMoreOpen = false; onCreatePluginDraft("创建一个带左侧栏入口的 DSH 插件。") },
+				)
+			}
+		}
+		Box(
+			modifier = Modifier
+				.size(dims.sidebarRailButtonSize)
+				.clip(shapes.md)
+				.clickable(onClick = onOpenDirectoryPicker)
+				.semantics {
+					role = Role.Button
+					contentDescription = "添加工作区"
+				},
+			contentAlignment = Alignment.Center,
+		) {
+			DshProjectAddIcon(color = colors.labelPrimary, size = dims.iconLg)
+		}
+		Box(
+			modifier = Modifier
+				.size(dims.sidebarRailButtonSize)
+				.clip(shapes.md)
+				.clickable(onClick = onExpandForSearch)
+				.semantics {
+					role = Role.Button
+					contentDescription = "搜索会话"
+				},
+			contentAlignment = Alignment.Center,
+		) {
+			DshSearchIcon(color = colors.labelPrimary, size = dims.iconLg)
+		}
+		Spacer(Modifier.weight(1f))
+		Box {
+			Box(
+				modifier = Modifier
+					.size(dims.sidebarRailButtonSize)
+					.clip(shapes.md)
+					.clickable { onRailAccountMenuOpenChange(true) }
+					.semantics {
+						role = Role.Button
+						contentDescription = "账号与设置"
+					},
+				contentAlignment = Alignment.Center,
+			) {
+				Box(
+					modifier = Modifier
+						.size(dims.avatarCircleSize)
+						.clip(CircleShape)
+						.background(colors.selectorBg),
+					contentAlignment = Alignment.Center,
+				) {
+					if (profileName != null) {
+						BasicText(
+							text = profileName.first().uppercase(),
+							style = typography.microStrong11(colors.labelPrimary),
+						)
+					} else {
+						DshUserIcon(color = colors.labelPrimary, size = dims.iconSm)
+					}
+				}
+			}
+			DshAnchoredPopover(
+				expanded = railAccountMenuOpen,
+				onDismissRequest = { onRailAccountMenuOpenChange(false) },
+				width = dims.popoverNarrowWidth,
+				preferAbove = true,
+			) {
+				DshMenuRow(label = "设置", leadingIcon = { DshSettingsIcon(it, dims.iconSm) }, onClick = {
+					onRailAccountMenuOpenChange(false)
+					onOpenSettings()
+				})
+				DshMenuRow(label = "服务器管理", leadingIcon = { DshServerIcon(it, dims.iconSm) }, onClick = {
+					onRailAccountMenuOpenChange(false)
+					onManageServers()
+				})
+				if (signedIn) {
+					DshMenuDivider()
+					DshMenuRow(label = "退出登录", destructive = true, onClick = {
+						onRailAccountMenuOpenChange(false)
+						onRequestSignOut()
+					})
+				}
+			}
+		}
+	}
+}
+
+@Composable
+private fun ExpandedSidebarPanelsSection(
+	extensionPanels: List<NativePluginSidebarPanel>,
+	activeCenterPane: NativeCenterPane,
+	unpinnedPanels: Set<String>,
+	panelMoreMenuOpen: Boolean,
+	onPanelMoreMenuOpenChange: (Boolean) -> Unit,
+	onOpenCenterPane: (NativeCenterPane) -> Unit,
+	onSetPanelPinned: (String, Boolean) -> Unit,
+	onCreatePluginDraft: (String) -> Unit,
+) {
+	val colors = DshTheme.colors
+	val spacing = DshTheme.spacing
+	val dims = DshTheme.dimensions
+	Column(
+		modifier = Modifier.padding(horizontal = dims.sidebarRowOuterInset),
+		verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+	) {
+		if ("plugins" !in unpinnedPanels) {
+			SidebarNavRow(
+				label = "插件",
+				selected = activeCenterPane == NativeCenterPane.PLUGINS,
+				icon = { tint -> DshPluginPinwheelIcon(tint, dims.iconMd) },
+				onClick = { onOpenCenterPane(NativeCenterPane.PLUGINS) },
+			)
+		}
+		if ("automations" !in unpinnedPanels) {
+			SidebarNavRow(
+				label = "自动化任务",
+				selected = activeCenterPane == NativeCenterPane.AUTOMATIONS,
+				icon = { tint -> DshClockIcon(tint, dims.iconMd) },
+				onClick = { onOpenCenterPane(NativeCenterPane.AUTOMATIONS) },
+			)
+		}
+		extensionPanels.forEach { panel ->
+			if (panel.panelId !in unpinnedPanels) {
+				val selected = (activeCenterPane as? NativeCenterPane.ExtensionPanel)?.panelId == panel.panelId
+				SidebarNavRow(
+					label = panel.label,
+					selected = selected,
+					icon = { tint ->
+						DshDynamicPluginSvgIcon(
+							svgMarkup = panel.svgMarkup,
+							tint = tint,
+							size = dims.iconMd,
+							selected = selected,
+						)
+					},
+					onClick = {
+						onOpenCenterPane(
+							NativeCenterPane.ExtensionPanel(
+								panelId = panel.panelId,
+								packageName = panel.packageName,
+								label = panel.label,
+							),
+						)
+					},
+				)
+			}
+		}
+		Box {
+			SidebarNavRow(
+				label = "更多",
+				selected = panelMoreMenuOpen,
+				icon = { tint -> DshAppsAddIcon(tint, dims.iconMd) },
+				onClick = { onPanelMoreMenuOpenChange(!panelMoreMenuOpen) },
+			)
+			DshAnchoredPopover(
+				expanded = panelMoreMenuOpen,
+				onDismissRequest = { onPanelMoreMenuOpenChange(false) },
+				width = dims.popoverNarrowWidth,
+			) {
+				val showUnpinnedPlugins = "plugins" in unpinnedPanels
+				val showUnpinnedAuto = "automations" in unpinnedPanels
+				val unpinnedExtPanels = extensionPanels.filter { it.panelId in unpinnedPanels }
+				val pinnedExtPanels = extensionPanels.filter { it.panelId !in unpinnedPanels }
+				if (showUnpinnedPlugins) {
+					DshMenuRow(
+						label = "插件",
+						selected = activeCenterPane == NativeCenterPane.PLUGINS,
+						leadingIcon = { DshPluginPinwheelIcon(it, dims.iconSm) },
+						trailing = {
+							DshIconButton(
+								contentDesc = "固定到左侧栏",
+								onClick = { onPanelMoreMenuOpenChange(false); onSetPanelPinned("plugins", true) },
+								tint = colors.labelTertiary,
+								iconSize = dims.iconXs,
+								containerSize = dims.codeToolbarIconButtonSize,
+							) { tint, size -> DshPinIcon(tint, size, filled = false) }
+						},
+						onClick = { onPanelMoreMenuOpenChange(false); onOpenCenterPane(NativeCenterPane.PLUGINS) },
+					)
+				}
+				if (showUnpinnedAuto) {
+					DshMenuRow(
+						label = "自动化任务",
+						selected = activeCenterPane == NativeCenterPane.AUTOMATIONS,
+						leadingIcon = { DshClockIcon(it, dims.iconSm) },
+						trailing = {
+							DshIconButton(
+								contentDesc = "固定到左侧栏",
+								onClick = { onPanelMoreMenuOpenChange(false); onSetPanelPinned("automations", true) },
+								tint = colors.labelTertiary,
+								iconSize = dims.iconXs,
+								containerSize = dims.codeToolbarIconButtonSize,
+							) { tint, size -> DshPinIcon(tint, size, filled = false) }
+						},
+						onClick = { onPanelMoreMenuOpenChange(false); onOpenCenterPane(NativeCenterPane.AUTOMATIONS) },
+					)
+				}
+				unpinnedExtPanels.forEach { panel ->
+					DshMenuRow(
+						label = panel.label,
+						selected = (activeCenterPane as? NativeCenterPane.ExtensionPanel)?.panelId == panel.panelId,
+						leadingIcon = { DshDynamicPluginSvgIcon(panel.svgMarkup, it, dims.iconSm) },
+						trailing = {
+							DshIconButton(
+								contentDesc = "固定到左侧栏",
+								onClick = { onPanelMoreMenuOpenChange(false); onSetPanelPinned(panel.panelId, true) },
+								tint = colors.labelTertiary,
+								iconSize = dims.iconXs,
+								containerSize = dims.codeToolbarIconButtonSize,
+							) { tint, size -> DshPinIcon(tint, size, filled = false) }
+						},
+						onClick = {
+							onPanelMoreMenuOpenChange(false)
+							onOpenCenterPane(
+								NativeCenterPane.ExtensionPanel(
+									panelId = panel.panelId,
+									packageName = panel.packageName,
+									label = panel.label,
+								),
+							)
+						},
+					)
+				}
+				if (showUnpinnedPlugins || showUnpinnedAuto || unpinnedExtPanels.isNotEmpty()) {
+					DshMenuDivider()
+				}
+				DshMenuRow(
+					label = "浏览更多插件",
+					leadingIcon = { DshPluginPinwheelIcon(it, dims.iconSm) },
+					onClick = {
+						onPanelMoreMenuOpenChange(false)
+						onOpenCenterPane(NativeCenterPane.PLUGINS)
+					},
+				)
+				DshMenuRow(
+					label = "创建你的插件",
+					leadingIcon = { DshPlusIcon(it, dims.iconSm) },
+					onClick = {
+						onPanelMoreMenuOpenChange(false)
+						onCreatePluginDraft("创建一个带左侧栏入口的 DSH 插件。")
+					},
+				)
+				if (!showUnpinnedAuto || pinnedExtPanels.isNotEmpty()) {
+					DshMenuDivider()
+				}
+				if (!showUnpinnedAuto) {
+					DshMenuRow(
+						label = "取消固定自动化任务",
+						leadingIcon = { DshPinIcon(it, dims.iconSm, filled = true) },
+						onClick = {
+							onPanelMoreMenuOpenChange(false)
+							onSetPanelPinned("automations", false)
+						},
+					)
+				}
+				pinnedExtPanels.forEach { panel ->
+					DshMenuRow(
+						label = "取消固定${panel.label}",
+						leadingIcon = { DshPinIcon(it, dims.iconSm, filled = true) },
+						onClick = {
+							onPanelMoreMenuOpenChange(false)
+							onSetPanelPinned(panel.panelId, false)
+						},
+					)
+				}
+			}
+		}
+	}
+}

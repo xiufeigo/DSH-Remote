@@ -143,6 +143,7 @@ class NativeSessionGroupingTest {
 	fun `displayTitle falls back to Chinese unnamed without leaking raw id`() {
 		val blank = summary("sess-raw-id-123", "/work/secret-dir", null)
 		assertEquals("未命名", blank.displayTitle)
+		assertEquals("新会话", blank.copy(blank = true).displayTitle)
 	}
 
 	@Test

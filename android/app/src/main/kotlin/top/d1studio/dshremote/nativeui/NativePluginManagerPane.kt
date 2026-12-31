@@ -57,6 +57,7 @@ import top.d1studio.dshremote.designsystem.DshButtonVariant
 import top.d1studio.dshremote.designsystem.DshChevronDownIcon
 import top.d1studio.dshremote.designsystem.DshClockIcon
 import top.d1studio.dshremote.designsystem.DshCloseFillIcon
+import top.d1studio.dshremote.designsystem.DshCollapsedSidebarLeadingControls
 import top.d1studio.dshremote.designsystem.DshHairlineDivider
 import top.d1studio.dshremote.designsystem.DshIconButton
 import top.d1studio.dshremote.designsystem.DshMenuDivider
@@ -223,6 +224,8 @@ internal fun NativePluginManagerPane(
 	state: NativeSessionsUiState,
 	showSidebarToggle: Boolean,
 	onToggleSidebar: () -> Unit,
+	onNewSession: (() -> Unit)? = null,
+	observeSidebarCollapse: Boolean = false,
 	onLoadPlugins: () -> Unit,
 	onLoadBundleDetail: (String) -> Unit,
 	onToggleBundle: (name: String, enabled: Boolean) -> Unit,
@@ -239,6 +242,11 @@ internal fun NativePluginManagerPane(
 	onMutateQuotaGateway: (provider: String?, family: String?, resetSuppressed: Boolean) -> Unit = { _, _, _ -> },
 	onLoadAutoReviewSafeCalls: () -> Unit = {},
 	onSetAutoReviewSafeCalls: (Boolean) -> Unit = {},
+	connectionConfig: NativeConnectionConfig? = null,
+	chatFontSizeSp: Int = 14,
+	onOpenExtensionPanel: (NativePluginSidebarPanel) -> Unit = {},
+	onNavigateFromPluginToSession: (String) -> Unit = {},
+	onLivePluginCatalogHarvested: (String) -> Unit = {},
 	onOpenSettings: () -> Unit,
 	onOpenWebView: () -> Unit,
 ) {
@@ -255,6 +263,7 @@ internal fun NativePluginManagerPane(
 	var pluginSearchOpen by remember { mutableStateOf(false) }
 	val pluginSearchFocusRequester = remember { FocusRequester() }
 	var selectedId by remember { mutableStateOf<String?>(null) }
+	var activeConfigIsland by remember { mutableStateOf<NativePluginIslandTarget.PluginDetailConfig?>(null) }
 	var detailOpenMobile by remember { mutableStateOf(false) }
 	var detailSubTab by remember { mutableIntStateOf(0) } // 0 = 设置, 1 = 概述, 2 = 版本信息
 	var addDialogOpen by remember { mutableStateOf(false) }
@@ -392,11 +401,13 @@ internal fun NativePluginManagerPane(
 					horizontalArrangement = Arrangement.spacedBy(spacing.sm),
 				) {
 					if (showSidebarToggle) {
-						DshIconButton(
-							contentDesc = NativeStrings.openSidebar,
-							onClick = onToggleSidebar,
-							tint = colors.labelSecondary,
-						) { tint, size -> DshSidebarToggleIcon(tint, size) }
+						DshCollapsedSidebarLeadingControls(
+							openSidebarDesc = NativeStrings.openSidebar,
+							onOpenSidebar = onToggleSidebar,
+							newSessionDesc = NativeStrings.newSession,
+							onNewSession = onNewSession,
+							observeEffectiveCollapse = observeSidebarCollapse,
+						)
 					}
 					Row(
 						modifier = Modifier.fillMaxHeight(),
@@ -722,6 +733,18 @@ internal fun NativePluginManagerPane(
 									Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
 										when {
 											selectedBundle != null -> {
+												val bundlePanels = remember(selectedBundle.name, state.pluginUiCatalog.sidebarPanels) {
+													state.pluginUiCatalog.sidebarPanels.filter {
+														it.packageName == selectedBundle.name || it.panelId == selectedBundle.name
+													}
+												}
+												val bundleConfigActions = remember(selectedBundle.name, state.pluginUiCatalog.detailActions) {
+													state.pluginUiCatalog.detailActions.filter {
+														it.packageName == selectedBundle.name ||
+															it.actionId == selectedBundle.name ||
+															selectedBundle.name == "dsh-${it.actionId}"
+													}
+												}
 												PluginBundleDetailPane(
 													bundle = selectedBundle,
 													runtimePlugins = state.runtimePlugins,
@@ -744,6 +767,18 @@ internal fun NativePluginManagerPane(
 													isSavingAutoReviewSafeCalls = state.isSavingAutoReviewSafeCalls,
 													onLoadAutoReviewSafeCalls = onLoadAutoReviewSafeCalls,
 													onSetAutoReviewSafeCalls = onSetAutoReviewSafeCalls,
+													sidebarPanels = bundlePanels,
+													configActions = bundleConfigActions,
+													canOpenConfigIsland = connectionConfig != null,
+													onOpenExtensionPanel = onOpenExtensionPanel,
+													onOpenConfigAction = { action ->
+														activeConfigIsland = NativePluginIslandTarget.PluginDetailConfig(
+															packageName = selectedBundle.name,
+															displayName = selectedBundle.displayName,
+															actionId = action.actionId,
+															slotKind = action.slotKind,
+														)
+													},
 												)
 											}
 											else -> {
@@ -780,6 +815,52 @@ internal fun NativePluginManagerPane(
 						.align(Alignment.BottomCenter)
 						.padding(bottom = spacing.xxl),
 				)
+			}
+
+			val configTarget = activeConfigIsland
+			if (configTarget != null && connectionConfig != null) {
+				BackHandler { activeConfigIsland = null }
+				Column(modifier = Modifier.fillMaxSize().background(colors.bgBase)) {
+					Row(
+						modifier = Modifier
+							.fillMaxWidth()
+							.height(dims.pluginTopBarHeight)
+							.padding(horizontal = spacing.lg),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+					) {
+						Row(
+							modifier = Modifier
+								.clip(shapes.xs)
+								.clickable { activeConfigIsland = null }
+								.padding(horizontal = spacing.xs, vertical = spacing.xs),
+							verticalAlignment = Alignment.CenterVertically,
+							horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+						) {
+							DshBackIcon(colors.labelSecondary, dims.iconSm)
+							BasicText("返回插件详情", style = typography.secondary13(colors.labelSecondary))
+						}
+						BasicText(
+							text = "${configTarget.displayName} · 配置",
+							style = typography.secondaryStrong13(colors.labelPrimary),
+							maxLines = 1,
+							overflow = TextOverflow.Ellipsis,
+						)
+					}
+					DshHairlineDivider(color = colors.borderL3)
+					NativePluginWebIsland(
+						config = connectionConfig,
+						target = configTarget,
+						chatFontSizeSp = chatFontSizeSp,
+						onNavigateToSession = { sid ->
+							activeConfigIsland = null
+							onNavigateFromPluginToSession(sid)
+						},
+						onLiveCatalogHarvested = onLivePluginCatalogHarvested,
+						onExit = { activeConfigIsland = null },
+						modifier = Modifier.weight(1f).fillMaxWidth(),
+					)
+				}
 			}
 		}
 	}
@@ -907,6 +988,11 @@ private fun PluginBundleDetailPane(
 	isSavingAutoReviewSafeCalls: Boolean = false,
 	onLoadAutoReviewSafeCalls: () -> Unit = {},
 	onSetAutoReviewSafeCalls: (Boolean) -> Unit = {},
+	sidebarPanels: List<NativePluginSidebarPanel> = emptyList(),
+	configActions: List<NativePluginDetailActionSpec> = emptyList(),
+	canOpenConfigIsland: Boolean = false,
+	onOpenExtensionPanel: (NativePluginSidebarPanel) -> Unit = {},
+	onOpenConfigAction: (NativePluginDetailActionSpec) -> Unit = {},
 ) {
 	val colors = DshTheme.colors
 	val spacing = DshTheme.spacing
@@ -986,6 +1072,28 @@ private fun PluginBundleDetailPane(
 						size = DshButtonSize.Sm,
 						onClick = { onToggleBundle(!bundle.enabled) },
 					)
+					if (bundle.enabled) {
+						sidebarPanels.forEach { panel ->
+							DshButton(
+								label = "打开「${panel.label}」",
+								variant = DshButtonVariant.Primary,
+								size = DshButtonSize.Sm,
+								onClick = { onOpenExtensionPanel(panel) },
+							)
+						}
+						if (canOpenConfigIsland && !bundle.official && bundle.name != "dsh-meter" && bundle.name != "dsh-remote-plugin") {
+							configActions
+								.filter { it.slotKind == "plugins.detail.actions" }
+								.forEach { action ->
+									DshButton(
+										label = action.label.ifBlank { "配置" },
+										variant = DshButtonVariant.Outline,
+										size = DshButtonSize.Sm,
+										onClick = { onOpenConfigAction(action) },
+									)
+								}
+						}
+					}
 				}
 				if (bundle.removable && bundle.availability != "missing") {
 					Box {
@@ -1241,6 +1349,28 @@ private fun PluginBundleDetailPane(
 						}
 					}
 				}
+				if (bundle.enabled && canOpenConfigIsland && configActions.isNotEmpty() && !bundle.official && bundle.name != "dsh-meter" && bundle.name != "dsh-remote-plugin") {
+					DshSurfaceCard(variant = DshSurfaceCardVariant.Standard, contentPadding = spacing.lg) {
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							verticalAlignment = Alignment.CenterVertically,
+							horizontalArrangement = Arrangement.spacedBy(spacing.md),
+						) {
+							Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
+								BasicText("${bundle.displayName} 专属配置面板", style = typography.bodyStrong14(colors.labelPrimary))
+								BasicText("打开该插件注册的交互式配置界面。", style = typography.caption12(colors.labelSecondary))
+							}
+							DshButton(
+								label = configActions.first().label.ifBlank { "打开配置" },
+								variant = DshButtonVariant.Primary,
+								size = DshButtonSize.Sm,
+								onClick = { onOpenConfigAction(configActions.first()) },
+							)
+						}
+					}
+				}
+				val hasCustomConfigCard = bundle.enabled && canOpenConfigIsland && configActions.isNotEmpty() &&
+					!bundle.official && bundle.name != "dsh-meter" && bundle.name != "dsh-remote-plugin"
 				val singleDuplicatesHero = bundle.rows.size == 1 && (
 					bundle.name == "dsh-meter" ||
 						isAutoReviewBundle ||
@@ -1249,7 +1379,7 @@ private fun PluginBundleDetailPane(
 						bundle.rows.first().description?.trim() == bundle.description?.trim()
 					)
 				if (bundle.rows.isEmpty()) {
-					if (bundle.name != "dsh-meter" && !isAutoReviewBundle) {
+					if (bundle.name != "dsh-meter" && !isAutoReviewBundle && !hasCustomConfigCard) {
 						BasicText("此插件暂无可独立配置的组件。", style = typography.secondary13(colors.labelTertiary))
 					}
 				} else if (!singleDuplicatesHero) {
@@ -1648,6 +1778,8 @@ internal fun NativeAutomationsPane(
 	state: NativeSessionsUiState,
 	showSidebarToggle: Boolean,
 	onToggleSidebar: () -> Unit,
+	onNewSession: (() -> Unit)? = null,
+	observeSidebarCollapse: Boolean = false,
 	onLoadSchedules: () -> Unit,
 	onCreateSchedule: (title: String, prompt: String, timingJson: String, onSuccess: () -> Unit) -> Unit = { _, _, _, done -> done() },
 	onEditSchedule: (id: String, action: String, patchJson: String?, expectedUpdatedAt: String?, onSuccess: () -> Unit) -> Unit = { _, _, _, _, done -> done() },
@@ -1777,11 +1909,13 @@ internal fun NativeAutomationsPane(
 						horizontalArrangement = Arrangement.spacedBy(spacing.sm),
 					) {
 						if (showSidebarToggle) {
-							DshIconButton(
-								contentDesc = NativeStrings.openSidebar,
-								onClick = onToggleSidebar,
-								tint = colors.labelSecondary,
-							) { tint, size -> DshSidebarToggleIcon(tint, size) }
+							DshCollapsedSidebarLeadingControls(
+								openSidebarDesc = NativeStrings.openSidebar,
+								onOpenSidebar = onToggleSidebar,
+								newSessionDesc = NativeStrings.newSession,
+								onNewSession = onNewSession,
+								observeEffectiveCollapse = observeSidebarCollapse,
+							)
 						}
 						if (selectedTask != null) {
 							DshIconButton(

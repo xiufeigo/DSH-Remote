@@ -65,6 +65,8 @@ internal fun NativeToolCardView(
 	meta: NativeToolResultMeta? = null,
 	autoReviewBadge: NativeAutoReviewBadge? = null,
 	onOpenFilePreview: ((String) -> Unit)? = null,
+	pluginJumpLabel: String? = null,
+	onOpenPluginPanel: (() -> Unit)? = null,
 	modifier: Modifier = Modifier,
 ) {
 	val model = remember(message.id, message.toolName, message.arguments, message.text, message.status, message.resultIsError, meta) {
@@ -248,6 +250,24 @@ internal fun NativeToolCardView(
 						.padding(horizontal = spacing.xs, vertical = spacing.xxs),
 				) {
 					BasicText("退出码 ${model.exitCode}", style = typography.micro10(colors.stateErrorPrimary), maxLines = 1)
+				}
+			}
+
+			if (!pluginJumpLabel.isNullOrBlank() && onOpenPluginPanel != null) {
+				Box(modifier = Modifier.width(spacing.sm))
+				Box(
+					modifier = Modifier
+						.clip(shapes.xs)
+						.background(colors.stateBusinessTertiary)
+						.clickable(onClick = onOpenPluginPanel)
+						.padding(horizontal = spacing.sm, vertical = spacing.xxs)
+						.semantics { role = Role.Button },
+				) {
+					BasicText(
+						text = "在「$pluginJumpLabel」中打开",
+						style = typography.micro10(colors.stateBusinessPrimary),
+						maxLines = 1,
+					)
 				}
 			}
 		}

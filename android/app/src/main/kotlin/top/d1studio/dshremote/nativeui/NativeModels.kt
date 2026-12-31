@@ -45,7 +45,7 @@ data class NativeSessionSummary(
 	val hasActiveSchedule: Boolean = false,
 ) {
 	val displayTitle: String
-		get() = title?.takeIf { it.isNotBlank() } ?: "未命名"
+		get() = if (blank == true) "新会话" else title?.takeIf { it.isNotBlank() } ?: "未命名"
 }
 
 data class NativeSessionsPage(

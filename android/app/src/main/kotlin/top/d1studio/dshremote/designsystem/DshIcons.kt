@@ -1763,3 +1763,163 @@ fun DshBellNoticeIcon(color: Color, size: Dp = 14.dp) {
 		),
 	)
 }
+
+private sealed interface DynamicSvgPrimitive {
+	data class RectPrim(val x: Float, val y: Float, val width: Float, val height: Float, val rx: Float) : DynamicSvgPrimitive
+	data class PathPrim(val d: String) : DynamicSvgPrimitive
+	data class CirclePrim(val cx: Float, val cy: Float, val r: Float) : DynamicSvgPrimitive
+	data class LinePrim(val x1: Float, val y1: Float, val x2: Float, val y2: Float) : DynamicSvgPrimitive
+	data class PolylinePrim(val d: String) : DynamicSvgPrimitive
+}
+
+private data class ParsedDynamicSvg(
+	val minX: Float,
+	val minY: Float,
+	val vbWidth: Float,
+	val vbHeight: Float,
+	val primitives: List<DynamicSvgPrimitive>,
+)
+
+private val svgViewBoxAttrRegex = Regex("""viewBox\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+private val svgElemTagRegex = Regex("""<(rect|path|circle|line|polyline)\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
+
+private fun svgAttrFloat(attrs: String, name: String, default: Float = 0f): Float {
+	val m = Regex("""\b$name\s*=\s*["']([0-9.\-+eE]+)["']""", RegexOption.IGNORE_CASE).find(attrs)
+	return m?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: default
+}
+
+private fun svgAttrString(attrs: String, name: String): String? =
+	Regex("""\b$name\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)
+		?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+
+private fun parseDynamicPluginSvg(markup: String?): ParsedDynamicSvg? {
+	if (markup.isNullOrBlank()) return null
+	val vbParts = svgViewBoxAttrRegex.find(markup)?.groupValues?.getOrNull(1)
+		?.trim()?.split(Regex("""[\s,]+"""))
+		?.mapNotNull { it.toFloatOrNull() }
+	val minX = vbParts?.getOrNull(0) ?: 0f
+	val minY = vbParts?.getOrNull(1) ?: 0f
+	val vbW = vbParts?.getOrNull(2)?.takeIf { it > 0f } ?: 16f
+	val vbH = vbParts?.getOrNull(3)?.takeIf { it > 0f } ?: 16f
+	val prims = ArrayList<DynamicSvgPrimitive>()
+	for (m in svgElemTagRegex.findAll(markup)) {
+		val tag = m.groupValues[1].lowercase(Locale.ROOT)
+		val attrs = m.groupValues[2]
+		if (tag == "circle" && attrs.contains("due", ignoreCase = true)) continue
+		when (tag) {
+			"rect" -> {
+				val w = svgAttrFloat(attrs, "width", -1f)
+				val h = svgAttrFloat(attrs, "height", -1f)
+				if (w > 0f && h > 0f) {
+					prims += DynamicSvgPrimitive.RectPrim(
+						x = svgAttrFloat(attrs, "x", 0f),
+						y = svgAttrFloat(attrs, "y", 0f),
+						width = w,
+						height = h,
+						rx = svgAttrFloat(attrs, "rx", 0f),
+					)
+				}
+			}
+			"path" -> {
+				svgAttrString(attrs, "d")?.let { prims += DynamicSvgPrimitive.PathPrim(it) }
+			}
+			"circle" -> {
+				val r = svgAttrFloat(attrs, "r", -1f)
+				if (r > 0f) {
+					prims += DynamicSvgPrimitive.CirclePrim(
+						cx = svgAttrFloat(attrs, "cx", 0f),
+						cy = svgAttrFloat(attrs, "cy", 0f),
+						r = r,
+					)
+				}
+			}
+			"line" -> {
+				prims += DynamicSvgPrimitive.LinePrim(
+					x1 = svgAttrFloat(attrs, "x1", 0f),
+					y1 = svgAttrFloat(attrs, "y1", 0f),
+					x2 = svgAttrFloat(attrs, "x2", 0f),
+					y2 = svgAttrFloat(attrs, "y2", 0f),
+				)
+			}
+			"polyline" -> {
+				val pts = svgAttrString(attrs, "points")
+					?.split(Regex("""[\s,]+"""))
+					?.mapNotNull { it.toFloatOrNull() }
+				if (pts != null && pts.size >= 4) {
+					val d = buildString {
+						append("M").append(pts[0]).append(' ').append(pts[1])
+						var i = 2
+						while (i + 1 < pts.size) {
+							append("L").append(pts[i]).append(' ').append(pts[i + 1])
+							i += 2
+						}
+					}
+					prims += DynamicSvgPrimitive.PolylinePrim(d)
+				}
+			}
+		}
+	}
+	return if (prims.isEmpty()) null else ParsedDynamicSvg(minX, minY, vbW, vbH, prims)
+}
+
+/**
+ * Renders normalized third-party plugin `<svg>` geometry directly on a Compose `Canvas`
+ * using cached scaled `Path` instances, falling back cleanly to `DshPluginPinwheelIcon`.
+ */
+@Composable
+fun DshDynamicPluginSvgIcon(
+	svgMarkup: String?,
+	tint: Color,
+	size: Dp = 16.dp,
+	selected: Boolean = false,
+) {
+	val parsed = remember(svgMarkup) { parseDynamicPluginSvg(svgMarkup) }
+	if (parsed == null) {
+		DshPluginPinwheelIcon(color = tint, size = size)
+		return
+	}
+	Canvas(modifier = Modifier.size(size)) {
+		val sx = this.size.width / parsed.vbWidth
+		val sy = this.size.height / parsed.vbHeight
+		val scale = minOf(sx, sy)
+		val ox = -parsed.minX
+		val oy = -parsed.minY
+		val stroke = Stroke(
+			width = ((if (selected) 1.6f else 1.35f) * scale).coerceAtLeast(1.1f),
+			cap = StrokeCap.Round,
+			join = StrokeJoin.Round,
+		)
+		parsed.primitives.forEach { prim ->
+			when (prim) {
+				is DynamicSvgPrimitive.RectPrim -> drawRoundRect(
+					color = tint,
+					topLeft = Offset((prim.x + ox) * sx, (prim.y + oy) * sy),
+					size = Size(prim.width * sx, prim.height * sy),
+					cornerRadius = CornerRadius(prim.rx * sx, prim.rx * sy),
+					style = stroke,
+				)
+				is DynamicSvgPrimitive.CirclePrim -> drawCircle(
+					color = tint,
+					radius = prim.r * scale,
+					center = Offset((prim.cx + ox) * sx, (prim.cy + oy) * sy),
+					style = stroke,
+				)
+				is DynamicSvgPrimitive.LinePrim -> drawLine(
+					color = tint,
+					start = Offset((prim.x1 + ox) * sx, (prim.y1 + oy) * sy),
+					end = Offset((prim.x2 + ox) * sx, (prim.y2 + oy) * sy),
+					strokeWidth = stroke.width,
+					cap = StrokeCap.Round,
+				)
+				is DynamicSvgPrimitive.PathPrim -> {
+					val path = runCatching { getScaledSvgPath(prim.d, sx, sy, ox, oy) }.getOrNull()
+					if (path != null) drawPath(path = path, color = tint, style = stroke)
+				}
+				is DynamicSvgPrimitive.PolylinePrim -> {
+					val path = runCatching { getScaledSvgPath(prim.d, sx, sy, ox, oy) }.getOrNull()
+					if (path != null) drawPath(path = path, color = tint, style = stroke)
+				}
+			}
+		}
+	}
+}

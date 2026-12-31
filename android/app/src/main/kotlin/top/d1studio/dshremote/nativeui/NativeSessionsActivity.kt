@@ -55,7 +55,6 @@ class NativeSessionsActivity : ComponentActivity() {
 	private var debugGlassOverride: GlassMode? = null
 	private var specializationEnabled by mutableStateOf(true)
 	private var serverSnapshot by mutableStateOf(NativeServerSnapshot("当前服务器", emptyList()))
-	private var sidebarCollapsed by mutableStateOf(false)
 	private var serverPickerOpen by mutableStateOf(false)
 	private var mobileDrawerOpen by mutableStateOf(false)
 	private var showServerManager by mutableStateOf(false)
@@ -414,7 +413,6 @@ class NativeSessionsActivity : ComponentActivity() {
 			serverPickerOpen = serverPickerOpen,
 			tunnelRunning = connectionController.isTunnelRunning(),
 			isConnectingServer = false,
-			sidebarCollapsed = sidebarCollapsed,
 			mobileDrawerOpen = mobileDrawerOpen,
 			activeSessionId = activeSessionId,
 			activeSessionTitle = activeSessionTitle,
@@ -425,7 +423,6 @@ class NativeSessionsActivity : ComponentActivity() {
 				appearancePreferences.setLeftSidebarWidthDp(leftDp)
 				appearancePreferences.setRightPanelWidthDp(rightDp)
 			},
-			onToggleSidebar = { sidebarCollapsed = !sidebarCollapsed },
 			onToggleMobileDrawer = { mobileDrawerOpen = !mobileDrawerOpen },
 			onDismissMobileDrawer = { mobileDrawerOpen = false },
 			onToggleServerPicker = {
@@ -613,6 +610,15 @@ class NativeSessionsActivity : ComponentActivity() {
 			onToggleTimelineDock = { inlineTimelineVm?.toggleTimelineDock() },
 			onAddRightSidebarGuideTab = { inlineTimelineVm?.addRightSidebarGuideTab() },
 			onOpenRightSidebarKind = { kind, replaceId -> inlineTimelineVm?.openRightSidebarKind(kind, replaceId) },
+			onLivePluginCatalogHarvested = { json -> currentSessionsVm?.onLivePluginCatalogHarvested(json) },
+			onNavigateFromPluginToSession = { sid ->
+				currentSessionsVm?.refresh()
+				if (sid.isNotBlank()) {
+					openInlineSession(sid, sid)
+				} else {
+					clearInlineSession()
+				}
+			},
 			onOpenWorkspaceFilePreview = { inlineTimelineVm?.openWorkspaceFilePreview(it) },
 			onReloadWorkspaceFilePreview = { inlineTimelineVm?.reloadWorkspaceFilePreview(it) },
 			onCloseWorkspaceFilePreview = { inlineTimelineVm?.closeWorkspaceFilePreview() },

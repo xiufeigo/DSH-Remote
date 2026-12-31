@@ -84,6 +84,7 @@ import top.d1studio.dshremote.designsystem.DshCheckIcon
 import top.d1studio.dshremote.designsystem.DshChevronDownIcon
 import top.d1studio.dshremote.designsystem.DshChevronUpIcon
 import top.d1studio.dshremote.designsystem.DshChipButton
+import top.d1studio.dshremote.designsystem.DshCollapsedSidebarLeadingControls
 import top.d1studio.dshremote.designsystem.DshCopyIcon
 import top.d1studio.dshremote.designsystem.DshDatabaseIcon
 import top.d1studio.dshremote.designsystem.DshEditIcon
@@ -192,6 +193,8 @@ internal fun NativeHeroPane(
 	state: NativeSessionsUiState,
 	showSidebarToggle: Boolean,
 	onToggleSidebar: () -> Unit,
+	onNewSession: (() -> Unit)? = null,
+	observeSidebarCollapse: Boolean = false,
 	onOpenDirectoryPicker: () -> Unit,
 	onHeroSend: (cwd: String, workspaceId: String?, agentPreset: String?, text: String) -> Unit,
 	onHeroModelSelect: (NativeModelSelection) -> Unit = {},
@@ -239,7 +242,7 @@ internal fun NativeHeroPane(
 	var draft by remember { mutableStateOf("") }
 	LaunchedEffect(seedDraft, seedPreset) {
 		if (!seedDraft.isNullOrBlank()) {
-			draft = seedDraft
+			draft = if (seedPreset == "cordis" && draft.isNotBlank()) "$draft\n$seedDraft" else seedDraft
 			if (!seedPreset.isNullOrBlank() && presetOptions.any { it.id == seedPreset }) {
 				agentPreset = seedPreset
 			}
@@ -361,11 +364,14 @@ internal fun NativeHeroPane(
 					horizontalArrangement = Arrangement.spacedBy(spacing.sm),
 				) {
 					if (showSidebarToggle) {
-						DshIconButton(
-							contentDesc = NativeStrings.openSidebar,
-							onClick = onToggleSidebar,
-							tint = colors.labelSecondary,
-						) { tint, size -> DshSidebarToggleIcon(tint, size) }
+						DshCollapsedSidebarLeadingControls(
+							openSidebarDesc = NativeStrings.openSidebar,
+							onOpenSidebar = onToggleSidebar,
+							newSessionDesc = NativeStrings.newSession,
+							onNewSession = onNewSession,
+							observeEffectiveCollapse = observeSidebarCollapse,
+							modifier = Modifier.dshPinToLiveStartEdge(),
+						)
 					}
 					Spacer(Modifier.weight(1f))
 					if (!rightbarOpen && hasWorkspace && onToggleRightbar != null) {
@@ -373,6 +379,7 @@ internal fun NativeHeroPane(
 							contentDesc = "打开右侧栏",
 							onClick = onToggleRightbar,
 							tint = colors.labelSecondary,
+							modifier = Modifier.dshPinToLiveEndEdge(),
 						) { tint, size -> DshFilesDrawerIcon(tint, size) }
 					}
 				}
@@ -749,6 +756,8 @@ internal fun NativeConversationPane(
 	jumpToSeq: Long? = null,
 	onJumpConsumed: () -> Unit = {},
 	onToggleSidebar: () -> Unit,
+	onNewSession: (() -> Unit)? = null,
+	observeSidebarCollapse: Boolean = false,
 	onToggleRightbar: () -> Unit,
 	onOpenFilePreview: (String) -> Unit,
 	onSaveDelivery: (NativeWorkspaceFileEntry) -> Unit,
@@ -788,6 +797,8 @@ internal fun NativeConversationPane(
 	onBrowsePlugins: () -> Unit = {},
 	onCreatePluginDraft: (String) -> Unit = {},
 	queueActions: NativeQueueActions?,
+	pluginUiCatalog: NativePluginUiCatalog = NativePluginUiCatalog(),
+	onOpenExtensionPanelForSession: (NativePluginSidebarPanel, String) -> Unit = { _, _ -> },
 ) {
 	val colors = DshTheme.colors
 	val spacing = DshTheme.spacing
@@ -848,6 +859,23 @@ internal fun NativeConversationPane(
 	val listState = key(state.snapshot?.sessionId) { rememberLazyListState() }
 	val userTurnIndices = remember(renderItems) {
 		renderItems.mapIndexedNotNull { idx, item -> if (item is ChatRenderItem.UserBubble) idx else null }
+	}
+	val pluginPanelByToolName = remember(pluginUiCatalog) {
+		val panelById = pluginUiCatalog.sidebarPanels.associateBy { it.panelId }
+		val panelByPkg = pluginUiCatalog.sidebarPanels.associateBy { it.packageName }
+		buildMap<String, NativePluginSidebarPanel> {
+			pluginUiCatalog.toolViews.forEach { tv ->
+				val target = tv.targetPanelId?.let { panelById[it] } ?: panelByPkg[tv.packageName]
+				if (target != null) put(tv.toolName, target)
+			}
+		}
+	}
+	val sessionPluginPanel = remember(state.snapshot?.messages, pluginPanelByToolName) {
+		if (pluginPanelByToolName.isEmpty()) null
+		else state.snapshot?.messages.orEmpty()
+			.asSequence()
+			.mapNotNull { it.toolName?.let { name -> pluginPanelByToolName[name] } }
+			.firstOrNull()
 	}
 
 	CompositionLocalProvider(LocalDshGlassBackdrop provides chatBackdrop) {
@@ -1064,12 +1092,22 @@ internal fun NativeConversationPane(
 																	}
 																	item.timeline.forEach { entry ->
 																		when (entry.role) {
-																			"tool" -> NativeToolCardView(
-																				message = entry,
-																				meta = entry.callId?.let { state.toolMetas[it] },
-																				autoReviewBadge = entry.callId?.let { state.projections.autoReviewByCallId[it] },
-																				onOpenFilePreview = onOpenFilePreview,
-																			)
+																			"tool" -> {
+																				val targetPanel = entry.toolName?.let { pluginPanelByToolName[it] }
+																				val sid = state.snapshot?.sessionId
+																				NativeToolCardView(
+																					message = entry,
+																					meta = entry.callId?.let { state.toolMetas[it] },
+																					autoReviewBadge = entry.callId?.let { state.projections.autoReviewByCallId[it] },
+																					onOpenFilePreview = onOpenFilePreview,
+																					pluginJumpLabel = if (targetPanel != null && !sid.isNullOrBlank()) targetPanel.label else null,
+																					onOpenPluginPanel = if (targetPanel != null && !sid.isNullOrBlank()) {
+																						{ onOpenExtensionPanelForSession(targetPanel, sid) }
+																					} else {
+																						null
+																					},
+																				)
+																			}
 																			"assistant" -> if (entry.text.isNotBlank()) {
 																				NativeMarkdownView(
 																					markdown = entry.text,
@@ -1098,12 +1136,22 @@ internal fun NativeConversationPane(
 															}
 															item.timeline.forEach { entry ->
 																when (entry.role) {
-																	"tool" -> NativeToolCardView(
-																		message = entry,
-																		meta = entry.callId?.let { state.toolMetas[it] },
-																		autoReviewBadge = entry.callId?.let { state.projections.autoReviewByCallId[it] },
-																		onOpenFilePreview = onOpenFilePreview,
-																	)
+																	"tool" -> {
+																		val targetPanel = entry.toolName?.let { pluginPanelByToolName[it] }
+																		val sid = state.snapshot?.sessionId
+																		NativeToolCardView(
+																			message = entry,
+																			meta = entry.callId?.let { state.toolMetas[it] },
+																			autoReviewBadge = entry.callId?.let { state.projections.autoReviewByCallId[it] },
+																			onOpenFilePreview = onOpenFilePreview,
+																			pluginJumpLabel = if (targetPanel != null && !sid.isNullOrBlank()) targetPanel.label else null,
+																			onOpenPluginPanel = if (targetPanel != null && !sid.isNullOrBlank()) {
+																				{ onOpenExtensionPanelForSession(targetPanel, sid) }
+																			} else {
+																				null
+																			},
+																		)
+																	}
 																	"assistant" -> if (entry.text.isNotBlank()) {
 																		NativeMarkdownView(
 																			markdown = entry.text,
@@ -1429,7 +1477,8 @@ internal fun NativeConversationPane(
 				)
 			}
 
-			// Seamless Kimi-style frosted top overlay header with feathered bottom fade
+			// Seamless Kimi-style frosted top overlay header with feathered bottom fade.
+			// Outer header stays at constant width; edge control clusters slide in GPU layer via dshPinToLive*Edge().
 			Column(
 				modifier = Modifier
 					.align(Alignment.TopCenter)
@@ -1455,149 +1504,159 @@ internal fun NativeConversationPane(
 						verticalAlignment = Alignment.CenterVertically,
 						horizontalArrangement = Arrangement.spacedBy(spacing.sm),
 					) {
-						if (showSidebarToggle) {
-							DshIconButton(
-								contentDesc = NativeStrings.openSidebar,
-								onClick = onToggleSidebar,
-								tint = colors.labelSecondary,
-							) { tint, size -> DshSidebarToggleIcon(tint, size) }
-						}
 						Row(
-							modifier = Modifier.weight(1f),
+							modifier = Modifier
+								.weight(1f)
+								.dshPinToLiveStartEdge()
+								.dshResizeViewport(),
 							verticalAlignment = Alignment.CenterVertically,
 							horizontalArrangement = Arrangement.spacedBy(spacing.sm),
 						) {
-							BasicText(
-								text = displayTitle,
-								style = typography.bodyStrong14(colors.labelPrimary),
-								maxLines = 1,
-								overflow = TextOverflow.Ellipsis,
-								modifier = Modifier
-									.weight(1f, fill = false)
-									.clip(shapes.xs)
-									.clickable { renameOpen = true },
-							)
-							val selectablePresets = remember(agentPresetRoster) { selectableAgentPresets(agentPresetRoster) }
-							val effectivePresetId = state.projections.agentPreset ?: resolveDefaultAgentPreset(appearance, agentPresetRoster)
-							val presetLabel = resolveAgentPresetLabel(effectivePresetId, agentPresetRoster)
-							val canSwitchPreset = state.projections.agentPresetSelectable in setOf("unrecorded", "recorded") &&
-								state.sessionActivity != "running" &&
-								selectablePresets.size > 1 &&
-								state.liveConnected
-							// Official 0.4.1-alpha.1 AgentPresetLabel.tsx: hide header label while composer still offers choice.
-							if (!canSwitchPreset) {
-								var headerPresetTipOpen by remember { mutableStateOf(false) }
-								Box {
-									Row(
-										modifier = Modifier
-											.clip(shapes.xs)
-											.clickable { headerPresetTipOpen = true }
-											.padding(horizontal = spacing.xs, vertical = spacing.xxs),
-										verticalAlignment = Alignment.CenterVertically,
-										horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-									) {
-										DshAgentPresetIcon(colors.labelTertiary, dims.iconSm)
-										BasicText(presetLabel, style = typography.caption12(colors.labelTertiary), maxLines = 1)
-									}
-									DshAnchoredPopover(
-										expanded = headerPresetTipOpen,
-										onDismissRequest = { headerPresetTipOpen = false },
-										width = dims.popoverCompactWidth,
-									) {
-										Column(
-											modifier = Modifier.fillMaxWidth().padding(spacing.md),
-											verticalArrangement = Arrangement.spacedBy(spacing.xs),
+							if (showSidebarToggle) {
+								DshCollapsedSidebarLeadingControls(
+									openSidebarDesc = NativeStrings.openSidebar,
+									onOpenSidebar = onToggleSidebar,
+									newSessionDesc = NativeStrings.newSession,
+									onNewSession = onNewSession,
+									observeEffectiveCollapse = observeSidebarCollapse,
+								)
+							}
+							Row(
+								modifier = Modifier.widthIn(max = dims.chatContentMaxWidth),
+								verticalAlignment = Alignment.CenterVertically,
+								horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+							) {
+								BasicText(
+									text = displayTitle,
+									style = typography.bodyStrong14(colors.labelPrimary),
+									maxLines = 1,
+									overflow = TextOverflow.Ellipsis,
+									modifier = Modifier
+										.weight(1f, fill = false)
+										.clip(shapes.xs)
+										.clickable { renameOpen = true },
+								)
+								val selectablePresets = remember(agentPresetRoster) { selectableAgentPresets(agentPresetRoster) }
+								val effectivePresetId = state.projections.agentPreset ?: resolveDefaultAgentPreset(appearance, agentPresetRoster)
+								val presetLabel = resolveAgentPresetLabel(effectivePresetId, agentPresetRoster)
+								val canSwitchPreset = state.projections.agentPresetSelectable in setOf("unrecorded", "recorded") &&
+									state.sessionActivity != "running" &&
+									selectablePresets.size > 1 &&
+									state.liveConnected
+								// Official 0.4.1-alpha.1 AgentPresetLabel.tsx: hide header label while composer still offers choice.
+								if (!canSwitchPreset) {
+									var headerPresetTipOpen by remember { mutableStateOf(false) }
+									Box {
+										Row(
+											modifier = Modifier
+												.clip(shapes.xs)
+												.clickable { headerPresetTipOpen = true }
+												.padding(horizontal = spacing.xs, vertical = spacing.xxs),
+											verticalAlignment = Alignment.CenterVertically,
+											horizontalArrangement = Arrangement.spacedBy(spacing.xs),
 										) {
-											BasicText(presetLabel, style = typography.secondaryStrong13(colors.labelPrimary))
-											BasicText(
-												text = resolveAgentPresetDescription(effectivePresetId, agentPresetRoster)
-													.ifBlank { "本任务开始时选择的会话模式" },
-												style = typography.caption12(colors.labelSecondary),
-											)
+											DshAgentPresetIcon(colors.labelTertiary, dims.iconSm)
+											BasicText(presetLabel, style = typography.caption12(colors.labelTertiary), maxLines = 1)
+										}
+										DshAnchoredPopover(
+											expanded = headerPresetTipOpen,
+											onDismissRequest = { headerPresetTipOpen = false },
+											width = dims.popoverCompactWidth,
+										) {
+											Column(
+												modifier = Modifier.fillMaxWidth().padding(spacing.md),
+												verticalArrangement = Arrangement.spacedBy(spacing.xs),
+											) {
+												BasicText(presetLabel, style = typography.secondaryStrong13(colors.labelPrimary))
+												BasicText(
+													text = resolveAgentPresetDescription(effectivePresetId, agentPresetRoster)
+														.ifBlank { "本任务开始时选择的会话模式" },
+													style = typography.caption12(colors.labelSecondary),
+												)
+											}
 										}
 									}
 								}
 							}
 						}
-						Box {
-							DshIconButton(
-								contentDesc = NativeStrings.more,
-								onClick = { headerMenuOpen = true },
-								tint = colors.labelSecondary,
-							) { tint, size -> DshMoreIcon(tint, size) }
-							DshAnchoredPopover(
-								expanded = headerMenuOpen,
-								onDismissRequest = { headerMenuOpen = false },
-								width = dims.popoverNarrowWidth,
-								alignEnd = true,
-							) {
-								DshMenuRow(label = "重命名会话", leadingIcon = { DshEditIcon(it, dims.iconSm) }, onClick = {
-									headerMenuOpen = false
-									renameOpen = true
-								})
-								DshMenuRow(label = "分叉会话", leadingIcon = { DshBranchIcon(it, dims.iconSm) }, onClick = {
-									headerMenuOpen = false
-									onForkSession(null)
-								})
-								DshMenuRow(label = "刷新会话", leadingIcon = { DshRefreshIcon(it, dims.iconSm) }, onClick = {
-									headerMenuOpen = false
-									onRefresh()
-								})
-								DshMenuDivider()
-								DshMenuRow(label = "浏览更多插件", leadingIcon = { DshPluginPinwheelIcon(it, dims.iconSm) }, onClick = {
-									headerMenuOpen = false
-									onBrowsePlugins()
-								})
-								DshMenuRow(label = "创建你的插件", leadingIcon = { DshPlusIcon(it, dims.iconSm) }, onClick = {
-									headerMenuOpen = false
-									onCreatePluginDraft("创建一个 DSH 会话视图插件。")
-								})
-								DshMenuDivider()
-								DshMenuRow(label = NativeStrings.openWebView, leadingIcon = { DshGlobeIcon(it, dims.iconSm) }, onClick = {
-									headerMenuOpen = false
-									onOpenWebView()
-								})
+						Row(
+							modifier = Modifier.dshPinToLiveEndEdge(),
+							verticalAlignment = Alignment.CenterVertically,
+							horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+						) {
+							val headerPluginPanel = sessionPluginPanel
+							val headerSessionId = state.snapshot?.sessionId
+							if (headerPluginPanel != null && !headerSessionId.isNullOrBlank()) {
+								DshButton(
+									label = "打开「${headerPluginPanel.label}」",
+									variant = DshButtonVariant.Outline,
+									size = DshButtonSize.Sm,
+									onClick = { onOpenExtensionPanelForSession(headerPluginPanel, headerSessionId) },
+								)
 							}
+							Box {
+								DshIconButton(
+									contentDesc = NativeStrings.more,
+									onClick = { headerMenuOpen = true },
+									tint = colors.labelSecondary,
+								) { tint, size -> DshMoreIcon(tint, size) }
+								DshAnchoredPopover(
+									expanded = headerMenuOpen,
+									onDismissRequest = { headerMenuOpen = false },
+									width = dims.popoverNarrowWidth,
+									alignEnd = true,
+								) {
+									DshMenuRow(label = "重命名会话", leadingIcon = { DshEditIcon(it, dims.iconSm) }, onClick = {
+										headerMenuOpen = false
+										renameOpen = true
+									})
+									DshMenuRow(label = "分叉会话", leadingIcon = { DshBranchIcon(it, dims.iconSm) }, onClick = {
+										headerMenuOpen = false
+										onForkSession(null)
+									})
+									DshMenuRow(label = "刷新会话", leadingIcon = { DshRefreshIcon(it, dims.iconSm) }, onClick = {
+										headerMenuOpen = false
+										onRefresh()
+									})
+									DshMenuDivider()
+									DshMenuRow(label = "浏览更多插件", leadingIcon = { DshPluginPinwheelIcon(it, dims.iconSm) }, onClick = {
+										headerMenuOpen = false
+										onBrowsePlugins()
+									})
+									DshMenuRow(label = "创建你的插件", leadingIcon = { DshPlusIcon(it, dims.iconSm) }, onClick = {
+										headerMenuOpen = false
+										onCreatePluginDraft("创建一个 DSH 会话视图插件。")
+									})
+									DshMenuDivider()
+									DshMenuRow(label = NativeStrings.openWebView, leadingIcon = { DshGlobeIcon(it, dims.iconSm) }, onClick = {
+										headerMenuOpen = false
+										onOpenWebView()
+									})
+								}
+							}
+							// Official ExpandButton.tsx:33 — hide when right sidebar is already expanded.
+							ConversationRightbarOpenSlot(
+								rightbarOpenProvider = rightbarOpenProvider,
+								onToggleRightbar = onToggleRightbar,
+							)
 						}
-						// Official ExpandButton.tsx:33 — hide when right sidebar is already expanded.
-						ConversationRightbarOpenSlot(
-							rightbarOpenProvider = rightbarOpenProvider,
-							onToggleRightbar = onToggleRightbar,
-						)
 					}
 
 					if (appearance.showCodeWorkView) {
 						Row(
 							modifier = Modifier
 								.fillMaxWidth()
+								.dshPinToLiveStartEdge()
 								.padding(horizontal = spacing.xl),
 							horizontalArrangement = Arrangement.spacedBy(dims.chatTabGap),
 							verticalAlignment = Alignment.Bottom,
 						) {
 							NativeConversationTab.entries.forEach { tab ->
-								val selected = activeTab == tab
-								Column(
-									modifier = Modifier
-										.width(IntrinsicSize.Max)
-										.clip(shapes.xs)
-										.clickable { activeTab = tab }
-										.padding(top = spacing.xs),
-									horizontalAlignment = Alignment.CenterHorizontally,
-								) {
-									BasicText(
-										text = tab.label,
-										style = typography.secondary13(
-											if (selected) colors.stateBusinessPrimary else colors.labelSecondary,
-										).copy(fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal),
-										modifier = Modifier.padding(bottom = spacing.sm),
-									)
-									Box(
-										modifier = Modifier
-											.fillMaxWidth()
-											.height(dims.tabUnderlineHeight)
-											.background(if (selected) colors.stateBusinessPrimary else colors.transparent),
-									)
-								}
+								DshUnderlineTabItem(
+									label = tab.label,
+									selected = activeTab == tab,
+									onClick = { activeTab = tab },
+								)
 							}
 						}
 					}
