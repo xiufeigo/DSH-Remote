@@ -8,6 +8,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -76,6 +77,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,6 +102,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -109,6 +112,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -295,6 +299,7 @@ fun DshChipButton(
 	contentDesc: String? = null,
 	shape: Shape = DshTheme.shapes.sm,
 	iconOnly: Boolean = false,
+	secondaryContent: (@Composable () -> Unit)? = null,
 ) {
 	val colors = DshTheme.colors
 	val spacing = DshTheme.spacing
@@ -327,7 +332,9 @@ fun DshChipButton(
 				overflow = TextOverflow.Ellipsis,
 				modifier = Modifier.weight(1f, fill = false),
 			)
-			if (!secondaryLabel.isNullOrBlank()) {
+			if (secondaryContent != null) {
+				secondaryContent()
+			} else if (!secondaryLabel.isNullOrBlank()) {
 				BasicText(
 					text = secondaryLabel,
 					style = DshTheme.typography.secondary13(color = secondaryColor),
@@ -2630,6 +2637,19 @@ fun DshTabletShellFrame(
 	}
 }
 
+internal fun effortFraction(x: Float, width: Float, height: Float): Float =
+	((x - height / 2f) / (width - height).coerceAtLeast(1f)).coerceIn(0f, 1f)
+
+internal fun effortStop(fraction: Float, stopCount: Int): Int =
+	(fraction.coerceIn(0f, 1f) * (stopCount - 1)).roundToInt()
+
+// One shared period; the wrap happens outside the capsule, including on narrow screens.
+internal fun effortFlowX(phase: Float, offset: Float, width: Float, height: Float): Float =
+	((phase + offset) % 1f) * (width + 2f * height) - height
+
+internal fun effortBubbleY(phase: Float, offset: Float, baseline: Float): Float =
+	0.5f + (baseline - 0.5f) * 0.72f + 0.16f * sin(phase * 6.0 * PI + offset).toFloat()
+
 private data class EffortStar(
 	val xFrac: Float,
 	val yFrac: Float,
@@ -2661,7 +2681,7 @@ private val ultraEffortStars: List<EffortStar> = listOf(
 /**
  * Adaptive GPT-style reasoning effort slider:
  * - Normal stops: capsule track with crisp blue active fill + evenly spaced tick dots + white circular thumb.
- * - Highest stop (`isUltraMax == true`): flowing purple/indigo aurora gradient + diagonal shimmer + twinkling starlight.
+ * - Highest stop: a moving highlight and bubbles that travel with it.
  */
 @Composable
 fun DshReasoningEffortSlider(
@@ -2681,32 +2701,33 @@ fun DshReasoningEffortSlider(
 	val safeSelected = selectedIndex.coerceIn(0, stopCount - 1)
 	val targetFraction = safeSelected.toFloat() / (stopCount - 1).toFloat()
 
-	var isDragging by remember { mutableStateOf(false) }
-	var dragFraction by remember { mutableFloatStateOf(targetFraction) }
-	var widthPx by remember { mutableFloatStateOf(1f) }
-	val animatedFraction by animateFloatAsState(
-		targetValue = if (isDragging) dragFraction else targetFraction,
-		animationSpec = tween(durationMillis = if (isDragging || reducedMotion) 0 else 180),
-		label = "effort_slider_pos",
-	)
-	val previewIdx = if (isDragging) {
-		(dragFraction * (stopCount - 1)).roundToInt().coerceIn(0, stopCount - 1)
-	} else {
-		safeSelected
+	val select by rememberUpdatedState(onSelectIndex)
+	val preview by rememberUpdatedState(onPreviewIndexChange)
+	var position by remember(stopCount) { mutableFloatStateOf(targetFraction) }
+	var dragging by remember(stopCount) { mutableStateOf(false) }
+	var releases by remember { mutableIntStateOf(0) }
+	// Pointer movement writes directly to the drawing layer. Animate only a tap,
+	// a release between stops, or a selection change from the session.
+	LaunchedEffect(stopCount, releases, targetFraction, reducedMotion) {
+		if (dragging || position == targetFraction) return@LaunchedEffect
+		if (reducedMotion) position = targetFraction
+		else animate(position, targetFraction, animationSpec = tween(140)) { value, _ ->
+			if (!dragging) position = value
+		}
 	}
-	val showUltra = isUltraMax || (isDragging && previewIdx == stopCount - 1)
 
-	val shimmerPhase = if (showUltra && !reducedMotion) {
+	// Start the clock before reaching the last stop. The ordinary track never reads
+	// its value, so crossing into Max only changes drawing, not composition.
+	val shimmerPhase = if ((isUltraMax || dragging) && !reducedMotion) {
 		val inf = rememberInfiniteTransition(label = "effort_ultra_flow")
-		val value by inf.animateFloat(
+		inf.animateFloat(
 			initialValue = 0f,
 			targetValue = 1f,
 			animationSpec = infiniteRepeatable(tween(durationMillis = 3200, easing = LinearEasing), RepeatMode.Restart),
 			label = "effort_ultra_phase",
 		)
-		value
 	} else {
-		0.35f
+		null
 	}
 
 	val trackHeight = dims.effortSliderHeight
@@ -2715,130 +2736,124 @@ fun DshReasoningEffortSlider(
 	val thumbRadiusPx = with(density) { (thumbDiameter / 2f).toPx() }
 	val dotRadiusPx = with(density) { (dims.effortSliderDotSize / 2f).toPx() }
 
-	fun fractionFromX(xPx: Float): Float {
-		val minX = trackInsetPx + thumbRadiusPx
-		val maxX = (widthPx - trackInsetPx - thumbRadiusPx).coerceAtLeast(minX + 1f)
-		return ((xPx - minX) / (maxX - minX)).coerceIn(0f, 1f)
+	val aurora = remember(colors) {
+		Brush.horizontalGradient(
+			listOf(
+				colors.effortUltraGradientStart,
+				colors.effortUltraGradientMid,
+				colors.effortUltraGradientEnd,
+				colors.effortUltraGradientMid,
+				colors.effortUltraGradientStart,
+			),
+			tileMode = TileMode.Repeated,
+		)
 	}
-
-	Box(
+	val shimmer = remember(trackInsetPx, thumbRadiusPx) {
+		val h = (trackInsetPx + thumbRadiusPx) * 2f
+		Brush.linearGradient(
+			listOf(Color.Transparent, Color.White.copy(alpha = 0.28f), Color.Transparent),
+			start = Offset(-h, 0f),
+			end = Offset(h, h),
+		)
+	}
+	Canvas(
 		modifier = modifier
 			.fillMaxWidth()
 			.height(trackHeight)
 			.alpha(if (enabled) 1f else 0.55f)
-			.onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
 			.pointerInput(enabled, stopCount) {
 				if (!enabled) return@pointerInput
 				detectTapGestures { offset ->
-					val frac = fractionFromX(offset.x)
-					val idx = (frac * (stopCount - 1)).roundToInt().coerceIn(0, stopCount - 1)
-					onSelectIndex(idx)
+					select(effortStop(effortFraction(offset.x, size.width.toFloat(), size.height.toFloat()), stopCount))
 				}
 			}
 			.pointerInput(enabled, stopCount) {
 				if (!enabled) return@pointerInput
-				detectHorizontalDragGestures(
-					onDragStart = { offset ->
-						isDragging = true
-						dragFraction = fractionFromX(offset.x)
-						onPreviewIndexChange?.invoke((dragFraction * (stopCount - 1)).roundToInt().coerceIn(0, stopCount - 1))
-					},
-					onHorizontalDrag = { change, _ ->
-						change.consume()
-						dragFraction = fractionFromX(change.position.x)
-						onPreviewIndexChange?.invoke((dragFraction * (stopCount - 1)).roundToInt().coerceIn(0, stopCount - 1))
-					},
-					onDragEnd = {
-						val idx = (dragFraction * (stopCount - 1)).roundToInt().coerceIn(0, stopCount - 1)
-						isDragging = false
-						onPreviewIndexChange?.invoke(null)
-						onSelectIndex(idx)
-					},
-					onDragCancel = {
-						isDragging = false
-						onPreviewIndexChange?.invoke(null)
-					},
-				)
+				var lastStop = -1
+				fun move(x: Float) {
+					position = effortFraction(x, size.width.toFloat(), size.height.toFloat())
+					val stop = effortStop(position, stopCount)
+					if (lastStop != stop) {
+						lastStop = stop
+						preview?.invoke(stop)
+					}
+				}
+				fun finish(commit: Boolean) {
+					if (lastStop < 0) return
+					val stop = lastStop
+					lastStop = -1
+					dragging = false
+					releases++
+					preview?.invoke(null)
+					if (commit) select(stop)
+				}
+				try {
+					detectHorizontalDragGestures(
+						onDragStart = {
+							dragging = true
+							move(it.x)
+						},
+						onHorizontalDrag = { change, _ ->
+							change.consume()
+							move(change.position.x)
+						},
+						onDragEnd = { finish(true) },
+						onDragCancel = { finish(false) },
+					)
+				} finally {
+					finish(false)
+				}
 			}
 			.clip(CircleShape),
 	) {
-		Canvas(modifier = Modifier.fillMaxSize()) {
-			val h = size.height
-			val w = size.width
-			val cr = CornerRadius(h / 2f, h / 2f)
-			val minCx = trackInsetPx + thumbRadiusPx
-			val maxCx = (w - trackInsetPx - thumbRadiusPx).coerceAtLeast(minCx)
-			val thumbCx = minCx + (maxCx - minCx) * animatedFraction
-			val activeRight = (thumbCx + thumbRadiusPx + trackInsetPx).coerceAtMost(w)
+		val h = size.height
+		val w = size.width
+		val cr = CornerRadius(h / 2f, h / 2f)
+		val span = (w - h).coerceAtLeast(0f)
+		val thumbCx = h / 2f + span * position
+		val active = Size((thumbCx + h / 2f).coerceAtMost(w), h)
+		drawRoundRect(color = colors.selectorBg, size = size, cornerRadius = cr)
 
-			// Base inactive capsule
-			drawRoundRect(color = colors.selectorBg, size = size, cornerRadius = cr)
-
-			if (showUltra) {
-				val flowShift = shimmerPhase * w * 0.6f
-				val auroraBrush = Brush.linearGradient(
-					colors = listOf(
-						colors.effortUltraGradientStart,
-						colors.effortUltraGradientMid,
-						colors.effortUltraGradientEnd,
-						colors.effortUltraGradientMid,
-					),
-					start = Offset(-w * 0.2f + flowShift, 0f),
-					end = Offset(w * 1.1f + flowShift, h),
-				)
-				drawRoundRect(brush = auroraBrush, size = Size(activeRight, h), cornerRadius = cr)
-				val waveCenter = (shimmerPhase * (activeRight + h * 2f)) - h
-				val shimmerBrush = Brush.linearGradient(
-					colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.28f), Color.Transparent),
-					start = Offset(waveCenter - h, 0f),
-					end = Offset(waveCenter + h, h),
-				)
-				drawRoundRect(brush = shimmerBrush, size = Size(activeRight, h), cornerRadius = cr)
-				ultraEffortStars.forEach { star ->
-					val sx = star.xFrac * activeRight
-					if (sx < thumbCx - thumbRadiusPx * 0.5f) {
-						val twinkle = 0.45f + 0.55f * ((sin((shimmerPhase * 2f * PI + star.phase).toDouble()).toFloat() + 1f) / 2f)
-						drawCircle(
-							color = Color.White.copy(alpha = twinkle * 0.92f),
-							radius = with(density) { star.radiusDp.dp.toPx() },
-							center = Offset(sx, star.yFrac * h),
-						)
-					}
-				}
-			} else {
-				drawRoundRect(color = colors.effortTrackFill, size = Size(activeRight, h), cornerRadius = cr)
-				for (i in 0 until stopCount) {
-					val frac = i.toFloat() / (stopCount - 1).toFloat()
-					val cx = minCx + (maxCx - minCx) * frac
-					if (kotlin.math.abs(cx - thumbCx) > thumbRadiusPx * 0.9f) {
-						val inActive = cx < thumbCx
-						drawCircle(
-							color = if (inActive) Color.White.copy(alpha = 0.65f) else colors.labelTertiary.copy(alpha = 0.42f),
-							radius = dotRadiusPx,
-							center = Offset(cx, h / 2f),
-						)
-					}
+		val showUltra = if (dragging) effortStop(position, stopCount) == stopCount - 1 else isUltraMax
+		if (showUltra) {
+			val phase = shimmerPhase?.value ?: 0.35f
+			val flowShift = phase * w
+			val waveCenter = effortFlowX(phase, 0f, w, h)
+			translate(left = flowShift) {
+				drawRoundRect(aurora, Offset(-flowShift, 0f), active, cr)
+			}
+			translate(left = waveCenter) {
+				drawRoundRect(shimmer, Offset(-waveCenter, 0f), active, cr)
+			}
+			ultraEffortStars.forEach { star ->
+				val sx = effortFlowX(phase, star.xFrac, w, h)
+				val fade = (minOf(sx, thumbCx - thumbRadiusPx - sx) / (h * 0.35f)).coerceIn(0f, 1f)
+				if (fade > 0f) {
+					drawCircle(
+						color = Color.White.copy(alpha = fade * 0.87f),
+						radius = star.radiusDp.dp.toPx(),
+						center = Offset(sx, effortBubbleY(phase, star.phase, star.yFrac) * h),
+					)
 				}
 			}
-
-			// White circular thumb with subtle soft edge
-			drawCircle(
-				color = Color.Black.copy(alpha = 0.14f),
-				radius = thumbRadiusPx + 1f,
-				center = Offset(thumbCx, h / 2f + 1.5f),
-			)
-			drawCircle(
-				color = Color.White,
-				radius = thumbRadiusPx,
-				center = Offset(thumbCx, h / 2f),
-			)
-			drawCircle(
-				color = colors.borderL2,
-				radius = thumbRadiusPx,
-				center = Offset(thumbCx, h / 2f),
-				style = Stroke(width = 1f),
-			)
+		} else {
+			drawRoundRect(color = colors.effortTrackFill, size = active, cornerRadius = cr)
+			for (i in 0 until stopCount) {
+				val cx = h / 2f + span * i / (stopCount - 1)
+				if (kotlin.math.abs(cx - thumbCx) > thumbRadiusPx * 0.9f) {
+					drawCircle(
+						color = if (cx < thumbCx) Color.White.copy(alpha = 0.65f) else colors.labelTertiary.copy(alpha = 0.42f),
+						radius = dotRadiusPx,
+						center = Offset(cx, h / 2f),
+					)
+				}
+			}
 		}
+
+		val center = Offset(thumbCx, h / 2f)
+		drawCircle(Color.Black.copy(alpha = 0.14f), thumbRadiusPx + 1f, center + Offset(0f, 1.5f))
+		drawCircle(Color.White, thumbRadiusPx, center)
+		drawCircle(colors.borderL2, thumbRadiusPx, center, style = Stroke(width = 1f))
 	}
 }
 

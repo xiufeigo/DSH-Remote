@@ -214,7 +214,7 @@ class NativeSessionsActivity : ComponentActivity() {
 					.collect { ready ->
 						if (ready && pendingHeroPrompt == queued) {
 							pendingHeroPrompt = null
-							sessionsViewModel?.state?.value?.heroSelectedModel?.let { vm.selectModel(it) }
+							sessionsViewModel?.heroSelectedModel?.let { vm.selectModel(it) }
 							sessionsViewModel?.state?.value?.heroSelectedPermission?.let { vm.requestPermission(it) }
 							vm.updateDraft(queued)
 							vm.sendPrompt()
@@ -516,6 +516,7 @@ class NativeSessionsActivity : ComponentActivity() {
 					currentSessionsVm?.createSessionAt(targetCwd, wsId, preset)
 				}
 			},
+			heroModelSelection = { currentSessionsVm?.heroSelectedModel },
 			onHeroModelSelect = { currentSessionsVm?.selectHeroModel(it) },
 			onHeroPermissionSelect = { currentSessionsVm?.selectHeroPermission(it) },
 			onToggleDirectoryBrowser = { currentSessionsVm?.toggleDirectoryBrowser() },

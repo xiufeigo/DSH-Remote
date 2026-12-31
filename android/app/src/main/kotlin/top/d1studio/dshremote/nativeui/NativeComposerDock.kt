@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,13 +47,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import top.d1studio.dshremote.designsystem.DshAgentPresetIcon
@@ -77,7 +81,6 @@ import top.d1studio.dshremote.designsystem.DshFileTypeIcon
 import top.d1studio.dshremote.designsystem.DshGaugeIcon
 import top.d1studio.dshremote.designsystem.DshHairlineDivider
 import top.d1studio.dshremote.designsystem.DshIconButton
-import top.d1studio.dshremote.designsystem.DshLightningIcon
 import top.d1studio.dshremote.designsystem.DshMenuDivider
 import top.d1studio.dshremote.designsystem.DshMenuRow
 import top.d1studio.dshremote.designsystem.DshMenuSectionHeader
@@ -87,7 +90,6 @@ import top.d1studio.dshremote.designsystem.DshPaperclipIcon
 import top.d1studio.dshremote.designsystem.DshPermissionIcon
 import top.d1studio.dshremote.designsystem.DshPlusIcon
 import top.d1studio.dshremote.designsystem.DshReasoningEffortSlider
-import top.d1studio.dshremote.designsystem.DshResetEffortIcon
 import top.d1studio.dshremote.designsystem.DshSearchIcon
 import top.d1studio.dshremote.designsystem.DshSegmentedTaskProgressBar
 import top.d1studio.dshremote.designsystem.DshSpinningArc
@@ -1661,15 +1663,41 @@ private fun TelemetryKvRow(label: String, value: String) {
 	}
 }
 
+/** Measure the short labels once. Crossing a stop only toggles their draw layers;
+ * accessibility gets the current label, never the hidden alternatives. */
+@Composable
+private fun EffortPreviewLabel(
+	labels: List<String>,
+	current: () -> Int,
+	style: TextStyle,
+	lastStyle: TextStyle = style,
+) {
+	Box(
+		modifier = Modifier.clearAndSetSemantics {
+			labels.getOrNull(current())?.let { contentDescription = it }
+		},
+		contentAlignment = Alignment.Center,
+	) {
+		labels.forEachIndexed { index, text ->
+			BasicText(
+				text = text,
+				modifier = Modifier.graphicsLayer { alpha = if (current() == index) 1f else 0f },
+				style = if (index == labels.lastIndex) lastStyle else style,
+				maxLines = 1,
+			)
+		}
+	}
+}
+
 /**
  * Shared GPT-style adaptive model + reasoning effort control (used in Composer & Hero).
- * Stage `"effort"` (Images 3 & 5): Effort title + clickable `ModelName ›` + Reset + adaptive slider (purple flowing stars at max stop!).
+ * Stage `"effort"`: effort title, model switcher and adaptive slider.
  * Stage `"models"` (Image 4): Inline search + pill-tinted group headers + clean single-line model rows + checkmark.
  */
 @Composable
 internal fun NativeModelEffortControl(
 	controls: NativeSessionControls,
-	overrideSelection: NativeModelSelection? = null,
+	overrideSelection: () -> NativeModelSelection? = { null },
 	enabled: Boolean,
 	isChanging: Boolean,
 	expanded: Boolean,
@@ -1689,7 +1717,12 @@ internal fun NativeModelEffortControl(
 	val shapes = DshTheme.shapes
 	val typography = DshTheme.typography
 
-	val effModel = overrideSelection ?: controls.effectiveModel
+	// Only a provider/model change should recompose the popover anchor. Read the
+	// effort independently inside the chip label and the popover content.
+	val selection = { overrideSelection() ?: controls.effectiveModel }
+	val effModel by remember(selection) {
+		derivedStateOf { selection().copy(reasoningEffort = null) }
+	}
 	val selectedModelMeta = remember(controls, effModel) {
 		controls.modelGroups
 			.firstOrNull { it.id == effModel.provider }
@@ -1700,18 +1733,28 @@ internal fun NativeModelEffortControl(
 	val efforts = remember(effModel.provider, selectedModelMeta) {
 		filteredModelEfforts(effModel.provider, selectedModelMeta)
 	}
-	val activeEffortId = effModel.reasoningEffort ?: selectedModelMeta?.defaultReasoningEffort
-	val activeEffortIdx = efforts.indexOfFirst { it.id == activeEffortId }
-	val isHighestActive = efforts.size >= 2 && activeEffortIdx == efforts.lastIndex
-	val chipEffortLabel = efforts.getOrNull(activeEffortIdx)?.let(::effortDisplayLabel)
-		?: activeEffortId?.takeIf { it.isNotBlank() }?.let(::effortLabelZh)
-	var dragPreviewIdx by remember(expanded, effModel) { mutableStateOf<Int?>(null) }
+	val labels = remember(efforts) { efforts.map(::effortDisplayLabel) }
+	val activeEffortId by remember(selection, selectedModelMeta) {
+		derivedStateOf { selection().reasoningEffort ?: selectedModelMeta?.defaultReasoningEffort }
+	}
+	val activeEffortIdx by remember(efforts, selection, selectedModelMeta) {
+		derivedStateOf { efforts.indexOfFirst { it.id == activeEffortId } }
+	}
+	val currentLabel = {
+		labels.getOrNull(activeEffortIdx) ?: activeEffortId?.takeIf { it.isNotBlank() }?.let(::effortLabelZh)
+	}
 
 	Box(modifier = modifier) {
 		DshChipButton(
 			label = modelDisplayName,
-			secondaryLabel = chipEffortLabel,
-			secondaryColor = if (isHighestActive) colors.effortUltraAccent else colors.labelTertiary,
+			secondaryContent = {
+				val normal = typography.secondary13(colors.labelTertiary)
+				if (labels.size >= 2 && labels.all { it.length <= 5 } && activeEffortIdx >= 0) {
+					EffortPreviewLabel(labels, { activeEffortIdx }, normal, typography.secondary13(colors.effortUltraAccent))
+				} else {
+					currentLabel()?.let { BasicText(it, style = normal, maxLines = 1) }
+				}
+			},
 			shape = shapes.pill,
 			trailingIcon = {
 				if (isChanging) DshSpinningArc(size = dims.iconXs, color = colors.labelTertiary)
@@ -1731,9 +1774,12 @@ internal fun NativeModelEffortControl(
 			offsetY = spacing.md,
 		) {
 			if (stage == "effort") {
-				val displayIdx = dragPreviewIdx ?: activeEffortIdx
-				val isPreviewHighest = efforts.size >= 2 && displayIdx == efforts.lastIndex
-				val displayEffortTitle = efforts.getOrNull(displayIdx)?.let(::effortDisplayLabel) ?: chipEffortLabel ?: "默认"
+				var dragPreviewIdx by remember(efforts) { mutableStateOf<Int?>(null) }
+				// Keep the requested stop until the live session confirms or rejects it.
+				var requestedIdx by remember(effModel, efforts, activeEffortId) { mutableStateOf<Int?>(null) }
+				val selectedIdx = requestedIdx?.takeIf { isChanging } ?: activeEffortIdx
+				val displayIdx = { dragPreviewIdx ?: selectedIdx }
+				val hasSlider = activeEffortIdx >= 0 && efforts.size >= 2
 				Column(
 					modifier = Modifier
 						.fillMaxWidth()
@@ -1741,57 +1787,42 @@ internal fun NativeModelEffortControl(
 					horizontalAlignment = Alignment.CenterHorizontally,
 					verticalArrangement = Arrangement.spacedBy(spacing.sm),
 				) {
-					Row(
+					Column(
 						modifier = Modifier.fillMaxWidth(),
-						verticalAlignment = Alignment.CenterVertically,
+						horizontalAlignment = Alignment.CenterHorizontally,
+						verticalArrangement = Arrangement.spacedBy(spacing.xxs),
 					) {
-						Box(modifier = Modifier.size(dims.actionIconButtonSize), contentAlignment = Alignment.Center) {
-							DshLightningIcon(color = colors.labelTertiary, size = dims.iconMd)
+						if (hasSlider) {
+							EffortPreviewLabel(
+								labels = labels,
+								current = displayIdx,
+								style = typography.heading16(colors.effortNormalAccent),
+								lastStyle = typography.heading16(colors.effortUltraAccent),
+							)
+						} else {
+							BasicText(currentLabel() ?: "默认", style = typography.heading16(colors.effortNormalAccent), maxLines = 1)
 						}
-						Column(
-							modifier = Modifier.weight(1f),
-							horizontalAlignment = Alignment.CenterHorizontally,
-							verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+						Row(
+							modifier = Modifier
+								.clip(shapes.xs)
+								.clickable { onStageChange("models") }
+								.padding(horizontal = spacing.xs, vertical = spacing.xxs),
+							verticalAlignment = Alignment.CenterVertically,
+							horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
 						) {
 							BasicText(
-								text = displayEffortTitle,
-								style = typography.heading16(
-									if (isPreviewHighest) colors.effortUltraAccent else colors.effortNormalAccent,
-								),
+								text = modelDisplayName,
+								style = typography.secondary13(colors.labelSecondary),
 								maxLines = 1,
+								overflow = TextOverflow.Ellipsis,
 							)
-							Row(
-								modifier = Modifier
-									.clip(shapes.xs)
-									.clickable { onStageChange("models") }
-									.padding(horizontal = spacing.xs, vertical = spacing.xxs),
-								verticalAlignment = Alignment.CenterVertically,
-								horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-							) {
-								BasicText(
-									text = modelDisplayName,
-									style = typography.secondary13(colors.labelSecondary),
-									maxLines = 1,
-									overflow = TextOverflow.Ellipsis,
-								)
-								DshChevronRightIcon(color = colors.labelTertiary, size = dims.iconXs)
-							}
+							DshChevronRightIcon(color = colors.labelTertiary, size = dims.iconXs)
 						}
-						DshIconButton(
-							contentDesc = "重置推理强度",
-							enabled = efforts.isNotEmpty() && !isChanging,
-							onClick = {
-								val defId = selectedModelMeta?.defaultReasoningEffort ?: efforts.firstOrNull()?.id
-								if (defId != null) onSelectModel(effModel.copy(reasoningEffort = defId))
-							},
-							tint = colors.labelTertiary,
-							iconSize = dims.iconMd,
-							containerSize = dims.actionIconButtonSize,
-						) { tint, size -> DshResetEffortIcon(tint, size) }
 					}
-					if (isPreviewHighest) {
-						BasicText(
-							text = "使用额度消耗更快",
+					if (hasSlider) {
+						EffortPreviewLabel(
+							labels = listOf("拖动调节推理强度", "使用额度消耗更快"),
+							current = { if (displayIdx() == efforts.lastIndex) 1 else 0 },
 							style = typography.caption12(colors.labelTertiary),
 						)
 					}
@@ -1803,12 +1834,14 @@ internal fun NativeModelEffortControl(
 					} else if (efforts.size >= 2) {
 						DshReasoningEffortSlider(
 							stopCount = efforts.size,
-							selectedIndex = activeEffortIdx,
-							enabled = !isChanging,
-							isUltraMax = isHighestActive,
+							selectedIndex = selectedIdx,
+							enabled = enabled && !isChanging,
+							isUltraMax = selectedIdx == efforts.lastIndex,
 							onPreviewIndexChange = { dragPreviewIdx = it },
 							onSelectIndex = { idx ->
 								val targetEffort = efforts.getOrNull(idx) ?: return@DshReasoningEffortSlider
+								if (idx == activeEffortIdx) return@DshReasoningEffortSlider
+								requestedIdx = idx
 								onSelectModel(effModel.copy(reasoningEffort = targetEffort.id))
 							},
 							modifier = Modifier.padding(top = spacing.xxs, bottom = spacing.xxs),

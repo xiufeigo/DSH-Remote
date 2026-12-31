@@ -197,6 +197,7 @@ internal fun NativeHeroPane(
 	observeSidebarCollapse: Boolean = false,
 	onOpenDirectoryPicker: () -> Unit,
 	onHeroSend: (cwd: String, workspaceId: String?, agentPreset: String?, text: String) -> Unit,
+	heroModelSelection: () -> NativeModelSelection? = { null },
 	onHeroModelSelect: (NativeModelSelection) -> Unit = {},
 	onHeroPermissionSelect: (String) -> Unit = {},
 	onOpenWebView: () -> Unit,
@@ -677,7 +678,7 @@ internal fun NativeHeroPane(
 											if (heroControls != null) {
 												NativeModelEffortControl(
 													controls = heroControls,
-													overrideSelection = state.heroSelectedModel,
+													overrideSelection = heroModelSelection,
 													enabled = true,
 													isChanging = false,
 													expanded = heroModelMenuOpen,

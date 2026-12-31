@@ -1,6 +1,9 @@
 package top.d1studio.dshremote.nativeui
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -43,7 +46,6 @@ data class NativeSessionsUiState(
 	val autoReviewSafeCallsWritable: Boolean = true,
 	val isSavingAutoReviewSafeCalls: Boolean = false,
 	val heroControls: NativeSessionControls? = null,
-	val heroSelectedModel: NativeModelSelection? = null,
 	val heroSelectedPermission: String? = null,
 	val agentPresetRoster: NativeAgentPresetRoster? = null,
 	val pendingInstallationDirPath: String? = null,
@@ -676,8 +678,13 @@ class NativeSessionsViewModel(
 		}
 	}
 
+	// Only the home model chip and new-session creation consume this draft.
+	// Do not invalidate the entire workspace on every slider release.
+	var heroSelectedModel by mutableStateOf<NativeModelSelection?>(null)
+		private set
+
 	fun selectHeroModel(selection: NativeModelSelection) {
-		mutableState.update { it.copy(heroSelectedModel = selection) }
+		heroSelectedModel = selection
 	}
 
 	fun selectHeroPermission(preset: String) {

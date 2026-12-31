@@ -1579,29 +1579,6 @@ fun DshCircleVectorButton(
 }
 
 @Composable
-fun DshLightningIcon(color: Color, size: Dp = 16.dp) {
-	DshSvgIcon(
-		size = size,
-		color = color,
-		strokeRatio = 1.4f,
-		strokedPaths = listOf("M9.2 1.8L3.6 9.1H7.8L6.8 14.2L12.4 6.9H8.2L9.2 1.8Z"),
-	)
-}
-
-@Composable
-fun DshResetEffortIcon(color: Color, size: Dp = 16.dp) {
-	DshSvgIcon(
-		size = size,
-		color = color,
-		strokeRatio = 1.4f,
-		strokedPaths = listOf(
-			"M13.2 8A5.2 5.2 0 1 1 11.7 4.35L13.3 5.9",
-			"M13.3 2.5V5.9H9.9",
-		),
-	)
-}
-
-@Composable
 fun DshTerminalIcon(color: Color, size: Dp = 16.dp) {
 	DshSvgIcon(
 		size = size,
