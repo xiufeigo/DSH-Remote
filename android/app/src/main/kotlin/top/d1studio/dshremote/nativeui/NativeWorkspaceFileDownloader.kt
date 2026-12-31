@@ -12,8 +12,8 @@ internal suspend fun writeNativeWorkspaceFile(
 	output: OutputStream,
 ) {
 	if (file.type != "file") throw NativeApiException("invalid-request", 400, "Workspace entry is not a regular file")
-	val expectedSize = file.size ?: throw NativeApiException("invalid-request", 400, "Workspace file size is unavailable")
-	if (expectedSize !in 0..NATIVE_WORKSPACE_FILE_MAX_BYTES) {
+	var expectedSize = file.size
+	if (expectedSize != null && expectedSize !in 0..NATIVE_WORKSPACE_FILE_MAX_BYTES) {
 		throw NativeApiException("workspace-file-too-large", 413, "Workspace file exceeds the Native 32 MiB limit")
 	}
 	var offset = 0L
@@ -23,8 +23,15 @@ internal suspend fun writeNativeWorkspaceFile(
 		if (++chunks > NATIVE_WORKSPACE_FILE_MAX_BYTES / NATIVE_WORKSPACE_FILE_CHUNK_BYTES + 2) {
 			throw NativeApiException("invalid-response", null, "Workspace file has too many chunks")
 		}
-		val length = minOf(NATIVE_WORKSPACE_FILE_CHUNK_BYTES.toLong(), (expectedSize - offset).coerceAtLeast(1L)).toInt()
+		val remaining = (expectedSize ?: NATIVE_WORKSPACE_FILE_MAX_BYTES) - offset
+		val length = minOf(NATIVE_WORKSPACE_FILE_CHUNK_BYTES.toLong(), remaining.coerceAtLeast(1L)).toInt()
 		val chunk = reader(file.path, offset, length)
+		if (expectedSize == null) {
+			if (chunk.size !in 0..NATIVE_WORKSPACE_FILE_MAX_BYTES) {
+				throw NativeApiException("workspace-file-too-large", 413, "Workspace file exceeds the Native 32 MiB limit")
+			}
+			expectedSize = chunk.size
+		}
 		if (chunk.offset != offset || chunk.size != expectedSize || chunk.data.size > length || offset + chunk.data.size > expectedSize) {
 			throw NativeApiException("invalid-response", null, "Workspace file chunk does not match the listing")
 		}

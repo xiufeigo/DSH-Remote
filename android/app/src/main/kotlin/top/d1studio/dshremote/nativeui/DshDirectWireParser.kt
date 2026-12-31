@@ -209,7 +209,7 @@ object DshDirectWireParser {
 			?: throw NativeContractException("Snapshot missing records")
 		val snapshot = parseTimelineRecords(records, expectedSessionId, raw.opt("cursor"), raw.opt("hasMore"), toolCallMeta)
 		val toolMetas = extractToolResultMetas(records)
-		val turns = extractTurnMetas(records)
+		val turns = snapshot.pageTurns
 		val projections = raw.optJSONObject("projections")?.let(::parseSessionProjections)
 		val initialRunning = turns.lastOrNull()?.status == "running"
 		val streamingDraft = raw.optJSONObject("assistantStream")?.let(::parseAssistantStreamBaseline)
@@ -281,6 +281,7 @@ object DshDirectWireParser {
 			cursor = cursor,
 			hasMore = rawHasMore || omittedEntries > 0,
 			messages = retainedReversed,
+			pageTurns = extractTurnMetas(records),
 			ignoredRecords = ignoredRecords,
 			omittedEntries = omittedEntries,
 			truncatedTextEntries = truncatedTextEntries,
@@ -1460,6 +1461,7 @@ object DshDirectWireParser {
 					role = "assistant",
 					timestamp = time,
 					status = if (data.optBoolean("interrupted", false)) "interrupted" else "completed",
+					turnNumber = safeLong(data.opt("turn"))?.takeIf { it in 1..Int.MAX_VALUE }?.toInt(),
 					text = text,
 					textTruncated = false,
 					reasoning = reasoning,
@@ -2269,6 +2271,21 @@ object DshDirectWireParser {
 		return null
 	}
 
+	private fun deliveryMeta(data: JSONObject, seq: Long): NativeTurnEventMeta? {
+		val turn = safeLong(data.opt("turn"))?.takeIf { it in 1..Int.MAX_VALUE }?.toInt() ?: return null
+		if (boundedString(data, "callId", MAX_ID).isNullOrBlank()) return null
+		val files = data.optJSONArray("files") ?: return null
+		val byPath = linkedMapOf<String, NativeDelivery>()
+		for (i in 0 until files.length().coerceAtMost(100)) {
+			val file = files.optJSONObject(i) ?: continue
+			val path = boundedString(file, "path", MAX_CWD)?.takeIf { it.isNotBlank() } ?: continue
+			if (file.has("description") && file.opt("description") !is String) continue
+			byPath[path] = NativeDelivery(path, boundedString(file, "description", 1024))
+		}
+		if (byPath.isEmpty()) return null
+		return NativeTurnEventMeta(turn, seq, deliveries = byPath.values.toList())
+	}
+
 	private fun extractTurnMetas(records: JSONArray): List<NativeTurnEventMeta> {
 		val byTurn = LinkedHashMap<Int, NativeTurnEventMeta>()
 		val stepCountByTurn = HashMap<Int, Int>()
@@ -2282,6 +2299,11 @@ object DshDirectWireParser {
 			val time = safeLong(ev.opt("time"))
 			val data = ev.optJSONObject("data") ?: continue
 			when (ev.optString("type")) {
+				"deliverables/presented" -> {
+					val delivery = deliveryMeta(data, seq) ?: continue
+					val prev = byTurn[delivery.turn]
+					byTurn[delivery.turn] = prev?.copy(deliveries = prev.deliveries.mergeDeliveries(delivery.deliveries)) ?: delivery
+				}
 				"turn/start" -> {
 					val turn = safeLong(data.opt("turn"))?.toInt() ?: byTurn.size + 1
 					byTurn[turn] = NativeTurnEventMeta(turn = turn, seq = seq, startedAt = time, status = "running")
@@ -2358,6 +2380,7 @@ object DshDirectWireParser {
 		val time = safeLong(ev.opt("time"))
 		val data = ev.optJSONObject("data") ?: return null
 		return when (ev.optString("type")) {
+			"deliverables/presented" -> deliveryMeta(data, seq)?.let { NativeTimelineTurnEvent(sessionId, "delivery", it) }
 			"turn/start" -> {
 				val turn = safeLong(data.opt("turn"))?.toInt() ?: 0
 				NativeTimelineTurnEvent(sessionId, "start", NativeTurnEventMeta(turn = turn, seq = seq, startedAt = time, status = "running"))

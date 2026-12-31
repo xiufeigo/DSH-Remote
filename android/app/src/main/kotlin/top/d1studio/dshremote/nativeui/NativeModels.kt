@@ -158,6 +158,7 @@ data class NativeTimelineMessage(
 	val resultIsError: Boolean? = null,
 	val requestId: String? = null,
 	val attachments: List<NativeTimelineAttachment> = emptyList(),
+	val turnNumber: Int? = null,
 )
 
 data class NativeTimelineSnapshot(
@@ -168,6 +169,7 @@ data class NativeTimelineSnapshot(
 	val ignoredRecords: Int,
 	val omittedEntries: Int,
 	val truncatedTextEntries: Int,
+	val pageTurns: List<NativeTurnEventMeta> = emptyList(),
 )
 
 data class NativeMutationReceipt(
@@ -413,6 +415,11 @@ data class NativeToolResultMeta(
 	val truncated: Boolean = false,
 )
 
+data class NativeDelivery(val path: String, val description: String? = null)
+
+internal fun List<NativeDelivery>.mergeDeliveries(newer: List<NativeDelivery>): List<NativeDelivery> =
+	if (isEmpty()) newer else if (newer.isEmpty()) this else (this + newer).associateBy { it.path }.values.toList().takeLast(100)
+
 data class NativeTurnEventMeta(
 	val turn: Int,
 	val seq: Long,
@@ -432,6 +439,7 @@ data class NativeTurnEventMeta(
 	val stepCount: Int = 0,
 	val toolMs: Long = 0L,
 	val llmMs: Long = 0L,
+	val deliveries: List<NativeDelivery> = emptyList(),
 )
 
 data class NativeTokenUsageProjection(

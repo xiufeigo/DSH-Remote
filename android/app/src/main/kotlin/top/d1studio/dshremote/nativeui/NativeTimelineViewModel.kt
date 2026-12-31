@@ -659,6 +659,11 @@ class NativeTimelineViewModel(
 							}
 							is NativeTimelineTurnEvent -> {
 								mutableState.update { current ->
+									if (event.phase == "delivery") {
+										val prev = current.turnMetas.firstOrNull { it.turn == event.meta.turn }
+										val merged = prev?.copy(deliveries = prev.deliveries.mergeDeliveries(event.meta.deliveries)) ?: event.meta
+										return@update current.copy(turnMetas = (current.turnMetas.filterNot { it.turn == merged.turn } + merged).sortedBy { it.turn })
+									}
 									val updatedTurns = if (event.phase == "start") {
 										current.turnMetas.filterNot { it.turn == event.meta.turn } + event.meta
 									} else {
@@ -1551,11 +1556,14 @@ class NativeTimelineViewModel(
 					}
 				}
 				mutableState.update { it.copy(workspaceFileNotice = "已保存：${file.name}") }
+				showTransientControlsNotice("已保存：${file.name}")
 			} catch (error: CancellationException) {
 				throw error
 			} catch (error: Exception) {
-				val code = (error as? NativeApiException)?.code ?: "workspace-file-save-failed"
-				mutableState.update { it.copy(workspaceFileNotice = "保存失败（$code），文件可能不完整") }
+				val notice = if ((error as? NativeApiException)?.code == "workspace-file-too-large")
+					"文件超过 32 MiB，无法保存" else "保存失败，请检查文件是否完整"
+				mutableState.update { it.copy(workspaceFileNotice = notice) }
+				showTransientControlsNotice(notice)
 			} finally {
 				mutableState.update { it.copy(savingWorkspaceFilePath = null) }
 			}

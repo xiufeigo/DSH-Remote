@@ -91,15 +91,19 @@ class NativeSessionsActivity : ComponentActivity() {
 		importPickedAttachments(this, uris, viewModel)
 	}
 	private var pendingImageSave: NativePendingImageSave? = null
-	private var pendingWorkspaceFileSave: NativeWorkspaceFileEntry? = null
+	private var pendingWorkspaceFileSave: Pair<NativeTimelineViewModel, NativeWorkspaceFileEntry>? = null
 	private val workspaceFileSaver = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
 		val pending = pendingWorkspaceFileSave ?: return@registerForActivityResult
 		pendingWorkspaceFileSave = null
 		val uri = result.data?.data
 		if (result.resultCode != RESULT_OK || uri == null) return@registerForActivityResult
+		if (pending.first !== activeTimelineViewModel) {
+			Toast.makeText(this, "会话已切换，请重新选择要保存的文件", Toast.LENGTH_SHORT).show()
+			return@registerForActivityResult
+		}
 		try {
 			val output = contentResolver.openOutputStream(uri, "wt") ?: throw IllegalStateException("No output stream")
-			activeTimelineViewModel?.saveWorkspaceFile(pending, output) ?: output.close()
+			pending.first.saveWorkspaceFile(pending.second, output)
 		} catch (_: Exception) {
 			Toast.makeText(this, "文件保存失败", Toast.LENGTH_SHORT).show()
 		}
@@ -856,7 +860,7 @@ class NativeSessionsActivity : ComponentActivity() {
 		if (file.type != "file" || (file.size != null && file.size !in 0..NATIVE_WORKSPACE_FILE_MAX_BYTES) ||
 			activeTimelineViewModel?.state?.value?.savingWorkspaceFilePath != null
 		) return
-		pendingWorkspaceFileSave = file
+		pendingWorkspaceFileSave = (activeTimelineViewModel ?: return) to file
 		val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
 			addCategory(Intent.CATEGORY_OPENABLE)
 			type = "application/octet-stream"

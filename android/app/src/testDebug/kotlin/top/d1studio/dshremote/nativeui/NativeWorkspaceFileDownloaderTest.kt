@@ -8,6 +8,19 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 
 class NativeWorkspaceFileDownloaderTest {
+	@Test fun `preview downloads learn size on first chunk and reject oversize before writing`(): Unit = runBlocking {
+		val output = ByteArrayOutputStream()
+		val preview = file(1).copy(size = null)
+		writeNativeWorkspaceFile(preview, { _, _, _ -> NativeWorkspaceFileChunk(byteArrayOf(1), 0, 1, true, VERSION) }, output)
+		assertThrows(NativeApiException::class.java) {
+			runBlocking {
+				writeNativeWorkspaceFile(preview, { _, _, _ ->
+					NativeWorkspaceFileChunk(byteArrayOf(2), 0, NATIVE_WORKSPACE_FILE_MAX_BYTES + 1, false, VERSION)
+				}, output)
+			}
+		}
+		assertArrayEquals(byteArrayOf(1), output.toByteArray())
+	}
 	@Test
 	fun `writes exact binary across bounded chunks`(): Unit = runBlocking {
 		val bytes = ByteArray(300_000) { index -> (index * 31 + 7).toByte() }

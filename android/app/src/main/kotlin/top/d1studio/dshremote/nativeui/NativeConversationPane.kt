@@ -132,7 +132,7 @@ internal enum class NativeConversationTab(val label: String) {
 	STATS("统计"),
 }
 
-private sealed interface ChatRenderItem {
+internal sealed interface ChatRenderItem {
 	val key: String
 	data class UserBubble(val msg: NativeTimelineMessage, val turnIndex: Int) : ChatRenderItem {
 		override val key: String = "u_${msg.id}"
@@ -746,6 +746,7 @@ internal fun NativeConversationPane(
 	onToggleSidebar: () -> Unit,
 	onToggleRightbar: () -> Unit,
 	onOpenFilePreview: (String) -> Unit,
+	onSaveDelivery: (NativeWorkspaceFileEntry) -> Unit,
 	onRefresh: () -> Unit,
 	onOpenWebView: () -> Unit,
 	onDraftChange: (String) -> Unit,
@@ -1172,6 +1173,9 @@ internal fun NativeConversationPane(
 																onSave = onSaveImage,
 															)
 														}
+														item.turnMeta?.deliveries?.forEach { file ->
+															NativeDeliveryCard(file, state, onOpenFilePreview, onSaveDelivery)
+														}
 														// Official TurnTailNodeView footer: optical -6dp start, 16dp icons, 8dp gap, [用量 X tok], HH:mm (no `· `).
 														Row(
 															modifier = Modifier
@@ -1328,6 +1332,9 @@ internal fun NativeConversationPane(
 																text = item.draft.reasoning,
 																style = typography.caption12(colors.labelTertiary),
 															)
+														}
+														item.draft.toolCallNames.filter { it.isNotBlank() }.forEach { name ->
+															BasicText("正在准备调用 $name", style = typography.caption12(colors.labelSecondary))
 														}
 														if (item.draft.text.isNotBlank()) {
 															NativeMarkdownView(
@@ -1785,7 +1792,7 @@ private fun UserMessageBubble(
 	}
 }
 
-private fun buildChatRenderItems(
+internal fun buildChatRenderItems(
 	messages: List<NativeTimelineMessage>,
 	admittingMessages: List<NativeTimelineMessage> = emptyList(),
 	turnMetas: List<NativeTurnEventMeta>,
@@ -1794,6 +1801,7 @@ private fun buildChatRenderItems(
 	sessionRunning: Boolean,
 ): List<ChatRenderItem> {
 	val merged = mergeNativeToolMessages(messages)
+	val turnsByNumber = turnMetas.associateBy { it.turn }
 	val out = ArrayList<ChatRenderItem>(merged.size + 4)
 	var turnIdx = 0
 	var currentTurnStartMs: Long? = null
@@ -1802,11 +1810,19 @@ private fun buildChatRenderItems(
 
 	fun flushTurn(isFinalOpenTurn: Boolean) {
 		if (turnBuffer.isEmpty()) return
-		val meta = turnMetas.firstOrNull { it.turn == turnIdx }
-			?: turnMetas.getOrNull(turnIdx - 1)
-		val finalReplyIdx = turnBuffer.indexOfLast {
-			it.role == "assistant" && (it.text.isNotBlank() || it.attachments.isNotEmpty())
+		val lastAssistant = turnBuffer.lastOrNull { it.role == "assistant" }
+		val explicitTurn = lastAssistant?.turnNumber
+		val meta = if (explicitTurn != null) turnsByNumber[explicitTurn] else {
+			val seq = lastAssistant?.seq ?: turnBuffer.last().seq
+			val index = turnMetas.binarySearchBy(seq) { it.seq }
+			turnMetas.getOrNull(if (index >= 0) index else -index - 2)
 		}
+		// A tool after an assistant step means the turn has not produced a final reply yet.
+		val finalReplyIdx = turnBuffer.indexOfLast { it.role == "assistant" || it.role == "tool" }
+			.takeIf { index ->
+				val last = turnBuffer.getOrNull(index)
+				last?.role == "assistant" && (last.text.isNotBlank() || last.attachments.isNotEmpty())
+			} ?: -1
 		val hasFinalAnswer = finalReplyIdx >= 0
 		val processEndIdx = if (hasFinalAnswer) finalReplyIdx else turnBuffer.size
 		val processTools = ArrayList<NativeTimelineMessage>()
@@ -1862,7 +1878,7 @@ private fun buildChatRenderItems(
 				)
 			}
 			out += ChatRenderItem.AssistantReply(finalMsg, meta)
-			for (i in (finalReplyIdx + 1) until turnBuffer.size) {
+			for (i in turnBuffer.indices) {
 				val tail = turnBuffer[i]
 				if (tail.role == "system" && tail.text.isNotBlank()) out += ChatRenderItem.SystemNotice(tail)
 			}
