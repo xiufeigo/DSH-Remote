@@ -965,6 +965,45 @@ data class NativePluginEntryInfo(
 	val patchId: String? = null,
 )
 
+data class NativePluginSidebarPanel(
+	val panelId: String,
+	val packageName: String,
+	val label: String,
+	val order: Int = 50,
+	val svgMarkup: String? = null,
+)
+
+data class NativePluginRightTabSpec(
+	val tabKindId: String,
+	val packageName: String,
+	val title: String,
+)
+
+data class NativePluginDetailActionSpec(
+	val actionId: String,
+	val packageName: String,
+	val label: String,
+	val slotKind: String,
+)
+
+data class NativePluginToolViewSpec(
+	val toolName: String,
+	val packageName: String,
+	val targetPanelId: String? = null,
+	val targetRightTabId: String? = null,
+)
+
+data class NativePluginUiCatalog(
+	val bootRev: String = "",
+	val sidebarPanels: List<NativePluginSidebarPanel> = emptyList(),
+	val rightTabs: List<NativePluginRightTabSpec> = emptyList(),
+	val detailActions: List<NativePluginDetailActionSpec> = emptyList(),
+	val toolViews: List<NativePluginToolViewSpec> = emptyList(),
+) {
+	fun isEmpty(): Boolean =
+		sidebarPanels.isEmpty() && rightTabs.isEmpty() && detailActions.isEmpty() && toolViews.isEmpty()
+}
+
 data class NativeFeedbackItem(
 	val messageId: String,
 	val rating: String,

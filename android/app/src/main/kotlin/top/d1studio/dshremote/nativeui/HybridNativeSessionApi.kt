@@ -146,6 +146,10 @@ class HybridNativeSessionApi(
 		if (modeRef.get() == TransportMode.BFF) null else direct.loadQuotaMeterProviders(probe)
 	override suspend fun mutateQuotaMeterGateway(provider: String?, family: String?, resetSuppressed: Boolean): List<NativeQuotaProviderEntry>? =
 		if (modeRef.get() == TransportMode.BFF) null else direct.mutateQuotaMeterGateway(provider, family, resetSuppressed)
+	override suspend fun loadPluginUiCatalog(
+		cachedFragments: Map<String, NativePluginUiCatalog>,
+	): Pair<NativePluginUiCatalog, Map<String, NativePluginUiCatalog>> =
+		if (modeRef.get() == TransportMode.BFF) NativePluginUiCatalog() to cachedFragments else direct.loadPluginUiCatalog(cachedFragments)
 
 	override suspend fun loadCapabilities(): NativeHello = withDirectFallback { _, api -> api.loadCapabilities() }
 	override suspend fun loadTimeline(sessionId: String): NativeTimelineSnapshot = withDirectFallback { _, api -> api.loadTimeline(sessionId) }

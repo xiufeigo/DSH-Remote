@@ -201,6 +201,9 @@ interface NativeSessionApi {
 	suspend fun unsetCredential(ref: String): Boolean = false
 	suspend fun loadQuotaMeterProviders(probe: Boolean = true): List<NativeQuotaProviderEntry>? = null
 	suspend fun mutateQuotaMeterGateway(provider: String? = null, family: String? = null, resetSuppressed: Boolean = false): List<NativeQuotaProviderEntry>? = null
+	suspend fun loadPluginUiCatalog(
+		cachedFragments: Map<String, NativePluginUiCatalog> = emptyMap(),
+	): Pair<NativePluginUiCatalog, Map<String, NativePluginUiCatalog>> = NativePluginUiCatalog() to cachedFragments
 	fun close() {}
 }
 

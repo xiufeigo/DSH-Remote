@@ -1019,6 +1019,7 @@ private class NativeSessionsViewModelFactory(
 			NativeReadCacheProvider.forConnection(context, config.storageNamespace()),
 			NativeAccountSnapshotCache(File(context.filesDir, "native-account-cache")),
 			config.storageNamespace(),
+			NativePluginUiExtensionCache(File(context.filesDir, "plugin_ui_extensions")),
 		) as T
 	}
 }

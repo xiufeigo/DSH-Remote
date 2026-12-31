@@ -3430,4 +3430,555 @@ object DshDirectWireParser {
 		}
 		return out
 	}
+
+	// ── Third-party DSH Web UI Plugin Discovery (Zero-WebView) ─────────────────
+
+	data class BootGraphEntry(
+		val id: String,
+		val url: String,
+		val rev: String,
+	)
+
+	data class BootGraphManifest(
+		val rev: String,
+		val thirdPartyEntries: List<BootGraphEntry>,
+	)
+
+	private val ignoredPluginIds = setOf(
+		"plugins",
+		"plugin-manager",
+		"automations",
+		"schedules",
+		"schedule",
+		"dsh-remote",
+		"dsh-remote-plugin",
+		"dsh-meter",
+	)
+
+	fun isIgnoredExtensionId(id: String): Boolean {
+		val clean = id.trim()
+		return clean.isEmpty() || clean.startsWith("@deepseek-ai/") || clean in ignoredPluginIds
+	}
+
+	private fun sanitizeExtensionSvg(raw: String?): String? {
+		if (raw.isNullOrBlank()) return null
+		val trimmed = raw.trim()
+		if (!trimmed.startsWith("<svg") || trimmed.length > 8_192) return null
+		if (Regex("""<script|on\w+\s*=|javascript:|<foreignObject""", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) return null
+		return trimmed
+	}
+
+	private fun normalizeBootEntryUrl(rawUrl: String): String? {
+		val clean = rawUrl.trim()
+		if (clean.isEmpty() || clean.startsWith("//") || clean.contains("://") || clean.contains("..")) return null
+		if (clean.contains('\r') || clean.contains('\n') || clean.contains('\u0000')) return null
+		val normalized = when {
+			clean.startsWith("./") -> "/${clean.removePrefix("./")}"
+			clean.startsWith("/") -> clean
+			else -> "/$clean"
+		}
+		return normalized.takeIf { it.startsWith("/plugins/") }
+	}
+
+	fun parseBootManifestFromIndexHtml(html: String): BootGraphManifest? {
+		val markers = listOf(
+			"""globalThis["__DSH_BOOT__"]""",
+			"""globalThis['__DSH_BOOT__']""",
+			"globalThis.__DSH_BOOT__",
+			"window.__DSH_BOOT__",
+			"""window["__DSH_BOOT__"]""",
+		)
+		var jsonStart = -1
+		for (marker in markers) {
+			val idx = html.indexOf(marker)
+			if (idx < 0) continue
+			val eqIdx = html.indexOf('=', idx + marker.length)
+			if (eqIdx < 0 || eqIdx - idx > marker.length + 12) continue
+			val braceIdx = html.indexOf('{', eqIdx + 1)
+			if (braceIdx >= 0 && braceIdx - eqIdx < 16) {
+				jsonStart = braceIdx
+				break
+			}
+		}
+		if (jsonStart < 0) return null
+		val jsonEnd = findMatchingJsonBraceEnd(html, jsonStart) ?: return null
+		val obj = try {
+			JSONObject(html.substring(jsonStart, jsonEnd + 1))
+		} catch (_: JSONException) {
+			return null
+		}
+		val rev = boundedString(obj, "rev", 128) ?: ""
+		val entries = obj.optJSONArray("entries") ?: return BootGraphManifest(rev, emptyList())
+		val thirdParty = ArrayList<BootGraphEntry>()
+		for (i in 0 until entries.length().coerceAtMost(512)) {
+			val item = entries.optJSONObject(i) ?: continue
+			val id = boundedString(item, "id", MAX_ID) ?: continue
+			val url = boundedString(item, "url", MAX_CWD) ?: continue
+			val entryRev = boundedString(item, "rev", 128) ?: ""
+			if (isIgnoredExtensionId(id)) continue
+			val normalizedUrl = normalizeBootEntryUrl(url) ?: continue
+			thirdParty += BootGraphEntry(id = id, url = normalizedUrl, rev = entryRev)
+		}
+		return BootGraphManifest(rev = rev, thirdPartyEntries = thirdParty)
+	}
+
+	private fun findMatchingJsonBraceEnd(text: String, startBrace: Int): Int? {
+		var depth = 0
+		var inString = false
+		var escaped = false
+		for (i in startBrace until text.length) {
+			val ch = text[i]
+			if (inString) {
+				if (escaped) {
+					escaped = false
+				} else if (ch == '\\') {
+					escaped = true
+				} else if (ch == '"') {
+					inString = false
+				}
+				continue
+			}
+			when (ch) {
+				'"' -> inString = true
+				'{' -> depth += 1
+				'}' -> {
+					depth -= 1
+					if (depth == 0) return i
+				}
+			}
+		}
+		return null
+	}
+
+	fun parseUiExtensionsCatalogJson(rawJson: String): NativePluginUiCatalog? {
+		if (rawJson.isBlank() || rawJson.length > 512 * 1024) return null
+		val root = try {
+			JSONObject(rawJson)
+		} catch (_: JSONException) {
+			return null
+		}
+		val catalogObj = if (root.has("catalog")) {
+			if (root.isNull("catalog")) return null
+			root.optJSONObject("catalog") ?: return null
+		} else {
+			root
+		}
+		val bootRev = boundedString(catalogObj, "bootRev", 128) ?: ""
+		val panels = ArrayList<NativePluginSidebarPanel>()
+		val seenPanels = HashSet<String>()
+		catalogObj.optJSONArray("sidebarPanels")?.let { arr ->
+			for (i in 0 until arr.length().coerceAtMost(64)) {
+				val p = arr.optJSONObject(i) ?: continue
+				val panelId = boundedString(p, "panelId", 160) ?: continue
+				val packageName = boundedString(p, "packageName", 160) ?: panelId
+				val label = boundedString(p, "label", 80) ?: continue
+				if (isIgnoredExtensionId(panelId) || isIgnoredExtensionId(packageName)) continue
+				if (!seenPanels.add(panelId)) continue
+				val order = if (p.has("order") && !p.isNull("order")) p.optInt("order", 50) else 50
+				val svg = sanitizeExtensionSvg(p.optString("svgMarkup").takeIf { it.isNotBlank() && !p.isNull("svgMarkup") })
+				panels += NativePluginSidebarPanel(
+					panelId = panelId,
+					packageName = packageName,
+					label = label,
+					order = order,
+					svgMarkup = svg,
+				)
+			}
+		}
+		panels.sortBy { it.order }
+
+		val rightTabs = ArrayList<NativePluginRightTabSpec>()
+		val seenTabs = HashSet<String>()
+		catalogObj.optJSONArray("rightTabs")?.let { arr ->
+			for (i in 0 until arr.length().coerceAtMost(64)) {
+				val t = arr.optJSONObject(i) ?: continue
+				val tabKindId = boundedString(t, "tabKindId", 160) ?: continue
+				val packageName = boundedString(t, "packageName", 160) ?: tabKindId
+				val title = boundedString(t, "title", 80) ?: continue
+				if (isIgnoredExtensionId(packageName) || !seenTabs.add(tabKindId)) continue
+				rightTabs += NativePluginRightTabSpec(tabKindId = tabKindId, packageName = packageName, title = title)
+			}
+		}
+
+		val detailActions = ArrayList<NativePluginDetailActionSpec>()
+		val seenActions = HashSet<String>()
+		catalogObj.optJSONArray("detailActions")?.let { arr ->
+			for (i in 0 until arr.length().coerceAtMost(64)) {
+				val a = arr.optJSONObject(i) ?: continue
+				val actionId = boundedString(a, "actionId", 160) ?: continue
+				val packageName = boundedString(a, "packageName", 160) ?: actionId
+				val label = boundedString(a, "label", 80) ?: "配置"
+				val slotKind = boundedString(a, "slotKind", 64) ?: "plugins.detail.actions"
+				if (isIgnoredExtensionId(packageName)) continue
+				if (!seenActions.add("$slotKind:$packageName:$actionId")) continue
+				detailActions += NativePluginDetailActionSpec(
+					actionId = actionId,
+					packageName = packageName,
+					label = label,
+					slotKind = slotKind,
+				)
+			}
+		}
+
+		val toolViews = ArrayList<NativePluginToolViewSpec>()
+		val seenTools = HashSet<String>()
+		catalogObj.optJSONArray("toolViews")?.let { arr ->
+			for (i in 0 until arr.length().coerceAtMost(256)) {
+				val tv = arr.optJSONObject(i) ?: continue
+				val toolName = boundedString(tv, "toolName", 160) ?: continue
+				val packageName = boundedString(tv, "packageName", 160) ?: continue
+				if (isIgnoredExtensionId(packageName) || !seenTools.add(toolName)) continue
+				val targetPanelId = if (tv.isNull("targetPanelId")) null else boundedString(tv, "targetPanelId", 160)
+				val targetRightTabId = if (tv.isNull("targetRightTabId")) null else boundedString(tv, "targetRightTabId", 160)
+				toolViews += NativePluginToolViewSpec(
+					toolName = toolName,
+					packageName = packageName,
+					targetPanelId = targetPanelId,
+					targetRightTabId = targetRightTabId,
+				)
+			}
+		}
+
+		return NativePluginUiCatalog(
+			bootRev = bootRev,
+			sidebarPanels = panels,
+			rightTabs = rightTabs,
+			detailActions = detailActions,
+			toolViews = toolViews,
+		)
+	}
+
+	private val jsStringLiteralExpr = """(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\$])*)`)"""
+	private val jsIdentPattern = """[A-Za-z_$][A-Za-z0-9_$]*"""
+
+	private fun extractQuotedValue(m: MatchResult, startGroup: Int): String? {
+		val raw = m.groupValues.getOrNull(startGroup)?.takeIf { it.isNotEmpty() }
+			?: m.groupValues.getOrNull(startGroup + 1)?.takeIf { it.isNotEmpty() }
+			?: m.groupValues.getOrNull(startGroup + 2)?.takeIf { it.isNotEmpty() }
+			?: return null
+		return unescapeSimpleJsString(raw)
+	}
+
+	private fun unescapeSimpleJsString(raw: String): String =
+		raw.replace("\\n", "\n")
+			.replace("\\\"", "\"")
+			.replace("\\'", "'")
+			.replace("\\`", "`")
+			.replace("\\\\", "\\")
+
+	private fun hasCjk(value: String): Boolean = value.any { it in '\u4e00'..'\u9fff' }
+
+	private fun isJsIdentBoundary(text: String, idx: Int): Boolean {
+		if (idx < 0 || idx >= text.length) return true
+		val ch = text[idx]
+		return !(ch.isLetterOrDigit() || ch == '_' || ch == '$')
+	}
+
+	private fun resolveJsStringBinding(js: String, ident: String): String? {
+		if (!Regex("^$jsIdentPattern$").matches(ident)) return null
+		val assignRegex = Regex("""(?:^|[^A-Za-z0-9_$!=<>])${Regex.escape(ident)}\s*=\s*(?!=)""")
+		val valueRegex = Regex("""^$jsStringLiteralExpr""")
+		for (m in assignRegex.findAll(js)) {
+			val start = m.range.last + 1
+			val tail = js.substring(start, (start + 200).coerceAtMost(js.length))
+			val vm = valueRegex.find(tail) ?: continue
+			val value = extractQuotedValue(vm, 1) ?: continue
+			if (value.isNotBlank() && value.length <= 160) return value
+		}
+		return null
+	}
+
+	private fun resolveJsStringArrayBinding(js: String, ident: String): List<String> {
+		if (!Regex("^$jsIdentPattern$").matches(ident)) return emptyList()
+		val assignRegex = Regex("""(?:^|[^A-Za-z0-9_$!=<>])${Regex.escape(ident)}\s*=\s*(?!=)""")
+		val itemRegex = Regex(jsStringLiteralExpr)
+		for (m in assignRegex.findAll(js)) {
+			val p = m.range.last + 1
+			if (p >= js.length || js[p] != '[') continue
+			val endBracket = js.indexOf(']', p + 1)
+			if (endBracket < 0 || endBracket - p > 2_000) continue
+			val body = js.substring(p + 1, endBracket)
+			val values = itemRegex.findAll(body)
+				.mapNotNull { extractQuotedValue(it, 1) }
+				.filter { it.isNotBlank() && it.length <= 120 }
+				.toList()
+			if (values.isNotEmpty()) return values
+		}
+		return emptyList()
+	}
+
+	private fun resolveJsLocaleProp(js: String, propKey: String): String? {
+		if (!Regex("^$jsIdentPattern$").matches(propKey)) return null
+		val escaped = Regex.escape(propKey)
+		val propRegex = Regex("""(?:^|[,{\s])(?:"$escaped"|'$escaped'|$escaped)\s*:\s*$jsStringLiteralExpr""")
+		var asciiFallback: String? = null
+		for (m in propRegex.findAll(js)) {
+			val value = extractQuotedValue(m, 1)?.trim() ?: continue
+			if (value.isEmpty() || value.length > 80) continue
+			if (hasCjk(value)) return value
+			if (asciiFallback == null) asciiFallback = value
+		}
+		return asciiFallback
+	}
+
+	private fun resolveJsExprToString(js: String, expr: String?): String? {
+		val clean = expr?.trim().orEmpty()
+		if (clean.isEmpty()) return null
+		val litMatch = Regex("""^$jsStringLiteralExpr$""").find(clean)
+		if (litMatch != null) return extractQuotedValue(litMatch, 1)
+		// e.g. () => ot().panelLabel or () => translations.config("configureAction")
+		Regex("""\.($jsIdentPattern)\s*$""").find(clean)?.groupValues?.getOrNull(1)?.let { prop ->
+			resolveJsLocaleProp(js, prop)?.let { return it }
+		}
+		Regex("""\(\s*$jsStringLiteralExpr\s*\)\s*$""").find(clean)?.let { callM ->
+			val key = extractQuotedValue(callM, 1)
+			if (key != null) {
+				resolveJsLocaleProp(js, key)?.let { return it }
+				if (!key.contains('.') && key.length <= 40) return key
+			}
+		}
+		if (Regex("^$jsIdentPattern$").matches(clean)) {
+			resolveJsStringBinding(js, clean)?.let { return it }
+		}
+		return null
+	}
+
+	private fun extractJsSvgFromRegion(region: String): String? {
+		val svgIdx = region.indexOf("`svg`")
+			.takeIf { it >= 0 }
+			?: region.indexOf("\"svg\"").takeIf { it >= 0 }
+			?: region.indexOf("'svg'").takeIf { it >= 0 }
+			?: return null
+		val snippet = region.substring(svgIdx, (svgIdx + 1_800).coerceAtMost(region.length))
+		val viewBox = Regex("""viewBox\s*:\s*$jsStringLiteralExpr""").find(snippet)
+			?.let { extractQuotedValue(it, 1) }
+			?.takeIf { Regex("""^[0-9.\s-]+$""").matches(it) }
+			?: "0 0 16 16"
+		val sb = StringBuilder()
+		sb.append("<svg viewBox=\"").append(viewBox).append("\">")
+		var count = 0
+		val elemRegex = Regex("""(?:jsx|jsxs|createElement)\s*\)?\s*\(\s*(?:"(rect|path|circle|line|polyline)"|'(rect|path|circle|line|polyline)'|`(rect|path|circle|line|polyline)`)\s*,\s*\{([^}]{1,600})\}""")
+		for (m in elemRegex.findAll(snippet)) {
+			val tag = m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }
+			val attrs = m.groupValues[4]
+			// Skip dynamic notification badge dots (e.g. data-dt2-due).
+			if (attrs.contains("due") && tag == "circle") continue
+			fun attr(name: String): String? =
+				Regex("""(?:^|[,{\s])$name\s*:\s*$jsStringLiteralExpr""").find(attrs)
+					?.let { extractQuotedValue(it, 1) }
+					?.takeIf { it.isNotBlank() && !it.contains('"') && !it.contains('<') && !it.contains('>') }
+			when (tag) {
+				"rect" -> {
+					val w = attr("width") ?: continue
+					val h = attr("height") ?: continue
+					sb.append("<rect")
+					attr("x")?.let { sb.append(" x=\"").append(it).append("\"") }
+					attr("y")?.let { sb.append(" y=\"").append(it).append("\"") }
+					sb.append(" width=\"").append(w).append("\" height=\"").append(h).append("\"")
+					attr("rx")?.let { sb.append(" rx=\"").append(it).append("\"") }
+					sb.append("/>")
+					count += 1
+				}
+				"path" -> {
+					val d = attr("d") ?: continue
+					sb.append("<path d=\"").append(d).append("\"/>")
+					count += 1
+				}
+				"circle" -> {
+					val cx = attr("cx") ?: continue
+					val cy = attr("cy") ?: continue
+					val r = attr("r") ?: continue
+					sb.append("<circle cx=\"").append(cx).append("\" cy=\"").append(cy).append("\" r=\"").append(r).append("\"/>")
+					count += 1
+				}
+				"line" -> {
+					val x1 = attr("x1") ?: continue
+					val y1 = attr("y1") ?: continue
+					val x2 = attr("x2") ?: continue
+					val y2 = attr("y2") ?: continue
+					sb.append("<line x1=\"").append(x1).append("\" y1=\"").append(y1)
+						.append("\" x2=\"").append(x2).append("\" y2=\"").append(y2).append("\"/>")
+					count += 1
+				}
+				"polyline" -> {
+					val pts = attr("points") ?: continue
+					sb.append("<polyline points=\"").append(pts).append("\"/>")
+					count += 1
+				}
+			}
+		}
+		if (count == 0) return null
+		sb.append("</svg>")
+		return sanitizeExtensionSvg(sb.toString())
+	}
+
+	private fun extractIconSvgForPanel(js: String, afterRegisterBlock: String): String? {
+		// Direct inline SVG right inside the register callback
+		extractJsSvgFromRegion(afterRegisterBlock)?.let { return it }
+		// Component reference e.g. jsx(Ije,{...})
+		val compName = Regex("""(?:jsx|jsxs|createElement)\s*\)?\s*\(\s*($jsIdentPattern)\s*,""").find(afterRegisterBlock)
+			?.groupValues?.getOrNull(1)
+			?.takeIf { it !in setOf("div", "span", "svg", "button", "a", "Fragment") }
+			?: return null
+		val fnIdx = js.indexOf("function $compName(").takeIf { it >= 0 }
+			?: js.indexOf("function $compName (").takeIf { it >= 0 }
+			?: Regex("""(?:const|let|var)\s+${Regex.escape(compName)}\s*=""").find(js)?.range?.first
+			?: return null
+		val body = js.substring(fnIdx, (fnIdx + 2_000).coerceAtMost(js.length))
+		return extractJsSvgFromRegion(body)
+	}
+
+	fun scanClientBundleUiExtensions(
+		packageName: String,
+		fallbackDisplayName: String?,
+		jsSource: String,
+	): NativePluginUiCatalog {
+		if (isIgnoredExtensionId(packageName) || jsSource.isEmpty()) {
+			return NativePluginUiCatalog()
+		}
+		val panels = ArrayList<NativePluginSidebarPanel>()
+		val seenPanels = HashSet<String>()
+		val rightTabs = ArrayList<NativePluginRightTabSpec>()
+		val seenTabs = HashSet<String>()
+		val detailActions = ArrayList<NativePluginDetailActionSpec>()
+		val seenActions = HashSet<String>()
+		val toolViews = ArrayList<NativePluginToolViewSpec>()
+		val seenTools = HashSet<String>()
+
+		// 1. sidebar.panellist registrations
+		var cursor = 0
+		val panelSlotNeedle = "sidebar.panellist"
+		while (cursor < jsSource.length && panels.size < 16) {
+			val hit = jsSource.indexOf(panelSlotNeedle, cursor)
+			if (hit < 0) break
+			cursor = hit + panelSlotNeedle.length
+			val window = jsSource.substring((hit - 40).coerceAtLeast(0), (hit + 520).coerceAtMost(jsSource.length))
+			val nameCheck = Regex("""name\s*:\s*["'`]sidebar\.panellist["'`]""").find(window) ?: continue
+			val objStart = nameCheck.range.first
+			val objText = window.substring(objStart, (objStart + 360).coerceAtMost(window.length))
+			val closeBrace = objText.indexOf('}').takeIf { it > 0 } ?: continue
+			val optBody = objText.substring(0, closeBrace)
+			val rawId = Regex("""(?:^|[,{\s])id\s*:\s*($jsStringLiteralExpr|$jsIdentPattern)""").find(optBody)?.groupValues?.getOrNull(1)
+			val panelId = resolveJsExprToString(jsSource, rawId) ?: continue
+			if (isIgnoredExtensionId(panelId) || !seenPanels.add(panelId)) continue
+			val order = Regex("""(?:^|[,{\s])order\s*:\s*(-?\d+)""").find(optBody)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 50
+			val rawLabel = Regex("""(?:^|[,{\s])label\s*:\s*(?:\(\s*\)\s*=>\s*)?([^,}]+)""").find(optBody)?.groupValues?.getOrNull(1)
+			val label = resolveJsExprToString(jsSource, rawLabel)
+				?.takeIf { it.isNotBlank() && it.length <= 40 }
+				?: fallbackDisplayName?.takeIf { it.isNotBlank() }
+				?: packageName
+			val afterBlock = objText.substring(closeBrace, objText.length.coerceAtMost(closeBrace + 260))
+			val svgMarkup = extractIconSvgForPanel(jsSource, afterBlock)
+			panels += NativePluginSidebarPanel(
+				panelId = panelId,
+				packageName = packageName,
+				label = label,
+				order = order,
+				svgMarkup = svgMarkup,
+			)
+		}
+		panels.sortBy { it.order }
+
+		// 2. sidebarRightTabs.register({...})
+		cursor = 0
+		val rightTabNeedle = "sidebarRightTabs.register"
+		while (cursor < jsSource.length && rightTabs.size < 16) {
+			val hit = jsSource.indexOf(rightTabNeedle, cursor)
+			if (hit < 0) break
+			cursor = hit + rightTabNeedle.length
+			val window = jsSource.substring(hit, (hit + 360).coerceAtMost(jsSource.length))
+			val openBrace = window.indexOf('{').takeIf { it > 0 } ?: continue
+			val closeBrace = window.indexOf('}', openBrace).takeIf { it > openBrace } ?: continue
+			val optBody = window.substring(openBrace + 1, closeBrace)
+			val rawId = Regex("""(?:^|[,{\s])(?:id|kind)\s*:\s*($jsStringLiteralExpr|$jsIdentPattern)""").find(optBody)?.groupValues?.getOrNull(1)
+			val tabKindId = resolveJsExprToString(jsSource, rawId) ?: continue
+			if (isIgnoredExtensionId(tabKindId) || !seenTabs.add(tabKindId)) continue
+			val rawTitle = Regex("""(?:^|[,{\s])title\s*:\s*(?:\(\s*\)\s*=>\s*)?([^,}]+)""").find(optBody)?.groupValues?.getOrNull(1)
+			val title = resolveJsExprToString(jsSource, rawTitle)
+				?.takeIf { it.isNotBlank() && it.length <= 40 }
+				?: tabKindId
+			rightTabs += NativePluginRightTabSpec(tabKindId = tabKindId, packageName = packageName, title = title)
+		}
+
+		// 3. plugins.detail.actions / plugins.bundle.config / settings.plugins.tab
+		for (slotName in listOf("plugins.detail.actions", "plugins.bundle.config", "settings.plugins.tab")) {
+			cursor = 0
+			while (cursor < jsSource.length && detailActions.size < 16) {
+				val hit = jsSource.indexOf(slotName, cursor)
+				if (hit < 0) break
+				cursor = hit + slotName.length
+				val window = jsSource.substring((hit - 40).coerceAtLeast(0), (hit + 320).coerceAtMost(jsSource.length))
+				val nameRegex = Regex("""name\s*:\s*["'`]""" + Regex.escape(slotName) + """["'`]""")
+				val nameCheck = nameRegex.find(window) ?: continue
+				val objText = window.substring(nameCheck.range.first)
+				val closeBrace = objText.indexOf('}').takeIf { it > 0 } ?: continue
+				val optBody = objText.substring(0, closeBrace)
+				val rawId = Regex("""(?:^|[,{\s])(?:id|key)\s*:\s*($jsStringLiteralExpr|$jsIdentPattern)""").find(optBody)?.groupValues?.getOrNull(1)
+				val actionId = resolveJsExprToString(jsSource, rawId) ?: packageName
+				val rawLabel = Regex("""(?:^|[,{\s])label\s*:\s*(?:\(\s*\)\s*=>\s*)?([^,}]+)""").find(optBody)?.groupValues?.getOrNull(1)
+				val label = resolveJsExprToString(jsSource, rawLabel)
+					?.takeIf { it.isNotBlank() && it.length <= 40 }
+					?: "配置"
+				if (seenActions.add("$slotName:$packageName:$actionId")) {
+					detailActions += NativePluginDetailActionSpec(
+						actionId = actionId,
+						packageName = packageName,
+						label = label,
+						slotKind = slotName,
+					)
+				}
+			}
+		}
+
+		// 4. tool.call.toolview registrations (direct literal + array.map)
+		val primaryPanelId = panels.firstOrNull()?.panelId
+		val primaryRightTabId = rightTabs.firstOrNull()?.tabKindId
+		cursor = 0
+		val toolNeedle = "tool.call.toolview"
+		while (cursor < jsSource.length && toolViews.size < 64) {
+			val hit = jsSource.indexOf(toolNeedle, cursor)
+			if (hit < 0) break
+			cursor = hit + toolNeedle.length
+			val afterHit = jsSource.substring((hit - 12).coerceAtLeast(0), (hit + 160).coerceAtMost(jsSource.length))
+			val keyMatch = Regex("""name\s*:\s*["'`]tool\.call\.toolview["'`]\s*,\s*key\s*:\s*($jsStringLiteralExpr|$jsIdentPattern)""").find(afterHit)
+			if (keyMatch != null) {
+				val rawKey = keyMatch.groupValues[1]
+				val litKey = resolveJsExprToString(jsSource, rawKey)
+				if (litKey != null && Regex("""^[a-zA-Z0-9_.-]{2,80}$""").matches(litKey)) {
+					if (seenTools.add(litKey)) {
+						toolViews += NativePluginToolViewSpec(
+							toolName = litKey,
+							packageName = packageName,
+							targetPanelId = primaryPanelId,
+							targetRightTabId = primaryRightTabId,
+						)
+					}
+					continue
+				}
+				// Check `<arrIdent>.map(<param> => ... key:<param>)` immediately preceding this hit
+				val beforeHit = jsSource.substring((hit - 90).coerceAtLeast(0), hit)
+				val mapMatch = Regex("""($jsIdentPattern)\.map\(\s*($jsIdentPattern)\s*=>""").findAll(beforeHit).lastOrNull()
+				if (mapMatch != null && mapMatch.groupValues[2] == rawKey) {
+					val arrName = mapMatch.groupValues[1]
+					for (toolName in resolveJsStringArrayBinding(jsSource, arrName)) {
+						if (toolViews.size < 64 && seenTools.add(toolName)) {
+							toolViews += NativePluginToolViewSpec(
+								toolName = toolName,
+								packageName = packageName,
+								targetPanelId = primaryPanelId,
+								targetRightTabId = primaryRightTabId,
+							)
+						}
+					}
+				}
+			}
+		}
+
+		return NativePluginUiCatalog(
+			sidebarPanels = panels,
+			rightTabs = rightTabs,
+			detailActions = detailActions,
+			toolViews = toolViews,
+		)
+	}
 }

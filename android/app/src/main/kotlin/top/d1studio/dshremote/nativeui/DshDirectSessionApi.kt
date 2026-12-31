@@ -64,6 +64,11 @@ class DshDirectSessionApi(
 		.callTimeout(35, TimeUnit.SECONDS)
 		.build()
 
+	private val pluginBundleClient: OkHttpClient = client.newBuilder()
+		.readTimeout(90, TimeUnit.SECONDS)
+		.callTimeout(150, TimeUnit.SECONDS)
+		.build()
+
 	private val sessionToolCallMeta = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, DshDirectWireParser.ToolCallMeta>>()
 	private val cachedSessionCwd = java.util.concurrent.ConcurrentHashMap<String, String>()
 	private val cachedSessionHost = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -2103,6 +2108,101 @@ class DshDirectSessionApi(
 		}
 	}
 
+	override suspend fun loadPluginUiCatalog(
+		cachedFragments: Map<String, NativePluginUiCatalog>,
+	): Pair<NativePluginUiCatalog, Map<String, NativePluginUiCatalog>> = withContext(Dispatchers.IO) {
+		val indexUrl = config.baseUrl.resolve("/") ?: return@withContext NativePluginUiCatalog() to cachedFragments
+		val html = try {
+			val req = Request.Builder()
+				.url(indexUrl)
+				.get()
+				.header("Accept", "text/html,application/xhtml+xml")
+				.header("Cache-Control", "no-store")
+				.header("User-Agent", "DSHRemoteAndroid/native-direct")
+				.header("Cookie", config.cookieHeader())
+				.build()
+			client.newCall(req).execute().use { resp ->
+				if (!resp.isSuccessful) return@withContext NativePluginUiCatalog() to cachedFragments
+				val body = resp.body ?: return@withContext NativePluginUiCatalog() to cachedFragments
+				readBoundedBytes(body.contentLength(), body.source(), MAX_INDEX_HTML_BYTES).toString(Charsets.UTF_8)
+			}
+		} catch (_: Exception) {
+			return@withContext NativePluginUiCatalog() to cachedFragments
+		}
+		val boot = DshDirectWireParser.parseBootManifestFromIndexHtml(html)
+			?: return@withContext NativePluginUiCatalog() to cachedFragments
+		if (boot.thirdPartyEntries.isEmpty()) {
+			return@withContext NativePluginUiCatalog(bootRev = boot.rev) to emptyMap()
+		}
+
+		val activeIds = boot.thirdPartyEntries.map { it.id }.toSet()
+		var serverCatalog: NativePluginUiCatalog? = null
+		try {
+			val extUrl = config.baseUrl.resolve("/dsh-remote/ui-extensions")
+			if (extUrl != null) {
+				val parsed = DshDirectWireParser.parseUiExtensionsCatalogJson(getUrl(extUrl))
+				if (parsed != null && parsed.bootRev == boot.rev && !parsed.isEmpty()) {
+					serverCatalog = parsed
+				}
+			}
+		} catch (_: Exception) {
+			// Existing/un-restarted gateways may return 404; fall back seamlessly to bundle scanning.
+		}
+
+		val nextFragments = LinkedHashMap<String, NativePluginUiCatalog>()
+		var merged = NativePluginUiCatalog(bootRev = boot.rev)
+		var bundleDisplayNames: Map<String, String>? = null
+		for (entry in boot.thirdPartyEntries) {
+			val fragKey = "${entry.id}@${entry.rev}"
+			val fragment = cachedFragments[fragKey] ?: run {
+				val bundleUrl = config.baseUrl.resolve(entry.url) ?: return@run null
+				val jsSource = try {
+					val req = Request.Builder()
+						.url(bundleUrl)
+						.get()
+						.header("Accept", "application/javascript,text/javascript,*/*")
+						.header("Cache-Control", "max-age=31536000")
+						.header("User-Agent", "DSHRemoteAndroid/native-direct")
+						.header("Cookie", config.cookieHeader())
+						.build()
+					pluginBundleClient.newCall(req).execute().use { resp ->
+						if (!resp.isSuccessful) return@use null
+						val body = resp.body ?: return@use null
+						readBoundedBytes(body.contentLength(), body.source(), MAX_PLUGIN_BUNDLE_BYTES).toString(Charsets.UTF_8)
+					}
+				} catch (_: Exception) {
+					null
+				} ?: return@run null
+				if (bundleDisplayNames == null) {
+					bundleDisplayNames = runCatching {
+						listPluginBundles().associate { it.name to it.displayName }
+					}.getOrDefault(emptyMap())
+				}
+				DshDirectWireParser.scanClientBundleUiExtensions(
+					packageName = entry.id,
+					fallbackDisplayName = bundleDisplayNames?.get(entry.id),
+					jsSource = jsSource,
+				)
+			}
+			if (fragment != null) {
+				nextFragments[fragKey] = fragment
+				merged = NativePluginUiExtensionCache.mergeCatalogs(merged, fragment)
+			}
+		}
+
+		if (serverCatalog != null) {
+			val filteredServer = serverCatalog.copy(
+				sidebarPanels = serverCatalog.sidebarPanels.filter { it.packageName in activeIds || it.packageName == it.panelId },
+				rightTabs = serverCatalog.rightTabs.filter { it.packageName in activeIds || it.packageName == it.tabKindId },
+				detailActions = serverCatalog.detailActions.filter {
+					it.packageName in activeIds || it.packageName == it.actionId || "dsh-${it.actionId}" in activeIds
+				},
+			)
+			merged = NativePluginUiExtensionCache.mergeCatalogs(merged, filteredServer)
+		}
+		merged.copy(bootRev = boot.rev) to nextFragments
+	}
+
 	private fun parseIdList(arr: JSONArray?): List<String> {
 		if (arr == null) return emptyList()
 		val out = ArrayList<String>(arr.length())
@@ -2306,6 +2406,7 @@ class DshDirectSessionApi(
 		client.dispatcher.cancelAll()
 		wsClient.dispatcher.cancelAll()
 		uploadClient.dispatcher.cancelAll()
+		pluginBundleClient.dispatcher.cancelAll()
 		client.dispatcher.executorService.execute {
 			client.connectionPool.evictAll()
 			wsClient.connectionPool.evictAll()
@@ -2320,6 +2421,8 @@ class DshDirectSessionApi(
 		private const val MAX_CWD_LENGTH = 4_096
 		private const val MAX_PROMPT_TEXT_LENGTH = 65_536
 		private const val MAX_BODY_BYTES = 1024L * 1024L
+		private const val MAX_INDEX_HTML_BYTES = 2L * 1024L * 1024L
+		private const val MAX_PLUGIN_BUNDLE_BYTES = 24L * 1024L * 1024L
 		private const val MAX_SETTINGS_BYTES = 4L * 1024L * 1024L
 		private const val MAX_IMAGE_RPC_BYTES = 24L * 1024L * 1024L
 		private const val MAX_LOCAL_MEDIA_BYTES = 10L * 1024L * 1024L

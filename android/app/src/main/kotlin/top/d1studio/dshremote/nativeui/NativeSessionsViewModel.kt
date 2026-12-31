@@ -69,6 +69,7 @@ data class NativeSessionsUiState(
 	val quotaProviders: List<NativeQuotaProviderEntry>? = null,
 	val isLoadingQuotaProviders: Boolean = false,
 	val isMutatingQuotaGateway: Boolean = false,
+	val pluginUiCatalog: NativePluginUiCatalog = NativePluginUiCatalog(),
 	val readSessionIds: Set<String> = emptySet(),
 	val errorCode: String? = null,
 	val errorMessage: String? = null,
@@ -87,11 +88,17 @@ class NativeSessionsViewModel(
 	private val readCache: NativeReadCache? = null,
 	private val accountCache: NativeAccountSnapshotCache? = null,
 	private val accountCacheNamespace: String? = null,
+	private val pluginUiCache: NativePluginUiExtensionCache? = null,
 ) : ViewModel() {
 	private val initialCachedAccount = if (accountCache != null && !accountCacheNamespace.isNullOrBlank()) {
 		accountCache.load(accountCacheNamespace)
 	} else {
 		null
+	}
+	private val initialCachedPluginCatalog = if (pluginUiCache != null && !accountCacheNamespace.isNullOrBlank()) {
+		pluginUiCache.loadServerCatalog(accountCacheNamespace) ?: NativePluginUiCatalog()
+	} else {
+		NativePluginUiCatalog()
 	}
 	private val mutableState = MutableStateFlow(
 		NativeSessionsUiState(
@@ -99,6 +106,7 @@ class NativeSessionsViewModel(
 			accountState = initialCachedAccount?.state,
 			accountProfile = initialCachedAccount?.profile,
 			accountBalance = initialCachedAccount?.balance,
+			pluginUiCatalog = initialCachedPluginCatalog,
 		),
 	)
 	val state: StateFlow<NativeSessionsUiState> = mutableState.asStateFlow()
@@ -110,6 +118,7 @@ class NativeSessionsViewModel(
 	private var sessionEventsJob: Job? = null
 	private var accountJob: Job? = null
 	private var pluginsJob: Job? = null
+	private var pluginUiCatalogJob: Job? = null
 	private var directoryGeneration = 0L
 
 	init {
@@ -156,6 +165,7 @@ class NativeSessionsViewModel(
 			if (mutableState.value.agentPresetRoster == null) {
 				loadAgentPresets()
 			}
+			refreshPluginUiCatalog()
 			try {
 				val snapshot = api.loadSnapshot()
 				if (generation != currentGeneration) return@launch
@@ -716,6 +726,7 @@ class NativeSessionsViewModel(
 					)
 				}
 				loadPlugins()
+				refreshPluginUiCatalog()
 			} else {
 				mutableState.update { it.copy(pluginNotice = "切换插件状态失败，请稍后重试") }
 			}
@@ -732,6 +743,7 @@ class NativeSessionsViewModel(
 						pluginNotice = if (enabled) "已启用组件" else "已停用组件",
 					)
 				}
+				refreshPluginUiCatalog()
 			} else {
 				mutableState.update { it.copy(pluginNotice = "切换组件状态失败") }
 			}
@@ -764,6 +776,7 @@ class NativeSessionsViewModel(
 					)
 				}
 				loadPlugins()
+				refreshPluginUiCatalog()
 				onSuccess?.invoke()
 			}
 		}
@@ -791,6 +804,7 @@ class NativeSessionsViewModel(
 			} else {
 				mutableState.update { it.copy(pluginNotice = if (res.application == "restart-required") "已移除，重启 DSH 后生效" else "已卸载插件") }
 				loadPlugins()
+				refreshPluginUiCatalog()
 			}
 		}
 	}
@@ -1026,6 +1040,56 @@ class NativeSessionsViewModel(
 		mutableState.update { it.copy(query = query.take(MAX_QUERY_LENGTH)) }
 	}
 
+	fun refreshPluginUiCatalog() {
+		if (pluginUiCatalogJob?.isActive == true) return
+		pluginUiCatalogJob = viewModelScope.launch {
+			try {
+				val ns = accountCacheNamespace
+				val cachedFrags = withContext(Dispatchers.IO) {
+					if (pluginUiCache != null && !ns.isNullOrBlank()) pluginUiCache.loadBundleFragments(ns)
+					else emptyMap()
+				}
+				val (catalog, nextFrags) = api.loadPluginUiCatalog(cachedFrags)
+				val current = mutableState.value.pluginUiCatalog
+				val preserved = if (catalog.bootRev.isNotBlank() && catalog.bootRev == current.bootRev) {
+					NativePluginUiExtensionCache.mergeCatalogs(catalog, current.copy(
+						sidebarPanels = current.sidebarPanels.filter { c -> catalog.sidebarPanels.any { it.panelId == c.panelId } },
+						rightTabs = current.rightTabs.filter { c -> catalog.rightTabs.any { it.tabKindId == c.tabKindId } },
+						detailActions = current.detailActions.filter { c -> catalog.detailActions.any { it.packageName == c.packageName && it.actionId == c.actionId } },
+						toolViews = current.toolViews.filter { c -> catalog.toolViews.any { it.toolName == c.toolName } },
+					))
+				} else {
+					catalog
+				}
+				mutableState.update { it.copy(pluginUiCatalog = preserved) }
+				if (pluginUiCache != null && !ns.isNullOrBlank()) {
+					withContext(Dispatchers.IO) {
+						pluginUiCache.saveServerCatalog(ns, preserved)
+						pluginUiCache.saveBundleFragments(ns, nextFrags)
+					}
+				}
+			} catch (error: CancellationException) {
+				throw error
+			} catch (_: Exception) {
+				// Extension discovery is strictly best-effort and never breaks workspace loading.
+			}
+		}
+	}
+
+	fun onLivePluginCatalogHarvested(rawJson: String) {
+		val parsed = DshDirectWireParser.parseUiExtensionsCatalogJson(rawJson) ?: return
+		if (parsed.isEmpty()) return
+		val merged = NativePluginUiExtensionCache.mergeCatalogs(mutableState.value.pluginUiCatalog, parsed)
+		if (merged == mutableState.value.pluginUiCatalog) return
+		mutableState.update { it.copy(pluginUiCatalog = merged) }
+		val ns = accountCacheNamespace
+		if (pluginUiCache != null && !ns.isNullOrBlank()) {
+			viewModelScope.launch(Dispatchers.IO) {
+				pluginUiCache.saveServerCatalog(ns, merged)
+			}
+		}
+	}
+
 	override fun onCleared() {
 		refreshJob?.cancel()
 		createJob?.cancel()
@@ -1034,6 +1098,7 @@ class NativeSessionsViewModel(
 		sessionEventsJob?.cancel()
 		accountJob?.cancel()
 		pluginsJob?.cancel()
+		pluginUiCatalogJob?.cancel()
 		directoryGeneration += 1
 		api.close()
 		super.onCleared()
