@@ -653,4 +653,145 @@ export function apply(ctx: ClientContext): void {
   } catch (error) {
     console.error('dsh-remote: settings section inject failed', error)
   }
+
+  // Optional zero-WebView UI extension discovery for native Android clients:
+  // reports registered third-party sidebar panels, right-sidebar tabs, plugin
+  // detail actions, and toolview hooks (excluding @deepseek-ai/* and built-ins).
+  if (
+    typeof window !== 'undefined'
+    && typeof fetch === 'function'
+    && typeof (ctx.slots as unknown as { entriesOfSlot?: unknown })?.entriesOfSlot === 'function'
+  ) {
+    const EXCLUDED = new Set(['plugins', 'plugin-manager', 'automations', 'schedules', 'schedule', 'dsh-remote', 'dsh-remote-plugin', 'dsh-meter'])
+    const isExcluded = (id: string): boolean => !id || id.startsWith('@deepseek-ai/') || EXCLUDED.has(id)
+    const resolveLabel = (label: unknown, fallback: string): string => {
+      try {
+        if (typeof label === 'function') {
+          const out = (label as () => unknown)()
+          if (typeof out === 'string' && out.trim()) return out.trim().slice(0, 80)
+        } else if (typeof label === 'string' && label.trim()) {
+          return label.trim().slice(0, 80)
+        }
+      } catch {}
+      return fallback
+    }
+    const readEntries = (slotName: string): Array<{ options?: Record<string, unknown> }> => {
+      try {
+        const slots = ctx.slots as unknown as { entriesOfSlot?: (name: string) => unknown }
+        const raw = slots.entriesOfSlot?.(slotName)
+        return Array.isArray(raw) ? raw : []
+      } catch {
+        return []
+      }
+    }
+    const collectCatalog = () => {
+      const bootRev = String((window as unknown as { __DSH_BOOT__?: { rev?: unknown } }).__DSH_BOOT__?.rev ?? '').slice(0, 128)
+      const sidebarPanels = readEntries('sidebar.panellist')
+        .map((entry) => {
+          const opt = entry?.options ?? {}
+          const panelId = typeof opt.id === 'string' ? opt.id.trim() : ''
+          if (isExcluded(panelId)) return null
+          const label = resolveLabel(opt.label, panelId)
+          const order = typeof opt.order === 'number' && Number.isFinite(opt.order) ? Math.trunc(opt.order) : 50
+          let svgMarkup: string | undefined
+          if (typeof document !== 'undefined') {
+            const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+              ? CSS.escape(label)
+              : label.replace(/"/g, '\\"')
+            const svg = document.querySelector(`nav button[aria-label="${escaped}"] svg`)
+            if (svg && typeof svg.outerHTML === 'string' && svg.outerHTML.length <= 8192) {
+              svgMarkup = svg.outerHTML
+            }
+          }
+          return {
+            panelId,
+            packageName: panelId,
+            label,
+            order,
+            ...(svgMarkup ? { svgMarkup } : {}),
+          }
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .sort((a, b) => a.order - b.order)
+
+      const rightTabs: Array<{ tabKindId: string; packageName: string; title: string }> = []
+      try {
+        const ctxGet = (ctx as unknown as { get?: (name: string) => unknown }).get
+        const tabRegistry = typeof ctxGet === 'function' ? ctxGet('sidebarRightTabs') as { entries?: () => unknown } | undefined : undefined
+        const entries = tabRegistry?.entries?.()
+        if (Array.isArray(entries)) {
+          for (const item of entries) {
+            if (!item || typeof item !== 'object') continue
+            const rec = item as Record<string, unknown>
+            if (rec.priority !== 'extension') continue
+            const tabKindId = typeof rec.id === 'string' ? rec.id.trim() : ''
+            if (isExcluded(tabKindId)) continue
+            rightTabs.push({ tabKindId, packageName: tabKindId, title: resolveLabel(rec.title, tabKindId) })
+          }
+        }
+      } catch {}
+
+      const detailActions: Array<{ actionId: string; packageName: string; label: string; slotKind: string }> = []
+      for (const slotKind of ['plugins.detail.actions', 'plugins.bundle.config']) {
+        for (const entry of readEntries(slotKind)) {
+          const opt = entry?.options ?? {}
+          const key = typeof opt.key === 'string' ? opt.key.trim() : ''
+          const id = typeof opt.id === 'string' ? opt.id.trim() : key
+          const pkg = key || id
+          if (isExcluded(pkg) || !id) continue
+          detailActions.push({ actionId: id, packageName: pkg, label: resolveLabel(opt.label, '配置'), slotKind })
+        }
+      }
+
+      const toolViews = readEntries('tool.call.toolview')
+        .map((entry) => {
+          const opt = entry?.options ?? {}
+          const toolName = typeof opt.key === 'string' ? opt.key.trim() : ''
+          if (!toolName) return null
+          return { toolName, packageName: 'extension' }
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+
+      return { bootRev, sidebarPanels, rightTabs, detailActions, toolViews }
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let disposed = false
+    let lastHash = ''
+    const postCatalog = () => {
+      if (disposed) return
+      try {
+        const catalog = collectCatalog()
+        const json = JSON.stringify({ catalog })
+        if (json === lastHash) return
+        lastHash = json
+        void fetch('/dsh-remote/ui-extensions', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: json,
+        }).catch(() => {})
+      } catch {}
+    }
+    const scheduleSync = () => {
+      if (disposed) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(postCatalog, 700)
+    }
+    const unsubs: Array<() => void> = []
+    const subscribe = (ctx.slots as unknown as { subscribe?: (slot: string, fn: () => void) => (() => void) | void }).subscribe
+    if (typeof subscribe === 'function') {
+      for (const slot of ['sidebar.panellist', 'plugins.detail.actions', 'plugins.bundle.config', 'tool.call.toolview']) {
+        const off = subscribe(slot, scheduleSync)
+        if (typeof off === 'function') unsubs.push(off)
+      }
+    }
+    scheduleSync()
+    ctx.effect?.(() => () => {
+      disposed = true
+      if (timer !== undefined) clearTimeout(timer)
+      for (const off of unsubs) {
+        try { off() } catch {}
+      }
+    }, 'dsh-remote-plugin: ui-extensions sync')
+  }
 }
