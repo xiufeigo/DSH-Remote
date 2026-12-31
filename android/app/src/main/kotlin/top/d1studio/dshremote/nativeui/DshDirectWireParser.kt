@@ -240,8 +240,11 @@ object DshDirectWireParser {
 		}
 		if (rawHasMore !is Boolean) throw NativeContractException("Invalid hasMore flag")
 		val metaMap = toolCallMeta ?: LinkedHashMap()
+		var firstEventSeq: Long? = null
 		for (index in 0 until records.length()) {
 			val record = records.optJSONObject(index) ?: continue
+			val seq = safeLong(record.optJSONObject("event")?.opt("seq"))
+			if (seq != null && seq >= 0 && (firstEventSeq == null || seq < firstEventSeq)) firstEventSeq = seq
 			collectToolCallMeta(record, metaMap)
 		}
 		val candidates = ArrayList<NativeTimelineMessage>(records.length())
@@ -281,6 +284,8 @@ object DshDirectWireParser {
 			cursor = cursor,
 			hasMore = rawHasMore || omittedEntries > 0,
 			messages = retainedReversed,
+			// A locally clipped page must leave the omitted prefix fetchable.
+			pageStartSeq = if (omittedEntries > 0) retainedReversed.firstOrNull()?.seq else firstEventSeq,
 			pageTurns = extractTurnMetas(records),
 			ignoredRecords = ignoredRecords,
 			omittedEntries = omittedEntries,

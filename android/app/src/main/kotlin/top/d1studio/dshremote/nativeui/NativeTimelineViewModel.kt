@@ -533,10 +533,13 @@ class NativeTimelineViewModel(
 		clearPendingReplace()
 		scheduleTimelineCache(snapshot)
 		mutableState.update { current ->
+			val refreshed = snapshot.withLoadedPrefix(current.snapshot)
 			current.copy(
 				isLoading = false,
 				isRefreshing = false,
-				snapshot = snapshot,
+				snapshot = refreshed,
+				turnMetas = if (refreshed.historyExpanded) mergeHistoryTurns(snapshot.pageTurns, current.turnMetas)
+					else snapshot.pageTurns.ifEmpty { current.turnMetas },
 				showingCachedReadModel = false,
 				readModelCachedAt = null,
 				isLoadingHistory = false,
@@ -581,11 +584,13 @@ class NativeTimelineViewModel(
 									else -> "idle"
 								}
 								mutableState.update { current ->
+									val refreshed = event.snapshot.withLoadedPrefix(current.snapshot)
 									current.copy(
-										snapshot = event.snapshot,
+										snapshot = refreshed,
 										projections = event.projections?.let { mergeProjections(current.projections, it) } ?: current.projections,
 										toolMetas = if (event.toolMetas.isNotEmpty()) current.toolMetas + event.toolMetas else current.toolMetas,
-										turnMetas = if (event.turns.isNotEmpty()) event.turns else current.turnMetas,
+										turnMetas = if (refreshed.historyExpanded) mergeHistoryTurns(event.turns, current.turnMetas)
+											else event.turns.ifEmpty { current.turnMetas },
 										streamingDraft = event.streamingDraft,
 										sessionTitleOverride = event.projections?.title ?: current.sessionTitleOverride,
 										sessionActivity = resolvedActivity,
@@ -613,7 +618,7 @@ class NativeTimelineViewModel(
 								scheduleTimelineCache(event.snapshot)
 								mutableState.update {
 									it.copy(
-										snapshot = event.snapshot,
+										snapshot = event.snapshot.withLoadedPrefix(it.snapshot),
 										isLoading = false,
 										isRefreshing = false,
 										showingCachedReadModel = false,
@@ -1931,7 +1936,7 @@ class NativeTimelineViewModel(
 		val snapshot = current.snapshot ?: return
 		if (current.isLoadingHistory || !snapshot.hasMore || current.capabilities?.sessionHistory != true) return
 		val throughSeq = historyThroughSeq ?: snapshot.cursor
-		val beforeSeq = snapshot.messages.minOfOrNull { it.seq } ?: throughSeq
+		val beforeSeq = snapshot.historyBoundary()
 		if (beforeSeq < 0L || throughSeq < beforeSeq) return
 		val epoch = historyEpoch
 		historyJob = viewModelScope.launch {
@@ -1943,6 +1948,7 @@ class NativeTimelineViewModel(
 					val latest = state.snapshot ?: return@update state
 					state.copy(
 						snapshot = mergeNativeHistoryPage(latest, older),
+						turnMetas = mergeHistoryTurns(state.turnMetas, older.pageTurns),
 						isLoadingHistory = false,
 						historyError = null,
 					)

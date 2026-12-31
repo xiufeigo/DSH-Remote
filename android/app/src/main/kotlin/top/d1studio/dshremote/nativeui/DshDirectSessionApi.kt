@@ -27,6 +27,20 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 
+// Tool-heavy histories can exceed the direct RPC byte limit. Keep the same
+// cursor and byte budget; only retry this read with fewer messages.
+internal fun readBoundedHistoryPage(fetch: (Int) -> JSONObject): JSONObject {
+	var limit = 100
+	while (true) {
+		try {
+			return fetch(limit)
+		} catch (failure: NativeApiException) {
+			if (failure.code != "response-too-large" || limit == 1) throw failure
+			limit = (limit / 4).coerceAtLeast(1)
+		}
+	}
+}
+
 /**
  * Direct DeepSeek Harness wire client over DSH-Remote's transparent /api RPC and /api/remote.mux
  * reverse proxy. Works against any existing or default-configured gateway without requiring the
@@ -507,8 +521,9 @@ class DshDirectSessionApi(
 				.put("address", JSONObject().put("kind", "session").put("sessionId", sessionId))
 				.put("throughSeq", throughSeq)
 				.put("beforeSeq", beforeSeq)
-				.put("maxMessages", 100)
-			val value = callRpc("session/events", request, wrapRequest = true)
+			val value = readBoundedHistoryPage { limit ->
+				callRpc("session/events", request.put("maxMessages", limit), wrapRequest = true)
+			}
 			val records = value.optJSONArray("records")
 				?: throw NativeApiException("invalid-response", null, "History response missing records")
 			DshDirectWireParser.parseTimelineRecords(

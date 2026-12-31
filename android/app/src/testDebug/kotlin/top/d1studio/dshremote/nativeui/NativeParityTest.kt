@@ -42,4 +42,39 @@ class NativeParityTest {
 	private fun page(range: IntRange, more: Boolean = true) = NativeTimelineSnapshot(
 		"s", 1200, more, range.map { NativeTimelineMessage("m$it", it.toLong(), "user", 0, "completed", "msg", false) }, 0, 0, 0,
 	)
+
+	@Test fun expandedHistorySurvivesOverlapsLiveFramesAndRefresh() {
+		val initial = page(701..1200)
+		val merged = mergeNativeHistoryPage(mergeNativeHistoryPage(initial, page(301..710)), page(1..310, false))
+		assertEquals(1200, merged.messages.size)
+		assertFalse(merged.hasMore)
+		val next = page(1201..1201).messages.single()
+		val live = applyNativeTimelineEntry(merged, NativeTimelineEntryEvent("s", "append", null, null, next))
+		assertEquals(1L, live.messages.first().seq)
+		val refreshed = page(1101..1201).copy(cursor = 1201).withLoadedPrefix(live)
+		assertEquals((1L..1201L).toList(), refreshed.messages.map { it.seq })
+		assertFalse(refreshed.hasMore)
+		assertEquals(10, page(2000..2009).withLoadedPrefix(live).messages.size)
+	}
+
+	@Test fun historyCursorAdvancesThroughNonMessageEventsButRejectsStalledPages() {
+		val current = page(20..60)
+		assertThrows(NativeApiException::class.java) { mergeNativeHistoryPage(current, page(20..30)) }
+		assertThrows(NativeApiException::class.java) { mergeNativeHistoryPage(current, page(IntRange.EMPTY)) }
+		val hidden = mergeNativeHistoryPage(current, page(IntRange.EMPTY).copy(pageStartSeq = 17))
+		assertEquals(17L, hidden.historyBoundary())
+		assertEquals(20L, hidden.messages.first().seq)
+		assertFalse(mergeNativeHistoryPage(hidden, page(IntRange.EMPTY, false)).hasMore)
+		assertThrows(IllegalArgumentException::class.java) { mergeNativeHistoryPage(current, page(1..19).copy(sessionId = "other")) }
+	}
+
+	@Test fun turnStartFromEarlierPageKeepsLaterStatus() {
+		val end = NativeTurnEventMeta(2, 43, endedAt = 320, status = "completed")
+		val start = NativeTurnEventMeta(2, 15, startedAt = 120)
+		val merged = mergeHistoryTurns(listOf(end), listOf(NativeTurnEventMeta(1, 2), start))
+		assertEquals(listOf(1, 2), merged.map { it.turn })
+		assertEquals(15L, merged.last().seq)
+		assertEquals("completed", merged.last().status)
+		assertEquals(320L, merged.last().endedAt)
+	}
 }

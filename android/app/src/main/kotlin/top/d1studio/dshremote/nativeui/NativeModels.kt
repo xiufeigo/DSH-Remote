@@ -169,7 +169,9 @@ data class NativeTimelineSnapshot(
 	val ignoredRecords: Int,
 	val omittedEntries: Int,
 	val truncatedTextEntries: Int,
+	val pageStartSeq: Long? = null,
 	val pageTurns: List<NativeTurnEventMeta> = emptyList(),
+	val historyExpanded: Boolean = false,
 )
 
 data class NativeMutationReceipt(
@@ -1034,6 +1036,43 @@ data class NativeInteractionReceipt(
 	val closureObserved: Boolean,
 )
 
+internal fun NativeTimelineSnapshot.historyBoundary(): Long =
+	pageStartSeq ?: messages.minOfOrNull { it.seq } ?: cursor
+
+internal fun mergeHistoryTurns(
+	current: List<NativeTurnEventMeta>,
+	older: List<NativeTurnEventMeta>,
+): List<NativeTurnEventMeta> {
+	if (older.isEmpty()) return current
+	val turns = older.associateByTo(linkedMapOf()) { it.turn }
+	for (recent in current) {
+		val first = turns[recent.turn]
+		turns[recent.turn] = if (first != null && first.seq < recent.seq) {
+			recent.copy(seq = first.seq, startedAt = first.startedAt ?: recent.startedAt,
+				deliveries = first.deliveries.mergeDeliveries(recent.deliveries))
+		} else recent
+	}
+	return turns.values.sortedBy { it.seq }
+}
+
+/** Preserve a user-expanded prefix only when an authoritative refresh overlaps the same history. */
+internal fun NativeTimelineSnapshot.withLoadedPrefix(previous: NativeTimelineSnapshot?): NativeTimelineSnapshot {
+	if (previous == null || !previous.historyExpanded || previous.sessionId != sessionId ||
+		!hasMore || previous.cursor > cursor || previous.historyBoundary() >= historyBoundary()
+	) return this
+	val anchor = messages.firstOrNull() ?: return this
+	if (previous.messages.none { it.seq == anchor.seq && it.id == anchor.id }) return this
+	val boundary = historyBoundary()
+	val ids = messages.mapTo(hashSetOf()) { it.id }
+	val prefix = previous.messages.filter { it.seq < boundary && it.id !in ids }
+	return copy(
+		messages = prefix + messages,
+		pageStartSeq = previous.historyBoundary(),
+		hasMore = previous.hasMore,
+		historyExpanded = true,
+	)
+}
+
 fun mergeNativeHistoryPage(
 	current: NativeTimelineSnapshot,
 	older: NativeTimelineSnapshot,
@@ -1041,9 +1080,16 @@ fun mergeNativeHistoryPage(
 	require(current.sessionId == older.sessionId)
 	val existingIds = current.messages.mapTo(HashSet()) { it.id }
 	val existingSeqs = current.messages.mapTo(HashSet()) { it.seq }
-	val additions = older.messages.filterNot { it.id in existingIds || it.seq in existingSeqs }
+	val boundary = current.historyBoundary()
+	val next = older.historyBoundary()
+	if (older.hasMore && (next < 0 || next >= boundary || (older.pageStartSeq == null && older.messages.isEmpty()))) {
+		throw NativeApiException("history-no-progress", null, "未能获取更早的记录，请重试")
+	}
+	val additions = older.messages.filter { it.seq < boundary && existingIds.add(it.id) && existingSeqs.add(it.seq) }
 	return current.copy(
-		messages = (additions + current.messages).sortedBy { it.seq }.takeLast(MAX_NATIVE_LIVE_MESSAGES),
+		messages = additions.sortedBy { it.seq } + current.messages,
+		pageStartSeq = if (next in 0 until boundary) next else boundary,
+		historyExpanded = true,
 		hasMore = older.hasMore,
 		ignoredRecords = current.ignoredRecords + older.ignoredRecords,
 		truncatedTextEntries = current.truncatedTextEntries + older.truncatedTextEntries,
@@ -1060,8 +1106,15 @@ fun applyNativeTimelineEntry(
 			(event.operation == "replace" && event.replaceStartSeq != null && event.replaceEndSeq != null &&
 				current.seq in event.replaceStartSeq..event.replaceEndSeq)
 	}
-	val messages = (remaining + event.entry).sortedBy { it.seq }.takeLast(MAX_NATIVE_LIVE_MESSAGES)
-	return snapshot.copy(messages = messages, cursor = maxOf(snapshot.cursor, event.entry.seq))
+	val sorted = if (remaining.isEmpty() || remaining.last().seq < event.entry.seq) remaining + event.entry
+		else (remaining + event.entry).sortedBy { it.seq }
+	val trimLive = !snapshot.historyExpanded && sorted.size > MAX_NATIVE_LIVE_MESSAGES
+	val messages = if (trimLive) sorted.takeLast(MAX_NATIVE_LIVE_MESSAGES) else sorted
+	return snapshot.copy(
+		messages = messages, cursor = maxOf(snapshot.cursor, event.entry.seq),
+		hasMore = trimLive || snapshot.hasMore,
+		pageStartSeq = if (trimLive) messages.first().seq else snapshot.pageStartSeq,
+	)
 }
 
 private const val MAX_NATIVE_LIVE_MESSAGES = 500
