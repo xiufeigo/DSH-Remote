@@ -11,6 +11,7 @@
  * 另外记录原生注入的 --dshr-inset-* 输入、外部官方 DSH token 引用。
  *
  * 输出 design/tokens.snapshot.json；不得包含时间戳/机器路径，重复运行字节一致（CRLF）。
+ * --check 比对时忽略 CRLF/LF 差异，以便 Windows 工作区与 Linux CI 检出都能通过。
  * 用法：
  *   node scripts/extract-design-tokens.mjs
  *   node scripts/extract-design-tokens.mjs --check
@@ -997,8 +998,9 @@ if (process.argv.includes("--check")) {
 		console.error(OUT_FILE + " 不存在；请先运行 node scripts/extract-design-tokens.mjs");
 		process.exit(1);
 	}
-	const existing = readFileSync(OUT_PATH);
-	if (!existing.equals(Buffer.from(json, "utf8"))) {
+	const existing = readFileSync(OUT_PATH, "utf8");
+	const normalizeNewlines = (text) => text.replace(/\r\n/g, "\n");
+	if (normalizeNewlines(existing) !== normalizeNewlines(json)) {
 		console.error(OUT_FILE + " 与当前源码提取结果不一致");
 		process.exit(1);
 	}

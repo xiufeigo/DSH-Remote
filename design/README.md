@@ -45,7 +45,7 @@ node scripts/extract-design-tokens.mjs
 node scripts/extract-design-tokens.mjs --check
 ```
 
-- 输出固定为 `design/tokens.snapshot.json`（UTF-8、CRLF、2 空格缩进），不包含时间戳、机器绝对路径或随机信息；同一份源码重复运行必须字节一致，`--check` 做字节比对。
+- 输出固定为 `design/tokens.snapshot.json`（UTF-8、CRLF、2 空格缩进），不包含时间戳、机器绝对路径或随机信息；同一份源码重复运行必须字节一致。`--check` 比对内容，忽略 CRLF/LF 差异，避免 Linux CI 检出 LF 后误报。
 - **禁止手改** `tokens.snapshot.json`；需要变更基线时修改提取器/上游源并重新生成后 review diff。
 - 当前生成结果（以文件自身 `summary` 为准）：`totalRecords=746`，其中自有 token 48、常量 673、外部官方 token 引用记录 25；`alias=9`、`diverged=18`、`suspectedDead=11`（6 个 token 名，按 light/dark 展开）、`overlaps=7`。
 

@@ -823,16 +823,17 @@ function main() {
 		const diskJson = readFileSync(SNAPSHOT_PATH, "utf8");
 		const parsed = JSON.parse(diskJson);
 		validateSnapshotOffline(parsed);
+		const normalizeNewlines = (text) => text.replace(/\r\n/g, "\n");
 
 		if (hasSource) {
 			const { snapshot } = extractFromSource(opts.source);
 			const renderedJson = JSON.stringify(snapshot, null, 2).replace(/\n/g, "\r\n") + "\r\n";
-			assert.equal(diskJson, renderedJson, `${SNAPSHOT_REL} differs from deterministic extraction of ${opts.source}`);
+			assert.equal(normalizeNewlines(diskJson), normalizeNewlines(renderedJson), `${SNAPSHOT_REL} differs from deterministic extraction of ${opts.source}`);
 		}
 		assert.ok(existsSync(KOTLIN_PATH), `Missing generated Kotlin file: ${KOTLIN_REL}`);
 		const diskKt = readFileSync(KOTLIN_PATH, "utf8");
 		const renderedKt = renderKotlinTokens(parsed);
-		assert.equal(diskKt, renderedKt, `${KOTLIN_REL} differs from ${SNAPSHOT_REL}; regenerate with --write-kotlin`);
+		assert.equal(normalizeNewlines(diskKt), normalizeNewlines(renderedKt), `${KOTLIN_REL} differs from ${SNAPSHOT_REL}; regenerate with --write-kotlin`);
 		console.log(`ok  ${SNAPSHOT_REL} 与 ${KOTLIN_REL} 校验通过（${hasSource ? "online+source" : "offline"}，${parsed.summary.totalTokens} tokens，${parsed.summary.aliasCount} aliases）`);
 		return;
 	}
