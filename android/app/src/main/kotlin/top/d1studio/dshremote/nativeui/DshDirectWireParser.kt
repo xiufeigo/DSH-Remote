@@ -2501,19 +2501,33 @@ object DshDirectWireParser {
 		return NativeWorkspaceFileText(absolutePath, version, offset, text, lines, eof, bytes)
 	}
 
+	fun parseStallCaptures(text: String): List<NativeStallCaptureSummary> {
+		val arr = if (text.trimStart().startsWith("[")) JSONArray(text) else JSONObject(text).optJSONArray("items")
+			?: throw NativeContractException("Missing stall captures")
+		return List(arr.length().coerceAtMost(50)) { i ->
+			val s = arr.optJSONObject(i) ?: throw NativeContractException("Invalid stall capture")
+			NativeStallCaptureSummary(
+				id = boundedString(s, "id", 256)?.takeIf { it.isNotBlank() } ?: throw NativeContractException("Missing capture id"),
+				capturedAtMs = s.optLong("capturedAt", 0L),
+				durationMs = s.optLong("durationMs", 0L),
+				summary = boundedString(s, "summary", 1024)?.takeIf { it.isNotBlank() },
+			)
+		}
+	}
+
 	fun parseWorkspaceSearchResult(value: JSONObject): NativeWorkspaceSearchResult {
-		val arr = value.optJSONArray("matches") ?: JSONArray()
+		val arr = value.optJSONArray("matches") ?: throw NativeContractException("Missing search matches")
 		val matches = ArrayList<NativeWorkspaceSearchMatch>(arr.length().coerceAtMost(500))
 		for (i in 0 until arr.length().coerceAtMost(500)) {
 			val m = arr.optJSONObject(i) ?: continue
-			val path = boundedString(m, "path", MAX_CWD) ?: continue
+			val path = boundedString(m, "path", MAX_CWD)?.takeIf { it.isNotBlank() } ?: continue
 			val type = boundedString(m, "type", 16) ?: "file"
 			matches += NativeWorkspaceSearchMatch(path, type)
 		}
 		return NativeWorkspaceSearchResult(
-			matches = matches,
-			truncated = value.optBoolean("truncated", false),
-			incomplete = value.optBoolean("incomplete", false),
+			matches = matches.distinctBy { it.path },
+			truncated = arr.length() > 500 || value.optBoolean("truncated", false),
+			incomplete = matches.size < arr.length().coerceAtMost(500) || value.optBoolean("incomplete", false),
 		)
 	}
 

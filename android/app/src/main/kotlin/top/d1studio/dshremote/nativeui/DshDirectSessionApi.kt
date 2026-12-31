@@ -1316,8 +1316,8 @@ class DshDirectSessionApi(
 				.put("request", req)
 			val value = callRpc("workspaceFiles/search", args, wrapRequest = false)
 			DshDirectWireParser.parseWorkspaceSearchResult(value)
-		} catch (_: Exception) {
-			null
+		} catch (error: NativeContractException) {
+			throw NativeApiException("invalid-response", null, "Invalid search result")
 		}
 	}
 
@@ -1814,27 +1814,8 @@ class DshDirectSessionApi(
 	}
 
 	override suspend fun loadStallCaptures(): List<NativeStallCaptureSummary> = withContext(Dispatchers.IO) {
-		try {
-			val url = config.baseUrl.resolve("/api/inspector/stalls") ?: return@withContext emptyList()
-			val text = getUrl(url)
-			val arr = runCatching { JSONArray(text) }.getOrElse {
-				runCatching { JSONObject(text).optJSONArray("items") }.getOrNull() ?: return@withContext emptyList()
-			}
-			val out = ArrayList<NativeStallCaptureSummary>(arr.length().coerceAtMost(50))
-			for (i in 0 until arr.length().coerceAtMost(50)) {
-				val s = arr.optJSONObject(i) ?: continue
-				val id = s.optString("id").takeIf { it.isNotBlank() } ?: continue
-				out += NativeStallCaptureSummary(
-					id = id,
-					capturedAtMs = s.optLong("capturedAt", 0L),
-					durationMs = s.optLong("durationMs", 0L),
-					summary = s.optString("summary").takeIf { it.isNotBlank() },
-				)
-			}
-			out
-		} catch (_: Exception) {
-			emptyList()
-		}
+		val url = config.baseUrl.resolve("/api/inspector/stalls") ?: throw UnsupportedOperationException()
+		DshDirectWireParser.parseStallCaptures(getUrl(url))
 	}
 
 	override suspend fun loadGlobalControls(): NativeSessionControls? = withContext(Dispatchers.IO) {

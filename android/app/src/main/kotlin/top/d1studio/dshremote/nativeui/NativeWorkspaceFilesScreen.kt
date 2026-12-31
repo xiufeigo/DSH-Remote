@@ -644,7 +644,20 @@ internal fun NativeWorkspaceFilesOverlay(
 
 							if (filesSearchOpen && state.workspaceSearchQuery.isNotBlank()) {
 								val results = state.workspaceSearchResult?.matches.orEmpty()
+								val warning = when {
+									state.workspaceSearchResult?.incomplete == true -> "部分目录未能搜索，结果可能不完整"
+									state.workspaceSearchResult?.truncated == true -> "仅显示部分结果，请缩小搜索范围"
+									else -> null
+								}
+								if (warning != null) BasicText(
+									warning, style = typography.caption12(colors.stateWarningPrimary),
+									modifier = Modifier.padding(horizontal = spacing.lg, vertical = spacing.xs),
+								)
 								when {
+									state.workspaceSearchError != null -> Column(Modifier.padding(spacing.lg)) {
+										BasicText(state.workspaceSearchError, style = typography.caption12(colors.stateErrorPrimary))
+										DshButton("重试", onClick = { onSearchFiles(state.workspaceSearchQuery) }, variant = DshButtonVariant.Ghost)
+									}
 									state.isSearchingWorkspaceFiles -> Row(
 										horizontalArrangement = Arrangement.spacedBy(spacing.sm),
 										verticalAlignment = Alignment.CenterVertically,
@@ -654,7 +667,7 @@ internal fun NativeWorkspaceFilesOverlay(
 										BasicText("搜索中…", style = typography.caption12(colors.labelSecondary))
 									}
 									results.isEmpty() -> BasicText(
-										"没有匹配项",
+										if (warning == null) "没有匹配项" else "已搜索的目录中没有匹配项",
 										style = typography.caption12(colors.labelTertiary),
 										modifier = Modifier.padding(spacing.lg),
 									)
@@ -1521,6 +1534,9 @@ internal fun NativeWorkspaceFilesOverlay(
 							) {
 								DshSpinningArc(size = dims.iconXs, color = colors.labelTertiary)
 								BasicText("读取中…", style = typography.caption12(colors.labelTertiary))
+							}
+							state.stallCaptureError != null -> {
+								BasicText(state.stallCaptureError, style = typography.caption12(colors.stateWarningPrimary))
 							}
 							state.stallCaptures.isEmpty() -> {
 								BasicText("暂无卡顿采样", style = typography.caption12(colors.labelTertiary))

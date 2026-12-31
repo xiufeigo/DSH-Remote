@@ -28,6 +28,21 @@ class NativeParityTest {
 		assertNull(deliveryPath("/work", "\\\\server\\file"))
 	}
 
+	@Test fun searchAndCapturesDistinguishInvalidPartialAndEmptyLists() {
+		assertThrows(NativeContractException::class.java) { DshDirectWireParser.parseWorkspaceSearchResult(JSONObject()) }
+		val empty = DshDirectWireParser.parseWorkspaceSearchResult(JSONObject("""{"matches":[]}"""))
+		assertTrue(empty.matches.isEmpty())
+		assertFalse(empty.incomplete)
+		val partial = DshDirectWireParser.parseWorkspaceSearchResult(JSONObject("""{"matches":[{},{"path":"file"},{"path":"file"}],"truncated":true}"""))
+		assertTrue(partial.incomplete)
+		assertTrue(partial.truncated)
+		assertEquals(1, partial.matches.size)
+		assertTrue(DshDirectWireParser.parseStallCaptures("""{"items":[]}""").isEmpty())
+		assertEquals("cap", DshDirectWireParser.parseStallCaptures("""[{"id":"cap"}]""").single().id)
+		assertThrows(NativeContractException::class.java) { DshDirectWireParser.parseStallCaptures("{}") }
+		assertThrows(NativeContractException::class.java) { DshDirectWireParser.parseStallCaptures("[{}]") }
+	}
+
 	@Test fun trailingToolsCannotBeHiddenAfterAssistantText() {
 		val messages = page(1..3).messages
 		val items = buildChatRenderItems(

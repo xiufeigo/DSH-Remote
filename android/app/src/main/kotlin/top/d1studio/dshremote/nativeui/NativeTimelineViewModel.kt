@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -253,6 +254,7 @@ data class NativeTimelineUiState(
 	val workspaceFilePreviewError: String? = null,
 	val workspaceSearchQuery: String = "",
 	val workspaceSearchResult: NativeWorkspaceSearchResult? = null,
+	val workspaceSearchError: String? = null,
 	val isSearchingWorkspaceFiles: Boolean = false,
 	val rightSidebarTabs: List<NativeRightSidebarTab> = emptyList(),
 	val activeRightTabId: String = "",
@@ -265,6 +267,7 @@ data class NativeTimelineUiState(
 	val filePreviewsByPath: Map<String, NativeOpenFilePreview> = emptyMap(),
 	val stallCaptures: List<NativeStallCaptureSummary> = emptyList(),
 	val isLoadingStallCaptures: Boolean = false,
+	val stallCaptureError: String? = null,
 	val projections: NativeSessionProjections = NativeSessionProjections(),
 	val toolMetas: Map<String, NativeToolResultMeta> = emptyMap(),
 	val turnMetas: List<NativeTurnEventMeta> = emptyList(),
@@ -302,6 +305,7 @@ class NativeTimelineViewModel(
 	private var cancelJob: Job? = null
 	private var eventsJob: Job? = null
 	private var historyJob: Job? = null
+	private var fileSearchJob: Job? = null
 	private var approvalJob: Job? = null
 	private var questionJob: Job? = null
 	private var controlsJob: Job? = null
@@ -1337,15 +1341,17 @@ class NativeTimelineViewModel(
 	}
 
 	fun refreshStallCaptures() {
-		mutableState.update { it.copy(isLoadingStallCaptures = true) }
+		if (mutableState.value.isLoadingStallCaptures) return
+		mutableState.update { it.copy(isLoadingStallCaptures = true, stallCaptureError = null) }
 		viewModelScope.launch {
 			try {
 				val captures = api.loadStallCaptures()
 				mutableState.update { it.copy(stallCaptures = captures, isLoadingStallCaptures = false) }
 			} catch (error: CancellationException) {
 				throw error
-			} catch (_: Exception) {
-				mutableState.update { it.copy(isLoadingStallCaptures = false) }
+			} catch (error: Exception) {
+				val message = readFailureMessage(error, "卡顿采样")
+				mutableState.update { it.copy(isLoadingStallCaptures = false, stallCaptureError = message) }
 			}
 		}
 	}
@@ -1427,6 +1433,7 @@ class NativeTimelineViewModel(
 
 	fun toggleShowHiddenWorkspaceFiles() {
 		mutableState.update { it.copy(showHiddenWorkspaceFiles = !it.showHiddenWorkspaceFiles) }
+		mutableState.value.workspaceSearchQuery.takeIf { it.isNotBlank() }?.let(::searchWorkspaceFiles)
 	}
 
 	fun toggleWorkspaceTreeDirectory(entry: NativeWorkspaceFileEntry) {
@@ -1780,22 +1787,41 @@ class NativeTimelineViewModel(
 	}
 
 	fun searchWorkspaceFiles(query: String) {
-		val root = mutableState.value.workspaceRootPath
-			?: mutableState.value.workspaceFileListing?.path
-			?: mutableState.value.projections.workingDirectory
-			?: return
-		mutableState.update { it.copy(workspaceSearchQuery = query) }
+		fileSearchJob?.cancel()
+		val current = mutableState.value
+		val root = current.workspaceRootPath ?: current.workspaceFileListing?.path ?: current.projections.workingDirectory
 		val trimmed = query.trim()
-		if (trimmed.isEmpty()) {
-			mutableState.update { it.copy(workspaceSearchResult = null, isSearchingWorkspaceFiles = false) }
-			return
+		mutableState.update {
+			it.copy(
+				workspaceSearchQuery = query, workspaceSearchResult = null,
+				isSearchingWorkspaceFiles = trimmed.isNotEmpty() && root != null,
+				workspaceSearchError = if (root == null && trimmed.isNotEmpty()) "当前会话没有工作区目录" else null,
+			)
 		}
-		viewModelScope.launch {
-			mutableState.update { it.copy(isSearchingWorkspaceFiles = true) }
-			val result = api.searchWorkspaceFiles(sessionId, root, trimmed, includeHidden = mutableState.value.showHiddenWorkspaceFiles)
-			if (mutableState.value.workspaceSearchQuery.trim() == trimmed) {
+		if (trimmed.isEmpty() || root == null) return
+		fileSearchJob = viewModelScope.launch {
+			delay(180)
+			try {
+				val result = api.searchWorkspaceFiles(sessionId, root, trimmed, includeHidden = current.showHiddenWorkspaceFiles)
+					?: throw UnsupportedOperationException()
+				if (!isActive) return@launch
 				mutableState.update { it.copy(workspaceSearchResult = result, isSearchingWorkspaceFiles = false) }
+			} catch (cancel: CancellationException) {
+				throw cancel
+			} catch (error: Exception) {
+				if (!isActive) return@launch
+				val message = readFailureMessage(error, "文件搜索")
+				mutableState.update { it.copy(workspaceSearchError = message, isSearchingWorkspaceFiles = false) }
 			}
+		}
+	}
+
+	private fun readFailureMessage(error: Exception, feature: String): String {
+		val status = (error as? NativeApiException)?.httpStatus
+		return when {
+			status == 401 || status == 403 -> "当前连接无权使用$feature"
+			status == 404 || status == 501 || error is UnsupportedOperationException -> "当前连接不支持$feature"
+			else -> "${feature}失败，请重试"
 		}
 	}
 

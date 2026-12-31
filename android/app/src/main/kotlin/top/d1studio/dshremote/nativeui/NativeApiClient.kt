@@ -195,7 +195,7 @@ interface NativeSessionApi {
 	): Result<List<NativeDiscoveredModel>> = Result.failure(NativeApiException("capability-unavailable", 503, "Model discovery unavailable"))
 	suspend fun saveCustomProvider(providerId: String, apiProtocol: String, baseUrl: String, apiKeyRef: String?, modelId: String): Boolean = false
 	suspend fun removeCustomProvider(providerId: String): Boolean = false
-	suspend fun loadStallCaptures(): List<NativeStallCaptureSummary> = emptyList()
+	suspend fun loadStallCaptures(): List<NativeStallCaptureSummary> = throw UnsupportedOperationException()
 	suspend fun loadGlobalControls(): NativeSessionControls? = null
 	suspend fun setCredential(ref: String, value: String): Boolean = false
 	suspend fun unsetCredential(ref: String): Boolean = false
@@ -248,7 +248,7 @@ interface NativeTimelineApi {
 	fun watchTerminals(sessionId: String): Flow<List<NativeTerminalInfo>> = kotlinx.coroutines.flow.emptyFlow()
 	fun attachTerminal(sessionId: String, terminalId: String): NativeTerminalConnection? = null
 	suspend fun loadQuotaMeterReading(provider: String, model: String? = null): NativeQuotaReading? = null
-	suspend fun loadStallCaptures(): List<NativeStallCaptureSummary> = emptyList()
+	suspend fun loadStallCaptures(): List<NativeStallCaptureSummary> = throw UnsupportedOperationException()
 	suspend fun cancel(sessionId: String): NativeMutationReceipt
 	suspend fun answerApproval(request: NativeApprovalRequest, decision: String): NativeInteractionReceipt
 	suspend fun answerQuestions(request: NativeQuestionRequest, answers: List<NativeQuestionAnswer>): NativeInteractionReceipt
@@ -293,7 +293,7 @@ class OkHttpNativeSessionApi(
 		.callTimeout(35, TimeUnit.SECONDS)
 		.build()
 
-	override suspend fun loadStallCaptures(): List<NativeStallCaptureSummary> = emptyList()
+	override suspend fun loadStallCaptures(): List<NativeStallCaptureSummary> = throw UnsupportedOperationException()
 
 	override suspend fun loadSnapshot(): NativeSessionSnapshot = withContext(Dispatchers.IO) {
 		try {
