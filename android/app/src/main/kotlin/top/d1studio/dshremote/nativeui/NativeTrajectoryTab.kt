@@ -293,7 +293,7 @@ internal fun formatClockTime(epochMs: Long): String {
 private val trajectoryMarkdownLinkRegex = Regex("""\[([^\]]+)\]\([^)]*\)""")
 private val trajectoryMarkdownHeadingRegex = Regex("""(?m)^\s{0,3}#{1,6}\s+""")
 
-private fun stripMarkdownForPreview(raw: String): String = raw
+internal fun stripMarkdownForPreview(raw: String): String = raw
 	.replace(trajectoryMarkdownLinkRegex, "$1")
 	.replace(trajectoryMarkdownHeadingRegex, "")
 	.replace("**", "")

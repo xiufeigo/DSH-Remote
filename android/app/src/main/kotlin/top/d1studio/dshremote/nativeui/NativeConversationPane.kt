@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -36,8 +37,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -108,6 +109,10 @@ import top.d1studio.dshremote.designsystem.DshRefreshIcon
 import top.d1studio.dshremote.designsystem.DshRunningWhaleTail
 import top.d1studio.dshremote.designsystem.DshSidebarToggleIcon
 import top.d1studio.dshremote.designsystem.DshSpinningArc
+import top.d1studio.dshremote.designsystem.DshUnderlineTabItem
+import top.d1studio.dshremote.designsystem.dshPinToLiveEndEdge
+import top.d1studio.dshremote.designsystem.dshPinToLiveStartEdge
+import top.d1studio.dshremote.designsystem.dshResizeViewport
 import top.d1studio.dshremote.designsystem.DshSurfaceCard
 import top.d1studio.dshremote.designsystem.DshSurfaceCardVariant
 import top.d1studio.dshremote.designsystem.DshSwitch
@@ -840,9 +845,9 @@ internal fun NativeConversationPane(
 			sessionRunning = state.sessionActivity == "running",
 		)
 	}
-	val listState = rememberLazyListState()
-	val showScrollDown by remember {
-		derivedStateOf { listState.canScrollForward }
+	val listState = key(state.snapshot?.sessionId) { rememberLazyListState() }
+	val userTurnIndices = remember(renderItems) {
+		renderItems.mapIndexedNotNull { idx, item -> if (item is ChatRenderItem.UserBubble) idx else null }
 	}
 
 	CompositionLocalProvider(LocalDshGlassBackdrop provides chatBackdrop) {
@@ -869,9 +874,6 @@ internal fun NativeConversationPane(
 					}
 				}
 				NativeConversationTab.CHAT -> {
-					val userTurnIndices = remember(renderItems) {
-						renderItems.mapIndexedNotNull { idx, item -> if (item is ChatRenderItem.UserBubble) idx else null }
-					}
 					val processExpanded = remember { mutableStateMapOf<String, Boolean>() }
 
 					Box(
@@ -880,21 +882,6 @@ internal fun NativeConversationPane(
 							.glassBackdropSource(chatBackdrop)
 							.background(colors.bgBase),
 					) {
-
-						var stickToBottom by remember(state.snapshot?.sessionId) { mutableStateOf(true) }
-						LaunchedEffect(listState.isScrollInProgress, listState.canScrollForward) {
-							if (listState.isScrollInProgress && listState.canScrollForward) {
-								stickToBottom = false
-							} else if (!listState.canScrollForward) {
-								stickToBottom = true
-							}
-						}
-						LaunchedEffect(state.snapshot?.sessionId, renderItems.size, state.snapshot?.hasMore, composerHeightPx, stickToBottom) {
-							if (renderItems.isNotEmpty() && composerHeightPx > 0 && stickToBottom) {
-								val bottomAnchorIdx = renderItems.size + if (state.snapshot?.hasMore == true) 1 else 0
-								listState.scrollToItem(bottomAnchorIdx)
-							}
-						}
 
 						LaunchedEffect(jumpToSeq, renderItems) {
 							if (jumpToSeq != null) {
@@ -906,7 +893,7 @@ internal fun NativeConversationPane(
 									}
 								}
 								if (idx >= 0) {
-									listState.animateScrollToItem(idx)
+									listState.scrollToChatItem(renderItems.size, idx)
 								}
 								onJumpConsumed()
 							}
@@ -951,6 +938,9 @@ internal fun NativeConversationPane(
 										Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
 											LazyColumn(
 												state = listState,
+												// Keep the keyed tail at offset zero in the same measure pass
+												// as text reflow, including during resize and streaming.
+												reverseLayout = true,
 												modifier = Modifier
 													.widthIn(max = dims.chatContentMaxWidth + spacing.section * 2)
 													.fillMaxSize(),
@@ -960,23 +950,13 @@ internal fun NativeConversationPane(
 													top = headerHeightDp + spacing.lg,
 													bottom = composerHeightDp + spacing.lg,
 												),
-												verticalArrangement = Arrangement.spacedBy(spacing.lg),
+												verticalArrangement = Arrangement.spacedBy(spacing.lg, Alignment.Top),
 											) {
-										if (state.snapshot?.hasMore == true) {
-											item(key = "__load_older__") {
-												Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-													DshButton(
-														label = if (state.isLoadingHistory) NativeStrings.loadingOlder else NativeStrings.loadOlder,
-														variant = DshButtonVariant.Ghost,
-														size = DshButtonSize.Sm,
-														enabled = !state.isLoadingHistory,
-														onClick = onLoadOlder,
-													)
-												}
-											}
+										item(key = "__bottom_anchor__") {
+											Spacer(Modifier.height(spacing.xxs))
 										}
 
-										items(renderItems, key = { it.key }) { item ->
+										items(renderItems.asReversed(), key = { it.key }, contentType = { it.javaClass }) { item ->
 											when (item) {
 												is ChatRenderItem.UserBubble -> {
 													UserMessageBubble(
@@ -1375,39 +1355,24 @@ internal fun NativeConversationPane(
 												}
 											}
 										}
-										item(key = "__bottom_anchor__") {
-											Spacer(Modifier.height(spacing.xxs))
-										}
-									}
-										if (userTurnIndices.size >= 2) {
-											Column(
-												modifier = Modifier
-													.align(Alignment.CenterStart)
-													.padding(start = spacing.xs, top = headerHeightDp, bottom = composerHeightDp)
-													.width(dims.turnNavRailWidth),
-												verticalArrangement = Arrangement.spacedBy(dims.turnNavTickPitch),
-												horizontalAlignment = Alignment.CenterHorizontally,
-											) {
-												userTurnIndices.take(24).forEach { targetIdx ->
-													Box(
-														modifier = Modifier
-															.width(dims.turnNavTickWidth)
-															.height(dims.turnNavTickHeight)
-															.clip(shapes.pill)
-															.background(
-																if (targetIdx == userTurnIndices.lastOrNull { it <= listState.firstVisibleItemIndex }) {
-																	colors.labelPrimary
-																} else {
-																	colors.borderL4
-																},
-															)
-															.clickable {
-																scope.launch { listState.animateScrollToItem(targetIdx) }
-															},
+										if (state.snapshot?.hasMore == true) {
+											item(key = "__load_older__") {
+												Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+													DshButton(
+														label = when {
+															state.isLoadingHistory -> NativeStrings.loadingOlder
+															state.historyError != null -> "加载失败，点击重试"
+															else -> NativeStrings.loadOlder
+														},
+														variant = DshButtonVariant.Ghost,
+														size = DshButtonSize.Sm,
+														enabled = !state.isLoadingHistory,
+														onClick = onLoadOlder,
 													)
 												}
 											}
 										}
+									}
 									}
 								}
 							}
@@ -1417,20 +1382,49 @@ internal fun NativeConversationPane(
 			}
 		}
 
+			// Left-edge turn-outline rail OUTSIDE glassBackdropSource, pinned to live card edge via GPU layer.
+			val showChatContent = activeTab == NativeConversationTab.CHAT &&
+				renderItems.isNotEmpty() &&
+				!(state.isLoading && state.snapshot == null) &&
+				!(state.errorMessage != null && state.snapshot == null)
+			if (showChatContent && userTurnIndices.size >= 2) {
+				NativeTurnNavigator(
+					listState = listState,
+					turnIndices = userTurnIndices,
+					itemCount = renderItems.size,
+					preview = { turn ->
+						val start = userTurnIndices[turn]
+						val end = userTurnIndices.getOrNull(turn + 1) ?: renderItems.size
+						val user = (renderItems[start] as ChatRenderItem.UserBubble).msg
+						val reply = (start + 1 until end).firstNotNullOfOrNull { i ->
+							when (val item = renderItems[i]) {
+								is ChatRenderItem.AssistantReply -> item.msg.text
+								is ChatRenderItem.StreamingBubble -> item.draft.text
+								else -> null
+							}
+						}
+						TurnPreview(user, reply)
+					},
+					onJump = { turn ->
+						scope.launch { listState.scrollToChatItem(renderItems.size, userTurnIndices[turn]) }
+					},
+					modifier = Modifier
+						.align(Alignment.CenterStart)
+						.dshPinToLiveStartEdge()
+						.padding(start = spacing.xs, top = headerHeightDp, bottom = composerHeightDp),
+				)
+			}
+
 			// Floating scroll-to-bottom button OUTSIDE glassBackdropSource to prevent HWUI RenderNode cycle!
 			if (activeTab == NativeConversationTab.CHAT && renderItems.isNotEmpty()) {
 				DshFloatingScrollToBottomButton(
-					visible = showScrollDown,
+					visible = listState.canScrollBackward,
 					onClick = {
-						scope.launch {
-							if (renderItems.isNotEmpty()) {
-								val bottomAnchorIdx = renderItems.size + if (state.snapshot?.hasMore == true) 1 else 0
-								listState.animateScrollToItem(bottomAnchorIdx)
-							}
-						}
+						scope.launch { listState.animateScrollToItem(0) }
 					},
 					modifier = Modifier
 						.align(Alignment.BottomEnd)
+						.dshPinToLiveEndEdge()
 						.padding(end = spacing.xl, bottom = composerHeightDp + spacing.sm),
 				)
 			}
@@ -1682,6 +1676,20 @@ internal fun NativeConversationPane(
 				)
 			}
 		}
+	}
+}
+
+private suspend fun LazyListState.scrollToChatItem(count: Int, chronologicalIndex: Int) {
+	// In reverse layout the preceding row's bottom is one gap above our target's
+	// top. Position that boundary, so even a reply taller than the viewport starts
+	// below the header. The history button, when present, is the very last row.
+	val info = layoutInfo
+	val index = count - chronologicalIndex
+	val height = info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding
+	if (index + 1 < info.totalItemsCount && height > 0) {
+		animateScrollToItem(index + 1, -height - info.mainAxisItemSpacing)
+	} else {
+		animateScrollToItem(index)
 	}
 }
 
