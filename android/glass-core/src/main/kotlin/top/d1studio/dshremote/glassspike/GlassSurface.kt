@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -115,7 +116,9 @@ fun GlassSurface(
 	}
 
 	Box(
-		modifier = surfaceModifier.padding(contentPadding),
+		modifier = surfaceModifier
+			.padding(contentPadding)
+			.then(if (resolvedMode == GlassMode.G2) Modifier.graphicsLayer() else Modifier),
 		content = content,
 	)
 }

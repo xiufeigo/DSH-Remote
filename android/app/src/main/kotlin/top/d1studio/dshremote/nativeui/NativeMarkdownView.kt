@@ -149,6 +149,14 @@ private fun NativeMarkdownInlineText(
 			return
 		}
 	}
+	val style = if (baseStyle.color == Color.Unspecified) baseStyle.copy(color = colors.labelPrimary) else baseStyle
+	val plain = content.singleOrNull()
+	if (plain != null && !plain.bold && !plain.italic && !plain.strike && !plain.code && plain.link == null) {
+		// Use the single-paragraph path. Don't force short lines (especially
+		// headings) to lay out again at each intermediate pane width.
+		BasicText(text = plain.text, modifier = modifier, style = style)
+		return
+	}
 	val text = remember(content, colors) {
 		buildAnnotatedString {
 			for (inline in content) {
@@ -177,8 +185,8 @@ private fun NativeMarkdownInlineText(
 	}
 	BasicText(
 		text = text,
-		modifier = modifier.fillMaxWidth(),
-		style = baseStyle.copy(color = if (baseStyle.color == Color.Unspecified) colors.labelPrimary else baseStyle.color),
+		modifier = modifier,
+		style = style,
 	)
 }
 
@@ -358,7 +366,7 @@ private fun NativeMarkdownListView(block: NativeMarkdownList, bodyStyle: TextSty
 					text = if (block.ordered) "${index + 1}. " else "• ",
 					style = bodyStyle.copy(fontWeight = FontWeight.Medium, color = colors.labelSecondary),
 				)
-				NativeMarkdownInlineText(item, modifier = Modifier.weight(1f), baseStyle = bodyStyle)
+				NativeMarkdownInlineText(item, modifier = Modifier.weight(1f, fill = false), baseStyle = bodyStyle)
 			}
 		}
 	}
@@ -472,9 +480,12 @@ private fun NativeMarkdownImageView(
 				),
 		)
 	} else if (loading) {
+		// Reserve the preview slot so a decoded tall image doesn't push the
+		// question out of view just after jumping to a turn.
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.height(dims.markdownImageMaxHeight)
 				.clip(shapes.md)
 				.border(dshHairlineWidth(), colors.borderL2, shapes.md)
 				.background(colors.bgLayer1)

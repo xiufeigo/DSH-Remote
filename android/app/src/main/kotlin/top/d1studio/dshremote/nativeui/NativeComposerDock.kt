@@ -13,7 +13,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -47,7 +46,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -97,6 +98,7 @@ import top.d1studio.dshremote.designsystem.DshSurfaceCardVariant
 import top.d1studio.dshremote.designsystem.DshSwitch
 import top.d1studio.dshremote.designsystem.DshTextField
 import top.d1studio.dshremote.designsystem.DshTheme
+import top.d1studio.dshremote.designsystem.dshResizeViewport
 import top.d1studio.dshremote.designsystem.DshTrashIcon
 import top.d1studio.dshremote.designsystem.DshWarningIcon
 import top.d1studio.dshremote.designsystem.dshHairlineWidth
@@ -662,16 +664,19 @@ internal fun NativeComposerDock(
 						}
 
 						// Bottom toolbar inside Composer (1:1 InputBar.module.css: `[+][Perm]` left, `[Model Effort][Mic][↑/■]` right)
-						BoxWithConstraints(
+						// Only crossing the compact breakpoint changes the toolbar content.
+						var compactToolbar by remember { mutableStateOf(false) }
+						val compactWidthPx = with(LocalDensity.current) { dims.composerCompactBreakpoint.roundToPx() }
+						Box(
 							modifier = Modifier
 								.fillMaxWidth()
 								.padding(
 									start = dims.composerToolbarPad,
 									end = dims.composerToolbarPad,
 									bottom = dims.composerToolbarPad,
-								),
+								)
+								.onSizeChanged { compactToolbar = it.width < compactWidthPx },
 						) {
-							val compactToolbar = maxWidth < dims.composerCompactBreakpoint
 							val toolbarGap = if (compactToolbar) spacing.md else dims.composerToolbarGap
 							val plusEnabled = state.capabilities?.sessionPrompt == true
 							val controls = state.controls
@@ -868,7 +873,7 @@ internal fun NativeComposerDock(
 
 								// Right cluster (single weighted Row pinning controls flush right)
 								Row(
-									modifier = Modifier.weight(1f),
+									modifier = Modifier.weight(1f).dshResizeViewport(Alignment.End),
 									horizontalArrangement = Arrangement.spacedBy(toolbarGap, Alignment.End),
 									verticalAlignment = Alignment.CenterVertically,
 								) {

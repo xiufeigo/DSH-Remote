@@ -59,12 +59,53 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 
 private val svgPathCache = HashMap<String, Path>()
+private data class ScaledSvgPathKey(
+	val data: String,
+	val sxBits: Int,
+	val syBits: Int,
+	val oxBits: Int,
+	val oyBits: Int,
+)
+private val scaledSvgPathCache = HashMap<ScaledSvgPathKey, Path>()
 
 private fun parseSvgPath(data: String): Path {
 	synchronized(svgPathCache) {
 		return svgPathCache.getOrPut(data) {
 			PathParser().parsePathString(data).toPath()
 		}
+	}
+}
+
+private fun getScaledSvgPath(
+	data: String,
+	sx: Float,
+	sy: Float,
+	viewBoxOffsetX: Float,
+	viewBoxOffsetY: Float,
+): Path {
+	val key = ScaledSvgPathKey(
+		data = data,
+		sxBits = sx.toRawBits(),
+		syBits = sy.toRawBits(),
+		oxBits = viewBoxOffsetX.toRawBits(),
+		oyBits = viewBoxOffsetY.toRawBits(),
+	)
+	synchronized(scaledSvgPathCache) {
+		scaledSvgPathCache[key]?.let { return it }
+		if (scaledSvgPathCache.size > 512) {
+			scaledSvgPathCache.clear()
+		}
+		val src = parseSvgPath(data)
+		val dst = Path().apply { addPath(src) }
+		val matrix = Matrix().apply {
+			scale(sx, sy)
+			if (viewBoxOffsetX != 0f || viewBoxOffsetY != 0f) {
+				translate(-viewBoxOffsetX, -viewBoxOffsetY)
+			}
+		}
+		dst.transform(matrix)
+		scaledSvgPathCache[key] = dst
+		return dst
 	}
 }
 
@@ -81,17 +122,9 @@ private fun DrawScope.drawSvgPath(
 	viewBoxOffsetY: Float = 0f,
 	alpha: Float = 1f,
 ) {
-	val src = parseSvgPath(pathData)
-	val dst = Path().apply { addPath(src) }
 	val sx = size.width / viewBoxWidth
 	val sy = size.height / viewBoxHeight
-	val matrix = Matrix().apply {
-		scale(sx, sy)
-		if (viewBoxOffsetX != 0f || viewBoxOffsetY != 0f) {
-			translate(-viewBoxOffsetX, -viewBoxOffsetY)
-		}
-	}
-	dst.transform(matrix)
+	val dst = getScaledSvgPath(pathData, sx, sy, viewBoxOffsetX, viewBoxOffsetY)
 	if (filled) {
 		drawPath(dst, color = color, alpha = alpha, style = Fill)
 	} else {

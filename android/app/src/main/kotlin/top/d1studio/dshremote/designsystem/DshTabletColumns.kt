@@ -8,14 +8,15 @@ import kotlin.math.min
  * (`packages/client/ui-layout/src/client/columns.ts`).
  *
  * Guarantees center pane minimum width (`400dp`) while allowing free drag resizing of left sidebar
- * (`264dp..420dp`, default `280dp`, collapsed rail `56dp`) and right panel (`300dp..70%`, default `45%`).
+ * (`264dp..420dp`, default `280dp`; collapsed hides completely to `0dp`, matching Desktop `AppFrame.tsx`)
+ * and right panel (`300dp..70%`, default `45%`).
  */
 object DshTabletColumnConstants {
 	const val CENTER_MIN_DP = 400f
 	const val SIDEBAR_MIN_DP = 264f
 	const val SIDEBAR_MAX_DP = 420f
 	const val SIDEBAR_DEFAULT_DP = 280f
-	const val SIDEBAR_COLLAPSED_DP = 56f
+	const val SIDEBAR_COLLAPSED_DP = 0f
 	const val RIGHTBAR_MIN_DP = 300f
 	const val RIGHTBAR_MAX_RATIO = 0.70f
 	const val RIGHTBAR_DEFAULT_RATIO = 0.45f
@@ -48,7 +49,8 @@ fun computeDshTabletColumns(
 
 	if (!rightOpen) {
 		val left = if (leftCollapsed) DshTabletColumnConstants.SIDEBAR_COLLAPSED_DP else clampedSidebar
-		val center = (safeViewport - left - seamGapDp).coerceAtLeast(0f)
+		val leftGap = if (left > 0f) seamGapDp else 0f
+		val center = (safeViewport - left - leftGap).coerceAtLeast(0f)
 		return DshTabletColumnWidths(
 			leftDp = left,
 			centerDp = center,
@@ -61,7 +63,8 @@ fun computeDshTabletColumns(
 
 	if (rightExpanded) {
 		val left = if (leftCollapsed) DshTabletColumnConstants.SIDEBAR_COLLAPSED_DP else clampedSidebar
-		val right = (safeViewport - left - seamGapDp).coerceAtLeast(0f)
+		val leftGap = if (left > 0f) seamGapDp else 0f
+		val right = (safeViewport - left - leftGap).coerceAtLeast(0f)
 		return DshTabletColumnWidths(
 			leftDp = left,
 			centerDp = 0f,
@@ -72,20 +75,22 @@ fun computeDshTabletColumns(
 		)
 	}
 
-	val twoGaps = seamGapDp * 2f
+	val expandedTwoGaps = seamGapDp * 2f
+	val collapsedRightGaps = (if (DshTabletColumnConstants.SIDEBAR_COLLAPSED_DP > 0f) seamGapDp else 0f) + seamGapDp
 	var left = if (leftCollapsed) DshTabletColumnConstants.SIDEBAR_COLLAPSED_DP else clampedSidebar
 	var effectiveCollapsed = leftCollapsed
 
 	// Mirror official AppFrame auto-collapse when portrait width cannot fit expanded sidebar + center + rightbar.
 	if (!leftCollapsed &&
-		(safeViewport - left - twoGaps - DshTabletColumnConstants.CENTER_MIN_DP) < DshTabletColumnConstants.RIGHTBAR_MIN_DP &&
-		(safeViewport - DshTabletColumnConstants.SIDEBAR_COLLAPSED_DP - twoGaps - DshTabletColumnConstants.CENTER_MIN_DP) >= DshTabletColumnConstants.RIGHTBAR_MIN_DP
+		(safeViewport - left - expandedTwoGaps - DshTabletColumnConstants.CENTER_MIN_DP) < DshTabletColumnConstants.RIGHTBAR_MIN_DP &&
+		(safeViewport - DshTabletColumnConstants.SIDEBAR_COLLAPSED_DP - collapsedRightGaps - DshTabletColumnConstants.CENTER_MIN_DP) >= DshTabletColumnConstants.RIGHTBAR_MIN_DP
 	) {
 		left = DshTabletColumnConstants.SIDEBAR_COLLAPSED_DP
 		effectiveCollapsed = true
 	}
 
-	val availableForRight = safeViewport - left - twoGaps - DshTabletColumnConstants.CENTER_MIN_DP
+	val leftGap = if (left > 0f) seamGapDp else 0f
+	val availableForRight = safeViewport - left - leftGap - seamGapDp - DshTabletColumnConstants.CENTER_MIN_DP
 	val maxRight = min(availableForRight, safeViewport * DshTabletColumnConstants.RIGHTBAR_MAX_RATIO)
 	val right = if (availableForRight < DshTabletColumnConstants.RIGHTBAR_MIN_DP) {
 		0f
@@ -93,7 +98,7 @@ fun computeDshTabletColumns(
 		preferredRight.coerceIn(DshTabletColumnConstants.RIGHTBAR_MIN_DP, max(DshTabletColumnConstants.RIGHTBAR_MIN_DP, maxRight))
 	}
 	val showRight = right > 0f
-	val usedGap = if (showRight) twoGaps else seamGapDp
+	val usedGap = leftGap + (if (showRight) seamGapDp else 0f)
 	val center = (safeViewport - left - right - usedGap).coerceAtLeast(0f)
 	return DshTabletColumnWidths(
 		leftDp = left,

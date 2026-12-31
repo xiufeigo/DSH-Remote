@@ -144,7 +144,7 @@ class DshThemeTest {
 		assertEquals(758f, landscapeClamped.rightDp, 0.5f) // 1454 - 280 - 16 - 400
 		assertEquals(400f, landscapeClamped.centerDp, 0.5f)
 
-		// Portrait tablet (970dp inner width) auto-collapses left sidebar to 56dp rail when rightbar opens
+		// Portrait tablet (970dp inner width) auto-collapses left sidebar to 0dp (no rail) when rightbar opens
 		val portrait = computeDshTabletColumns(
 			viewportDp = 970f,
 			leftCollapsed = false,
@@ -154,8 +154,42 @@ class DshThemeTest {
 		)
 		assertTrue(portrait.leftEffectiveCollapsed)
 		assertEquals(DshTabletColumnConstants.SIDEBAR_COLLAPSED_DP, portrait.leftDp, 0.5f)
+		assertEquals(0f, portrait.leftDp, 0.5f)
+		assertEquals(970f, portrait.centerDp + portrait.rightDp + 8f, 0.5f)
 		assertTrue(portrait.centerDp >= DshTabletColumnConstants.CENTER_MIN_DP)
 		assertTrue(portrait.rightDp >= DshTabletColumnConstants.RIGHTBAR_MIN_DP)
+
+		// Explicit collapsed left sidebar reserves zero width and zero left seam gap in all rightbar modes
+		val collapsedSolo = computeDshTabletColumns(
+			viewportDp = 1454f,
+			leftCollapsed = true,
+			preferredLeftDp = 280f,
+			rightOpen = false,
+			preferredRightDp = null,
+		)
+		assertEquals(0f, collapsedSolo.leftDp, 0.5f)
+		assertEquals(1454f, collapsedSolo.centerDp, 0.5f)
+
+		val collapsedWithRight = computeDshTabletColumns(
+			viewportDp = 1454f,
+			leftCollapsed = true,
+			preferredLeftDp = 280f,
+			rightOpen = true,
+			preferredRightDp = null,
+		)
+		assertEquals(0f, collapsedWithRight.leftDp, 0.5f)
+		assertEquals(1454f, collapsedWithRight.centerDp + collapsedWithRight.rightDp + 8f, 0.5f)
+
+		val collapsedRightExpanded = computeDshTabletColumns(
+			viewportDp = 1454f,
+			leftCollapsed = true,
+			preferredLeftDp = 280f,
+			rightOpen = true,
+			preferredRightDp = null,
+			rightExpanded = true,
+		)
+		assertEquals(0f, collapsedRightExpanded.leftDp, 0.5f)
+		assertEquals(1454f, collapsedRightExpanded.rightDp, 0.5f)
 
 		// Expanded fullscreen right panel hides center column
 		val expanded = computeDshTabletColumns(

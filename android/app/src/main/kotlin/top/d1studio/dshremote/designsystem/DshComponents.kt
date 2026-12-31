@@ -73,6 +73,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -107,6 +108,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -117,6 +119,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -1054,31 +1057,37 @@ fun DshAnchoredPopover(
 	val latestContent by rememberUpdatedState(content)
 
 	if (portal != null) {
+		val currentRect = anchorRect
+		fun pushToPortal(rect: Rect) {
+			portal.upsert(
+				id = entryId,
+				anchorBoundsInWindow = rect,
+				width = width,
+				preferAbove = preferAbove,
+				alignEnd = alignEnd,
+				offsetY = offsetY,
+				backdrop = activeBackdrop,
+				onDismissRequest = { latestDismiss() },
+				content = { latestContent() },
+			)
+		}
 		// Zero-size anchor probe measures the enclosing trigger Box only while expanded.
 		Layout(
 			modifier = Modifier.onGloballyPositioned { coords ->
 				val target = coords.parentLayoutCoordinates?.takeIf { it.isAttached } ?: coords
 				val next = target.boundsInWindow()
-				if (anchorRect != next) anchorRect = next
+				if (anchorRect != next) {
+					anchorRect = next
+					pushToPortal(next)
+				}
 			},
 			content = {},
 		) { _, _ ->
 			layout(0, 0) {}
 		}
 		SideEffect {
-			val rect = anchorRect
-			if (rect != null) {
-				portal.upsert(
-					id = entryId,
-					anchorBoundsInWindow = rect,
-					width = width,
-					preferAbove = preferAbove,
-					alignEnd = alignEnd,
-					offsetY = offsetY,
-					backdrop = activeBackdrop,
-					onDismissRequest = { latestDismiss() },
-					content = { latestContent() },
-				)
+			if (currentRect != null) {
+				pushToPortal(currentRect)
 			}
 		}
 		DisposableEffect(portal, entryId) {
@@ -1690,10 +1699,118 @@ fun DshServerPickerRow(
 	}
 }
 
+val LocalDshLeftSidebarEffectiveCollapsed = compositionLocalOf { false }
+val LocalDshShellStableMaxCenterWidthPx = compositionLocalOf { 0 }
+private val LocalDshResizeWidth = compositionLocalOf { { 0 } }
+
+/**
+ * Single-line controls can be revealed through a moving viewport. Keep their
+ * layer at a stable width during the gesture and restore normal ellipsizing on
+ * release. Never use this on wrapping text, editors or the conversation list.
+ */
+@Composable
+internal fun Modifier.dshResizeViewport(align: Alignment.Horizontal = Alignment.Start): Modifier {
+	val resizeWidth = LocalDshResizeWidth.current
+	return clipToBounds().layout { measurable, constraints ->
+		val width = resizeWidth()
+		if (width > 0 && constraints.hasFixedWidth) {
+			val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+			val x = align.align(child.width, constraints.maxWidth, layoutDirection)
+			layout(constraints.maxWidth, child.height) { child.placeWithLayer(x, 0) }
+		} else {
+			val child = measurable.measure(constraints)
+			layout(child.width, child.height) { child.place(0, 0) }
+		}
+	}
+}
+
+@Composable
+fun DshCollapsedSidebarLeadingControls(
+	openSidebarDesc: String,
+	onOpenSidebar: () -> Unit,
+	modifier: Modifier = Modifier,
+	newSessionDesc: String? = null,
+	onNewSession: (() -> Unit)? = null,
+	observeEffectiveCollapse: Boolean = false,
+) {
+	if (observeEffectiveCollapse && !LocalDshLeftSidebarEffectiveCollapsed.current) return
+	val colors = DshTheme.colors
+	val spacing = DshTheme.spacing
+	Row(
+		modifier = modifier,
+		verticalAlignment = Alignment.CenterVertically,
+		horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+	) {
+		DshIconButton(
+			contentDesc = openSidebarDesc,
+			onClick = onOpenSidebar,
+			tint = colors.labelSecondary,
+		) { tint, size -> DshSidebarToggleIcon(tint, size) }
+		if (onNewSession != null && newSessionDesc != null) {
+			DshIconButton(
+				contentDesc = newSessionDesc,
+				onClick = onNewSession,
+				tint = colors.labelSecondary,
+			) { tint, size -> DshNewChatIcon(tint, size) }
+		}
+	}
+}
+
+val LocalDshCenterLiveEdgeInsetPx = compositionLocalOf { { 0f } }
+
+@Composable
+fun Modifier.dshPinToLiveStartEdge(): Modifier {
+	val insetProvider = LocalDshCenterLiveEdgeInsetPx.current
+	return this.graphicsLayer { translationX = insetProvider() }
+}
+
+@Composable
+fun Modifier.dshPinToLiveEndEdge(): Modifier {
+	val insetProvider = LocalDshCenterLiveEdgeInsetPx.current
+	return this.graphicsLayer { translationX = -insetProvider() }
+}
+
+@Composable
+fun DshUnderlineTabItem(
+	label: String,
+	selected: Boolean,
+	onClick: () -> Unit,
+	modifier: Modifier = Modifier,
+) {
+	val colors = DshTheme.colors
+	val spacing = DshTheme.spacing
+	val dims = DshTheme.dimensions
+	val shapes = DshTheme.shapes
+	val typography = DshTheme.typography
+	Box(
+		modifier = modifier
+			.clip(shapes.xs)
+			.clickable(onClick = onClick)
+			.drawBehind {
+				if (selected) {
+					val h = dims.tabUnderlineHeight.toPx()
+					drawRect(
+						color = colors.stateBusinessPrimary,
+						topLeft = Offset(0f, size.height - h),
+						size = Size(size.width, h),
+					)
+				}
+			}
+			.padding(top = spacing.xs, bottom = spacing.sm + dims.tabUnderlineHeight),
+	) {
+		BasicText(
+			text = label,
+			style = typography.secondary13(
+				if (selected) colors.stateBusinessPrimary else colors.labelSecondary,
+			).copy(fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal),
+		)
+	}
+}
+
 /**
  * Tablet frame container implementing SV-01 (center card rounded frame), SV-02 (rightbar push
  * rounded frame), SV-03 (touch resize handles on both sides), SV-04 (reduced-motion respect),
- * S04 collapsible left sidebar on tablets, and S03 modal drawer on phones.
+ * S04 collapsible left sidebar on tablets (collapsing to 0dp like Desktop AppFrame), and S03 modal drawer on phones.
  * When specialization is OFF, renders the pure official 0.4 flat edge-to-edge layout.
  */
 @Composable
@@ -1701,6 +1818,8 @@ fun DshTabletShellFrame(
 	modifier: Modifier = Modifier,
 	leftSidebar: (@Composable BoxScope.(collapsed: Boolean) -> Unit)? = null,
 	leftSidebarCollapsed: Boolean = false,
+	leftSidebarCollapsedProvider: (() -> Boolean)? = null,
+	stabilizeCenterMinWidth: Dp? = null,
 	mobileDrawerOpen: Boolean = false,
 	onDismissMobileDrawer: () -> Unit = {},
 	rightPanel: (@Composable BoxScope.() -> Unit)? = null,
@@ -1732,6 +1851,9 @@ fun DshTabletShellFrame(
 	}
 	var draggingLeft by remember { mutableStateOf(false) }
 	var draggingRight by remember { mutableStateOf(false) }
+	// Read transient widths only in measure/placement. The shell and its providers
+	// only need to recompose when the gesture starts or the preference is committed.
+	var dragRightDp by remember { mutableFloatStateOf(0f) }
 
 	val topAndHorizontalInsets = WindowInsets.statusBars
 		.union(WindowInsets.displayCutout)
@@ -1763,10 +1885,11 @@ fun DshTabletShellFrame(
 		val cardBorderWidth = if (spec.tabletCardBorderUsesHairline) hairline else spec.tabletCardBorderWidth
 
 		if (isTablet) {
+			val requestedLeftCollapsed = leftSidebarCollapsedProvider?.invoke() ?: leftSidebarCollapsed
 			val innerWidthDp = (maxWidth - outerInset * 2).value.coerceAtLeast(0f)
 			val closedCols = computeDshTabletColumns(
 				viewportDp = innerWidthDp,
-				leftCollapsed = leftSidebarCollapsed,
+				leftCollapsed = requestedLeftCollapsed,
 				preferredLeftDp = preferredLeftDp,
 				rightOpen = false,
 				preferredRightDp = preferredRightDp,
@@ -1775,7 +1898,7 @@ fun DshTabletShellFrame(
 			)
 			val openCols = computeDshTabletColumns(
 				viewportDp = innerWidthDp,
-				leftCollapsed = leftSidebarCollapsed,
+				leftCollapsed = requestedLeftCollapsed,
 				preferredLeftDp = preferredLeftDp,
 				rightOpen = true,
 				preferredRightDp = preferredRightDp,
@@ -1784,7 +1907,7 @@ fun DshTabletShellFrame(
 			)
 			val expandedCols = computeDshTabletColumns(
 				viewportDp = innerWidthDp,
-				leftCollapsed = leftSidebarCollapsed,
+				leftCollapsed = requestedLeftCollapsed,
 				preferredLeftDp = preferredLeftDp,
 				rightOpen = true,
 				preferredRightDp = preferredRightDp,
@@ -1797,6 +1920,21 @@ fun DshTabletShellFrame(
 				effectiveRightExpanded -> expandedCols.leftEffectiveCollapsed
 				effectiveRightOpen -> openCols.leftEffectiveCollapsed
 				else -> closedCols.leftEffectiveCollapsed
+			}
+			val leftOpenAnim = remember { Animatable(if (activeLeftCollapsed) 0f else 1f) }
+			var committedLeftCollapsed by remember { mutableStateOf(activeLeftCollapsed) }
+			LaunchedEffect(activeLeftCollapsed, reducedMotion, draggingLeft) {
+				val target = if (activeLeftCollapsed) 0f else 1f
+				if (reducedMotion || draggingLeft) {
+					committedLeftCollapsed = activeLeftCollapsed
+					leftOpenAnim.snapTo(target)
+				} else {
+					leftOpenAnim.animateTo(
+						targetValue = target,
+						animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+					)
+					committedLeftCollapsed = activeLeftCollapsed
+				}
 			}
 			val openAnim = remember { Animatable(if (effectiveRightOpen) 1f else 0f) }
 			val expandAnim = remember { Animatable(if (effectiveRightExpanded) 1f else 0f) }
@@ -1836,15 +1974,121 @@ fun DshTabletShellFrame(
 				label = "rightDragPillAlpha",
 			)
 			val hasLeft = leftSidebar != null
+			val expandedSidebarWidthDp = preferredLeftDp.coerceIn(
+				DshTabletColumnConstants.SIDEBAR_MIN_DP,
+				DshTabletColumnConstants.SIDEBAR_MAX_DP,
+			).dp
 			val dockedRightWidthDp = openCols.rightDp.dp
-			val expandedRightWidthDp = expandedCols.rightDp.dp
-			val closedLeftWidthDp = closedCols.leftDp.dp
-			val openLeftWidthDp = openCols.leftDp.dp
-			val expandedLeftWidthDp = expandedCols.leftDp.dp
-			val closedCenterWidthDp = closedCols.centerDp.dp
-			val openCenterWidthDp = openCols.centerDp.dp
+			val rightDockedCenterWidthDp = computeDshTabletColumns(
+				viewportDp = innerWidthDp,
+				leftCollapsed = activeLeftCollapsed,
+				preferredLeftDp = preferredLeftDp,
+				rightOpen = true,
+				preferredRightDp = preferredRightDp,
+				rightExpanded = false,
+				seamGapDp = seamGap.value,
+			).centerDp.dp
+			val rightClosedCenterWidthDp = computeDshTabletColumns(
+				viewportDp = innerWidthDp,
+				leftCollapsed = activeLeftCollapsed,
+				preferredLeftDp = preferredLeftDp,
+				rightOpen = false,
+				preferredRightDp = preferredRightDp,
+				rightExpanded = false,
+				seamGapDp = seamGap.value,
+			).centerDp.dp
+			val leftFullyHidden = activeLeftCollapsed && committedLeftCollapsed
+			val stableMaxCenterWidthPx = with(density) { innerWidthDp.dp.roundToPx().coerceAtLeast(0) }
+			val minStableCenterPx = with(density) { stabilizeCenterMinWidth?.roundToPx() ?: Int.MAX_VALUE }
+			val seamPxSnapshot = with(density) { seamGap.roundToPx() }
+			val hairlinePxSnapshot = with(density) { hairline.roundToPx().coerceAtLeast(1) }
+			val expandedSidebarPxSnapshot = with(density) { expandedSidebarWidthDp.roundToPx().coerceAtLeast(0) }
+			val expandedTwoColCenterPx = (
+				stableMaxCenterWidthPx - (
+					if (hasLeft) expandedSidebarPxSnapshot + (if (useFrames) seamPxSnapshot else hairlinePxSnapshot) else 0
+				)
+			).coerceAtLeast(0)
+			val rightSettledClosed = !effectiveRightOpen && !committedCenterOpen && !rightPanelExpanded
+			val useZeroLayoutLeftSlide = hasLeft &&
+				!draggingLeft &&
+				!draggingRight &&
+				rightSettledClosed &&
+				expandedTwoColCenterPx >= minStableCenterPx
+			val latestUseZeroLayoutLeftSlide by rememberUpdatedState(useZeroLayoutLeftSlide)
+			val latestLeftFullyHidden by rememberUpdatedState(leftFullyHidden)
+			val latestLeftReadyForDrag by rememberUpdatedState(!activeLeftCollapsed && !committedLeftCollapsed)
+			val latestDraggingLeft by rememberUpdatedState(draggingLeft)
+			val latestDraggingRight by rememberUpdatedState(draggingRight)
+			val latestHasLeft by rememberUpdatedState(hasLeft)
+			val latestHasRight by rememberUpdatedState(rightPanel != null)
+			val latestExpandedSidebarPx by rememberUpdatedState(expandedSidebarPxSnapshot)
+			val latestDockedRightPx by rememberUpdatedState(with(density) { dockedRightWidthDp.roundToPx().coerceAtLeast(0) })
+			val latestSeamPx by rememberUpdatedState(seamPxSnapshot)
+			val latestHairlinePx by rememberUpdatedState(hairlinePxSnapshot)
+			val latestMinStableCenterPx by rememberUpdatedState(minStableCenterPx)
+			val computeZeroLayoutAfterLeftX = remember(useFrames) {
+				{
+					val leftOpenP = leftOpenAnim.value.coerceIn(0f, 1f)
+					val visualLeftW = if (latestHasLeft) (latestExpandedSidebarPx * leftOpenP).roundToInt().coerceAtLeast(0) else 0
+					val leftGapPx = when {
+						!latestHasLeft -> 0
+						useFrames -> (latestSeamPx * leftOpenP).roundToInt()
+						leftOpenP > 0.001f -> latestHairlinePx
+						else -> 0
+					}
+					visualLeftW + leftGapPx
+				}
+			}
+			val cardClipPath = remember { Path() }
+			val liveCenterEdgeInsetPxProvider = remember(useFrames, stableMaxCenterWidthPx) {
+				{
+					if (latestDraggingLeft || latestDraggingRight) {
+						0f
+					} else {
+						val openP = openAnim.value.coerceIn(0f, 1f)
+						val expP = expandAnim.value.coerceIn(0f, 1f)
+						val rightSliding = (openP > 0.001f && openP < 0.999f) || expP > 0.001f
+						if (rightSliding) {
+							0f
+						} else {
+							val leftOpenP = leftOpenAnim.value.coerceIn(0f, 1f)
+							val visualLeftW = if (latestHasLeft) (latestExpandedSidebarPx * leftOpenP).roundToInt().coerceAtLeast(0) else 0
+							val leftGapPx = when {
+								!latestHasLeft -> 0
+								useFrames -> (latestSeamPx * leftOpenP).roundToInt()
+								leftOpenP > 0.001f -> latestHairlinePx
+								else -> 0
+							}
+							val afterLeftX = visualLeftW + leftGapPx
+							val visualRightW = if (latestHasRight) (latestDockedRightPx * openP).roundToInt().coerceAtLeast(0) else 0
+							val rightGapPx = when {
+								!latestHasRight -> 0
+								useFrames -> (latestSeamPx * openP).roundToInt()
+								openP > 0.001f -> latestHairlinePx
+								else -> 0
+							}
+							val liveBoxW = (stableMaxCenterWidthPx - afterLeftX - visualRightW - rightGapPx).coerceAtLeast(0)
+							if (stableMaxCenterWidthPx > liveBoxW && liveBoxW >= latestMinStableCenterPx) {
+								(stableMaxCenterWidthPx - liveBoxW) / 2f
+							} else {
+								0f
+							}
+						}
+					}
+				}
+			}
 			val activeColsForDrag = if (effectiveRightOpen) openCols else closedCols
+			val latestDragCols by rememberUpdatedState(activeColsForDrag)
+			val latestInnerWidthDp by rememberUpdatedState(innerWidthDp)
 
+			CompositionLocalProvider(
+				LocalDshLeftSidebarEffectiveCollapsed provides (if (leftSidebar == null) true else activeLeftCollapsed),
+				LocalDshShellStableMaxCenterWidthPx provides stableMaxCenterWidthPx,
+				LocalDshResizeWidth provides remember(stableMaxCenterWidthPx) {
+					{ if (draggingRight) stableMaxCenterWidthPx else 0 }
+				},
+				LocalDshCenterLiveEdgeInsetPx provides liveCenterEdgeInsetPxProvider,
+			) {
 			Box(
 				modifier = Modifier
 					.fillMaxSize()
@@ -1859,8 +2103,9 @@ fun DshTabletShellFrame(
 								modifier = Modifier
 									.layoutId("left")
 									.fillMaxHeight()
+									.then(if (leftFullyHidden) Modifier.clearAndSetSemantics {} else Modifier)
 									.background(colors.sidebarFill),
-								content = { leftSidebar(activeLeftCollapsed) },
+								content = { leftSidebar(false) },
 							)
 							if (!useFrames) {
 								Box(
@@ -1877,7 +2122,55 @@ fun DshTabletShellFrame(
 								.layoutId("center")
 								.fillMaxHeight()
 								.then(
-									if (useFrames) {
+									if (useZeroLayoutLeftSlide) {
+										Modifier.drawWithContent {
+											val leftX = computeZeroLayoutAfterLeftX().toFloat()
+											if (useFrames) {
+												val r = spec.tabletCardRadius.toPx()
+												cardClipPath.rewind()
+												cardClipPath.addRoundRect(
+													RoundRect(
+														rect = Rect(leftX, 0f, size.width, size.height),
+														cornerRadius = CornerRadius(r, r),
+													),
+												)
+												clipPath(cardClipPath) {
+													drawRect(
+														color = colors.bgBase,
+														topLeft = Offset(leftX, 0f),
+														size = Size((size.width - leftX).coerceAtLeast(0f), size.height),
+													)
+													this@drawWithContent.drawContent()
+												}
+												val strokePx = cardBorderWidth.toPx()
+												if (strokePx > 0f) {
+													val half = strokePx * 0.5f
+													val cr = (r - half).coerceAtLeast(0f)
+													drawRoundRect(
+														color = colors.borderL3,
+														topLeft = Offset(leftX + half, half),
+														size = Size(
+															(size.width - leftX - strokePx).coerceAtLeast(0f),
+															(size.height - strokePx).coerceAtLeast(0f),
+														),
+														cornerRadius = CornerRadius(cr, cr),
+														style = Stroke(width = strokePx),
+													)
+												}
+											} else {
+												cardClipPath.rewind()
+												cardClipPath.addRect(Rect(leftX, 0f, size.width, size.height))
+												clipPath(cardClipPath) {
+													drawRect(
+														color = colors.bgBase,
+														topLeft = Offset(leftX, 0f),
+														size = Size((size.width - leftX).coerceAtLeast(0f), size.height),
+													)
+													this@drawWithContent.drawContent()
+												}
+											}
+										}
+									} else if (useFrames) {
 										Modifier
 											.clip(shapes.tabletCard)
 											.background(colors.bgBase)
@@ -1894,17 +2187,28 @@ fun DshTabletShellFrame(
 							) { innerMeasurables, innerConstraints ->
 								val boxW = innerConstraints.maxWidth
 								val boxH = innerConstraints.maxHeight
-								val targetContentW = if (draggingLeft || draggingRight) {
-									boxW
-								} else if (committedCenterOpen || expandAnim.value > 0.001f) {
-									openCenterWidthDp.roundToPx().coerceAtLeast(0)
+								if (latestUseZeroLayoutLeftSlide) {
+									val contentPlaceable = innerMeasurables.first().measure(Constraints.fixed(boxW, boxH))
+									layout(boxW, boxH) {
+										contentPlaceable.placeRelativeWithLayer(0, 0) {
+											translationX = computeZeroLayoutAfterLeftX() / 2f
+										}
+									}
 								} else {
-									closedCenterWidthDp.roundToPx().coerceAtLeast(0)
-								}
-								val contentPlaceable = innerMeasurables.first().measure(Constraints.fixed(targetContentW, boxH))
-								layout(boxW, boxH) {
-									val tx = (boxW - targetContentW) / 2f
-									contentPlaceable.placeRelativeWithLayer(0, 0) { translationX = tx }
+									val openPNow = openAnim.value
+									val expPNow = expandAnim.value
+									val rightIsSliding = (openPNow > 0.001f && openPNow < 0.999f) || expPNow > 0.001f
+									val targetContentW = when {
+										draggingLeft || draggingRight -> boxW
+										!rightIsSliding -> if (stableMaxCenterWidthPx > boxW && boxW >= minStableCenterPx) stableMaxCenterWidthPx else boxW
+										committedCenterOpen || expPNow > 0.001f -> rightDockedCenterWidthDp.roundToPx().coerceAtLeast(0)
+										else -> rightClosedCenterWidthDp.roundToPx().coerceAtLeast(0)
+									}
+									val contentPlaceable = innerMeasurables.first().measure(Constraints.fixed(targetContentW, boxH))
+									layout(boxW, boxH) {
+										val tx = (boxW - targetContentW) / 2f
+										contentPlaceable.placeRelativeWithLayer(0, 0) { translationX = tx }
+									}
 								}
 							}
 						}
@@ -1940,29 +2244,68 @@ fun DshTabletShellFrame(
 				) { measurables, constraints ->
 					val maxW = constraints.maxWidth
 					val maxH = constraints.maxHeight
-					val openP = openAnim.value.coerceIn(0f, 1f)
-					val expP = expandAnim.value.coerceIn(0f, 1f)
 					val seamPx = seamGap.roundToPx()
 					val hairlinePx = hairline.roundToPx().coerceAtLeast(1)
+					val expandedSidebarW = expandedSidebarWidthDp.roundToPx().coerceAtLeast(0)
+					val dockedRightW = (if (draggingRight) dragRightDp.dp else dockedRightWidthDp).roundToPx().coerceAtLeast(0)
 
-					val closedLeftPx = closedLeftWidthDp.roundToPx().coerceAtLeast(0)
-					val openLeftPx = openLeftWidthDp.roundToPx().coerceAtLeast(0)
-					val expandedLeftPx = expandedLeftWidthDp.roundToPx().coerceAtLeast(0)
-					val leftOpenLerp = closedLeftPx + (openLeftPx - closedLeftPx) * openP
-					val leftW = (leftOpenLerp + (expandedLeftPx - leftOpenLerp) * expP).roundToInt().coerceAtLeast(0)
+					if (latestUseZeroLayoutLeftSlide) {
+						val leftPlaceable = measurables.firstOrNull { it.layoutId == "left" }
+							?.measure(Constraints.fixed(expandedSidebarW, maxH))
+						val leftDivPlaceable = measurables.firstOrNull { it.layoutId == "leftDiv" }
+							?.measure(Constraints.fixed(hairlinePx, maxH))
+						val centerPlaceable = measurables.firstOrNull { it.layoutId == "center" }
+							?.measure(Constraints.fixed(maxW, maxH))
+						val rightPlaceable = measurables.firstOrNull { it.layoutId == "right" }
+							?.measure(Constraints.fixed(dockedRightW, maxH))
+						val hideLeftNow = latestLeftFullyHidden
+						layout(maxW, maxH) {
+							centerPlaceable?.placeRelative(0, 0)
+							if (leftPlaceable != null) {
+								if (hideLeftNow) {
+									leftPlaceable.placeRelativeWithLayer(-expandedSidebarW, 0)
+								} else {
+									leftPlaceable.placeRelativeWithLayer(0, 0) {
+										val p = leftOpenAnim.value.coerceIn(0f, 1f)
+										val visW = (expandedSidebarW * p).roundToInt().coerceAtLeast(0)
+										translationX = (visW - expandedSidebarW).toFloat()
+										alpha = if (p <= 0.001f) 0f else 1f
+									}
+									if (leftDivPlaceable != null) {
+										leftDivPlaceable.placeRelativeWithLayer(0, 0) {
+											val p = leftOpenAnim.value.coerceIn(0f, 1f)
+											val visW = (expandedSidebarW * p).roundToInt().coerceAtLeast(0)
+											translationX = visW.toFloat()
+											alpha = if (p <= 0.001f) 0f else 1f
+										}
+									}
+								}
+							}
+							rightPlaceable?.placeRelativeWithLayer(maxW, 0)
+						}
+					} else {
+					val leftOpenP = leftOpenAnim.value.coerceIn(0f, 1f)
+					val openP = openAnim.value.coerceIn(0f, 1f)
+					val expP = expandAnim.value.coerceIn(0f, 1f)
 
 					val leftPlaceable = measurables.firstOrNull { it.layoutId == "left" }
-						?.measure(Constraints.fixed(leftW, maxH))
+						?.measure(Constraints.fixed(expandedSidebarW, maxH))
 					val leftDivPlaceable = measurables.firstOrNull { it.layoutId == "leftDiv" }
 						?.measure(Constraints.fixed(hairlinePx, maxH))
-					val afterLeftX = if (leftPlaceable != null) {
-						leftW + (if (useFrames) seamPx else (leftDivPlaceable?.width ?: 0))
+					val visualLeftW = if (leftPlaceable != null) {
+						(expandedSidebarW * leftOpenP).roundToInt().coerceAtLeast(0)
 					} else {
 						0
 					}
+					val leftGapPx = when {
+						leftPlaceable == null -> 0
+						useFrames -> (seamPx * leftOpenP).roundToInt()
+						leftOpenP > 0.001f -> hairlinePx
+						else -> 0
+					}
+					val afterLeftX = visualLeftW + leftGapPx
 
-					val dockedRightW = dockedRightWidthDp.roundToPx().coerceAtLeast(0)
-					val fullRightW = expandedRightWidthDp.roundToPx().coerceAtLeast(0)
+					val fullRightW = (maxW - afterLeftX).coerceAtLeast(0)
 					val rightTargetW = when {
 						expP <= 0.001f -> dockedRightW
 						expP >= 0.999f -> fullRightW
@@ -1997,9 +2340,16 @@ fun DshTabletShellFrame(
 						?.measure(Constraints.fixed(centerW, maxH))
 
 					layout(maxW, maxH) {
-						leftPlaceable?.placeRelative(0, 0)
-						if (leftPlaceable != null && leftDivPlaceable != null) {
-							leftDivPlaceable.placeRelative(leftW, 0)
+						if (leftPlaceable != null) {
+							if (leftOpenP <= 0.001f) {
+								leftPlaceable.placeRelativeWithLayer(-expandedSidebarW, 0)
+							} else {
+								val leftSlideTx = (visualLeftW - expandedSidebarW).toFloat()
+								leftPlaceable.placeRelativeWithLayer(0, 0) { translationX = leftSlideTx }
+								if (leftDivPlaceable != null) {
+									leftDivPlaceable.placeRelative(visualLeftW, 0)
+								}
+							}
 						}
 						if (expP < 0.999f) {
 							centerPlaceable?.placeRelative(afterLeftX, 0)
@@ -2027,9 +2377,10 @@ fun DshTabletShellFrame(
 							}
 						}
 					}
+					}
 				}
 
-				if (hasLeft && !activeLeftCollapsed) {
+				if (hasLeft) {
 					val leftHandleWidth = spec.tabletLeftHandleWidth
 					val leftDragState = rememberDraggableState { deltaPx ->
 						val deltaDp = with(density) { deltaPx.toDp().value }
@@ -2041,20 +2392,19 @@ fun DshTabletShellFrame(
 					Box(
 						modifier = Modifier
 							.offset {
-								val openP = openAnim.value.coerceIn(0f, 1f)
-								val expP = expandAnim.value.coerceIn(0f, 1f)
-								val closedPx = closedLeftWidthDp.toPx()
-								val openPx = openLeftWidthDp.toPx()
-								val expandedPx = expandedLeftWidthDp.toPx()
-								val leftLerp = closedPx + (openPx - closedPx) * openP
-								val leftPx = leftLerp + (expandedPx - leftLerp) * expP
-								val seamCenterPx = leftPx + (seamGap.toPx() / 2f)
-								IntOffset((seamCenterPx - leftHandleWidth.toPx() / 2f).roundToInt(), 0)
+								if (!latestLeftReadyForDrag) {
+									IntOffset(-10000, 0)
+								} else {
+									val leftPx = expandedSidebarWidthDp.toPx()
+									val seamCenterPx = leftPx + (seamGap.toPx() / 2f)
+									IntOffset((seamCenterPx - leftHandleWidth.toPx() / 2f).roundToInt(), 0)
+								}
 							}
 							.width(leftHandleWidth)
 							.fillMaxHeight()
 							.draggable(
 								state = leftDragState,
+								enabled = !activeLeftCollapsed && !committedLeftCollapsed,
 								orientation = Orientation.Horizontal,
 								onDragStarted = { draggingLeft = true },
 								onDragStopped = {
@@ -2070,14 +2420,17 @@ fun DshTabletShellFrame(
 									},
 								)
 							}
-							.semantics { this.contentDescription = resizeSidebarDesc },
+							.then(
+								if (leftFullyHidden) Modifier.clearAndSetSemantics {}
+								else Modifier.semantics { this.contentDescription = resizeSidebarDesc },
+							),
 						contentAlignment = Alignment.Center,
 					) {
 						Box(
 							modifier = Modifier
 								.width(dims.tabletDragPillWidth)
 								.height(dims.tabletDragPillHeight)
-								.alpha(leftPillAlpha)
+								.graphicsLayer { alpha = leftPillAlpha }
 								.clip(shapes.pill)
 								.background(colors.stateBusinessPrimary),
 						)
@@ -2088,19 +2441,20 @@ fun DshTabletShellFrame(
 					val rightHandleWidth = spec.tabletRightHandleWidth
 					val rightDragState = rememberDraggableState { deltaPx ->
 						val deltaDp = with(density) { deltaPx.toDp().value }
-						val base = preferredRightDp ?: activeColsForDrag.rightDp
-						val maxAllowed = (innerWidthDp - activeColsForDrag.leftDp - seamGap.value * 2f - DshTabletColumnConstants.CENTER_MIN_DP)
-							.coerceAtMost(innerWidthDp * DshTabletColumnConstants.RIGHTBAR_MAX_RATIO)
+						val leftGapForDrag = if (latestDragCols.leftDp > 0f) seamGap.value else 0f
+						val maxAllowed = (latestInnerWidthDp - latestDragCols.leftDp - leftGapForDrag - seamGap.value - DshTabletColumnConstants.CENTER_MIN_DP)
+							.coerceAtMost(latestInnerWidthDp * DshTabletColumnConstants.RIGHTBAR_MAX_RATIO)
 							.coerceAtLeast(DshTabletColumnConstants.RIGHTBAR_MIN_DP)
-						preferredRightDp = (base - deltaDp).coerceIn(DshTabletColumnConstants.RIGHTBAR_MIN_DP, maxAllowed)
+						dragRightDp = (dragRightDp - deltaDp).coerceIn(DshTabletColumnConstants.RIGHTBAR_MIN_DP, maxAllowed)
 					}
 					Box(
 						modifier = Modifier
 							.offset {
+								val leftOpenP = leftOpenAnim.value.coerceIn(0f, 1f)
 								val openP = openAnim.value.coerceIn(0f, 1f)
 								val expP = expandAnim.value.coerceIn(0f, 1f)
-								val dockedPx = dockedRightWidthDp.toPx()
-								val fullPx = expandedRightWidthDp.toPx()
+								val dockedPx = (if (draggingRight) dragRightDp.dp else dockedRightWidthDp).toPx()
+								val fullPx = (innerWidthDp.dp.toPx() - expandedSidebarWidthDp.toPx() * leftOpenP - seamGap.toPx() * leftOpenP).coerceAtLeast(0f)
 								val openSlot = dockedPx * openP
 								val visualRightPx = openSlot + (fullPx - openSlot) * expP
 								val seamCenterPx = innerWidthDp.dp.toPx() - visualRightPx - (seamGap.toPx() / 2f)
@@ -2111,8 +2465,12 @@ fun DshTabletShellFrame(
 							.draggable(
 								state = rightDragState,
 								orientation = Orientation.Horizontal,
-								onDragStarted = { draggingRight = true },
+								onDragStarted = {
+									dragRightDp = latestDragCols.rightDp
+									draggingRight = true
+								},
 								onDragStopped = {
+									preferredRightDp = dragRightDp
 									draggingRight = false
 									onPaneWidthsChanged(preferredLeftDp, preferredRightDp)
 								},
@@ -2132,14 +2490,20 @@ fun DshTabletShellFrame(
 							modifier = Modifier
 								.width(dims.tabletDragPillWidth)
 								.height(dims.tabletDragPillHeight)
-								.alpha(rightPillAlpha)
+								.graphicsLayer { alpha = rightPillAlpha }
 								.clip(shapes.pill)
 								.background(colors.stateBusinessPrimary),
 						)
 					}
 				}
 			}
+			}
 		} else {
+			CompositionLocalProvider(
+				LocalDshLeftSidebarEffectiveCollapsed provides (if (leftSidebar == null) true else !mobileDrawerOpen),
+				LocalDshShellStableMaxCenterWidthPx provides 0,
+				LocalDshCenterLiveEdgeInsetPx provides { 0f },
+			) {
 			Box(
 				modifier = Modifier
 					.fillMaxSize()
@@ -2175,6 +2539,7 @@ fun DshTabletShellFrame(
 				if (rightPanel != null && rightPanelOpen) {
 					Box(modifier = Modifier.fillMaxSize().background(colors.bgBase), content = rightPanel)
 				}
+			}
 			}
 		}
 		}
