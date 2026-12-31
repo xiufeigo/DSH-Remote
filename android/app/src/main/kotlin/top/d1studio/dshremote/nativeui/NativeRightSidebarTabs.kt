@@ -96,6 +96,8 @@ internal fun NativeTerminalTabPane(
 	var activeId by remember(sessionId) { mutableStateOf<String?>(null) }
 	var loading by remember(sessionId) { mutableStateOf(true) }
 	var errorMsg by remember(sessionId) { mutableStateOf<String?>(null) }
+	var closing by remember(sessionId) { mutableStateOf<String?>(null) }
+	var closeFailed by remember(sessionId) { mutableStateOf(false) }
 	var connected by remember { mutableStateOf(false) }
 	var shellMenuOpen by remember { mutableStateOf(false) }
 	var connRef by remember { mutableStateOf<NativeTerminalConnection?>(null) }
@@ -262,11 +264,23 @@ internal fun NativeTerminalTabPane(
 						)
 						DshIconButton(
 							contentDesc = "关闭终端",
+							enabled = closing == null,
 							onClick = {
+								closing = term.id
+								closeFailed = false
 								scope.launch {
-									onCloseTerminal(term.id)
-									terminals.removeAll { it.id == term.id }
-									if (activeId == term.id) activeId = terminals.firstOrNull()?.id
+									try {
+										if (onCloseTerminal(term.id)) {
+											terminals.removeAll { it.id == term.id }
+											if (activeId == term.id) activeId = terminals.firstOrNull()?.id
+										} else closeFailed = true
+									} catch (cancel: kotlinx.coroutines.CancellationException) {
+										throw cancel
+									} catch (_: Exception) {
+										closeFailed = true
+									} finally {
+										closing = null
+									}
 								}
 							},
 							tint = colors.labelTertiary,
@@ -315,6 +329,10 @@ internal fun NativeTerminalTabPane(
 			}
 		}
 
+		if (closeFailed) BasicText(
+			"未能确认终端已关闭，请重试", style = typography.caption12(colors.stateErrorPrimary),
+			modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.xxs),
+		)
 		activeInfo?.cwd?.takeIf { it.isNotBlank() }?.let { cwd ->
 			BasicText(
 				text = cwd,
