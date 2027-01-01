@@ -6,15 +6,20 @@
 
 ## 待发布
 
-- **版本号改为合法 semver `{YYYY}.{MMDD}.{发布次数}`**：当前版本由二段式 `20261231.1` 对齐为 `2026.1231.1`。`scripts/version.mjs` 的 `ver` / `ver:bump` / `check` / `next` 只产出三段式；仍可读旧二段式 `YYYYMMDD.N` 与更早的 harness 基线标签。Android `versionName` 跟随新版本号，`versionCode` 仍按 `YYMMDDNN` 计算，`2026.1231.1` 与原 `20261231.1` 同为 `26123101`。
-- **插件对齐 DSH 0.4.1-alpha.1 配置契约**：浏览器半边只向仍存在的 `plugins.bundle.config`（key 为包名 `dsh-remote-plugin`）和 `settings.section` 注册，等槽位声明后再挂表单；去掉已删除的 `settings.plugin.item` / `settings.plugins.tab` 以及 `@deepseek-ai/dsh-client-ui-settings-plugins`。注册失败不再吞掉。宿主半边改为可选 `settings.configure({ auto: false })`，配置仍走 `/dsh-remote/config` 与 `~/.dsh-remote`。
+## v2027.101.1（2027-01-01）修复插件设置页空白，并让 1–9 月版本号保持合法 semver
+
+本版将桌面插件、配套网关和 Android App 一并升级到 `2027.101.1`。在 GitHub Release 下载 `dsh-remote-plugin-2027.101.1.zip` 和 `dsh-remote-2027.101.1.apk`。
+
 - **修复插件设置页空白**：浏览器半边发现 UI 扩展时把 `ctx.slots.subscribe` 拆成裸函数调用，0.4.1 `SlotRegistry.subscribe` 读取 `this._core` 失败，激活抛错后槽位注册被回滚。现改为方法调用，插件详情「设置」和全局「DSH Remote」可重新挂上表单。
 - **1–9 月版本号去掉月日前导零**：`2027.0101.1` 不是合法 semver，pnpm/DSH 会拒绝安装。现改为 `2027.101.1` 这种写法；10–12 月仍为四位月日，如 `2026.1231.1`。
-- **Android 包名改为 `com.xiufeigo.dshremote`**：正式包 `applicationId` / `namespace`、源码包路径、FileProvider authority 与 debug 并存包 `com.xiufeigo.dshremote.debug` 一并切换。这是安装身份变化，已安装的 `top.d1studio.dshremote` 不会被当成同一应用覆盖升级。
 
 ## v2026.1231.1（2026-12-31）Kotlin 原生 Android 工作台，插件与 APK 同步升级
 
 本版将桌面插件、配套网关和 Android App 一并升级到 `2026.1231.1`（原发布号 `20261231.1`）。在 GitHub Release 下载 `dsh-remote-plugin-2026.1231.1.zip` 和 `dsh-remote-2026.1231.1.apk`。
+
+- **版本号改为合法 semver `{YYYY}.{MMDD}.{发布次数}`**：当前版本由二段式 `20261231.1` 对齐为 `2026.1231.1`。`scripts/version.mjs` 的 `ver` / `ver:bump` / `check` / `next` 只产出三段式；仍可读旧二段式 `YYYYMMDD.N` 与更早的 harness 基线标签。Android `versionName` 跟随新版本号，`versionCode` 仍按 `YYMMDDNN` 计算，`2026.1231.1` 与原 `20261231.1` 同为 `26123101`。
+- **插件对齐 DSH 0.4.1-alpha.1 配置契约**：浏览器半边只向仍存在的 `plugins.bundle.config`（key 为包名 `dsh-remote-plugin`）和 `settings.section` 注册，等槽位声明后再挂表单；去掉已删除的 `settings.plugin.item` / `settings.plugins.tab` 以及 `@deepseek-ai/dsh-client-ui-settings-plugins`。注册失败不再吞掉。宿主半边改为可选 `settings.configure({ auto: false })`，配置仍走 `/dsh-remote/config` 与 `~/.dsh-remote`。
+- **Android 包名改为 `com.xiufeigo.dshremote`**：正式包 `applicationId` / `namespace`、源码包路径、FileProvider authority 与 debug 并存包 `com.xiufeigo.dshremote.debug` 一并切换。这是安装身份变化，已安装的 `top.d1studio.dshremote` 不会被当成同一应用覆盖升级。
 
   - **设计 token 快照校验（2026-12-31）**：`pnpm test:design-tokens` 在 Linux CI 上按内容比对，忽略 Git 检出造成的 CRLF/LF 差异，避免 Windows 工作区通过、Ubuntu 失败。
 
