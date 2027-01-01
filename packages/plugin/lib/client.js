@@ -839,14 +839,14 @@ function apply(ctx) {
 			timer = setTimeout(postCatalog, 700);
 		};
 		const unsubs = [];
-		const subscribe = ctx.slots.subscribe;
-		if (typeof subscribe === "function") for (const slot of [
+		const slots = ctx.slots;
+		if (typeof slots.subscribe === "function") for (const slot of [
 			"sidebar.panellist",
 			"plugins.detail.actions",
 			"plugins.bundle.config",
 			"tool.call.toolview"
 		]) {
-			const off = subscribe(slot, scheduleSync);
+			const off = slots.subscribe(slot, scheduleSync);
 			if (typeof off === "function") unsubs.push(off);
 		}
 		scheduleSync();

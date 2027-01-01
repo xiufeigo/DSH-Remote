@@ -715,10 +715,11 @@ export function apply(ctx: ClientContext): void {
       timer = setTimeout(postCatalog, 700)
     }
     const unsubs: Array<() => void> = []
-    const subscribe = (ctx.slots as unknown as { subscribe?: (slot: string, fn: () => void) => (() => void) | void }).subscribe
-    if (typeof subscribe === 'function') {
+    const slots = ctx.slots as unknown as { subscribe?: (slot: string, fn: () => void) => (() => void) | void }
+    if (typeof slots.subscribe === 'function') {
       for (const slot of ['sidebar.panellist', 'plugins.detail.actions', 'plugins.bundle.config', 'tool.call.toolview']) {
-        const off = subscribe(slot, scheduleSync)
+        // 必须作为方法调用：0.4.1 SlotRegistry.subscribe 读 this._core，拆出来会丢 this。
+        const off = slots.subscribe(slot, scheduleSync)
         if (typeof off === 'function') unsubs.push(off)
       }
     }

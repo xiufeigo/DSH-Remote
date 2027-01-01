@@ -8,6 +8,7 @@
 
 - **版本号改为合法 semver `{YYYY}.{MMDD}.{发布次数}`**：当前版本由二段式 `20261231.1` 对齐为 `2026.1231.1`。`scripts/version.mjs` 的 `ver` / `ver:bump` / `check` / `next` 只产出三段式；仍可读旧二段式 `YYYYMMDD.N` 与更早的 harness 基线标签。Android `versionName` 跟随新版本号，`versionCode` 仍按 `YYMMDDNN` 计算，`2026.1231.1` 与原 `20261231.1` 同为 `26123101`。
 - **插件对齐 DSH 0.4.1-alpha.1 配置契约**：浏览器半边只向仍存在的 `plugins.bundle.config`（key 为包名 `dsh-remote-plugin`）和 `settings.section` 注册，等槽位声明后再挂表单；去掉已删除的 `settings.plugin.item` / `settings.plugins.tab` 以及 `@deepseek-ai/dsh-client-ui-settings-plugins`。注册失败不再吞掉。宿主半边改为可选 `settings.configure({ auto: false })`，配置仍走 `/dsh-remote/config` 与 `~/.dsh-remote`。
+- **修复插件设置页空白**：浏览器半边发现 UI 扩展时把 `ctx.slots.subscribe` 拆成裸函数调用，0.4.1 `SlotRegistry.subscribe` 读取 `this._core` 失败，激活抛错后槽位注册被回滚。现改为方法调用，插件详情「设置」和全局「DSH Remote」可重新挂上表单。
 - **Android 包名改为 `com.xiufeigo.dshremote`**：正式包 `applicationId` / `namespace`、源码包路径、FileProvider authority 与 debug 并存包 `com.xiufeigo.dshremote.debug` 一并切换。这是安装身份变化，已安装的 `top.d1studio.dshremote` 不会被当成同一应用覆盖升级。
 
 ## v2026.1231.1（2026-12-31）Kotlin 原生 Android 工作台，插件与 APK 同步升级

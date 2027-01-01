@@ -42,6 +42,7 @@ const code = await readFile(join(repoRoot, "packages/plugin/lib/client.js"), "ut
 assert.equal(code.includes("settings.plugin.item"), false, "产物不得再注册已删除的 settings.plugin.item");
 assert.equal(code.includes("settings.plugins.tab"), false, "产物不得再注册已删除的 settings.plugins.tab");
 assert.equal(code.includes("dsh-client-ui-settings-plugins"), false, "产物不得再引用已删除的 settings-plugins 包");
+assert.equal(code.includes("const subscribe = ctx.slots.subscribe"), false, "不得把 slots.subscribe 拆成裸函数，否则 0.4.1 会丢 this._core");
 
 // 模拟浏览器最小组面：卡片样式表安装只用到这些。
 let loaded;
@@ -162,6 +163,34 @@ assert.throws(
 	},
 	/slot register boom/,
 	"注册失败必须向外抛出，不得吞掉",
+);
+
+const subscribed = [];
+globalThis.fetch = async () => ({ ok: true });
+exports.apply({
+	slots: {
+		_core: { ok: true },
+		inject(_name, callback) {
+			callback();
+			return () => {};
+		},
+		register() {
+			return () => {};
+		},
+		entriesOfSlot() {
+			return [];
+		},
+		subscribe(slot) {
+			if (!this?._core) throw new TypeError("Cannot read properties of undefined (reading '_core')");
+			subscribed.push(slot);
+			return () => {};
+		},
+	},
+});
+assert.deepEqual(
+	subscribed,
+	["sidebar.panellist", "plugins.detail.actions", "plugins.bundle.config", "tool.call.toolview"],
+	"ui-extensions 必须以方法调用 slots.subscribe，保留 this",
 );
 
 console.log("✅ 客户端 bundle 与设置卡片注册全部通过");
