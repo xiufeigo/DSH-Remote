@@ -119,9 +119,23 @@ test("校验所有分支标签，允许重建最高版本，拒绝降级和 bump
 	assert.equal(remapped.ok("next", "--date", "20261231"), "2026.1231.2");
 });
 
+test("1–9 月版本号去掉月日前导零，拒绝 2027.0101.1", (t) => {
+	const f = fixture(t, "2026.1231.1", "0.4.1-alpha.1");
+	assert.equal(f.ok("next", "--date", "20270101"), "2027.101.1");
+	assert.equal(f.ok("next", "--date", "2027.0101"), "2027.101.1");
+	assert.equal(f.ok("next", "--date", "2027.101"), "2027.101.1");
+	f.ok("bump", "--date", "20270101");
+	assert.deepEqual(f.check("--tag", "v2027.101.1"), { version: "2027.101.1", versionCode: 27010101 });
+	assert.match(f.ok("show"), /日期 2027\.101\b/);
+	assert.equal(f.ok("next", "--date", "20270101"), "2027.101.2");
+	assert.equal(f.ok("next", "--date", "20270110"), "2027.110.1");
+	assert.equal(f.ok("next", "--date", "20271001"), "2027.1001.1");
+	fixture(t, "2027.0101.1", "0.4.1-alpha.1").reject(/前导零|应为/, "check");
+});
+
 test("严格校验日期合法性、发布次数、参数和文件一致性", (t) => {
 	const f = fixture(t, "2026.1230.1", "0.4.1-alpha.1");
-	for (const badDate of ["20260229", "20260230", "20261301", "20260010", "20261200", "2026123", "20251231", "2026.0229", "2026.123", ""]) {
+	for (const badDate of ["20260229", "20260230", "20261301", "20260010", "20261200", "2026123", "20251231", "2026.0229", "2026.12", "2026.32", ""]) {
 		f.reject(/应为|无效日期|年份/, "bump", "--date", badDate);
 	}
 	f.reject(/用法/, "bump", "--base", "0.4.1");

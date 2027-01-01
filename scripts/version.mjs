@@ -17,15 +17,16 @@ const pkgFiles = [
 	path.join(root, "packages", "plugin", "package.json"),
 ];
 
-// 新版本格式：{YYYY}.{MMDD}.{发布次数}（如 2026.1231.1），合法 semver。
-const SEMVER_DATE_VERSION_RE = /^(\d{4})\.(\d{4})\.(\d+)$/;
+// 新版本格式：{YYYY}.{月日}.{发布次数}。月日不带前导零，1–9 月为 3 位（如 2027.101.1），
+// 10–12 月为 4 位（如 2026.1231.1）。带前导零的 2027.0101.1 不是合法 semver。
+const SEMVER_DATE_VERSION_RE = /^(\d{4})\.(\d{3,4})\.(\d+)$/;
 // 仅用于读取上一轮二段式日期版本（如 20261231.1）。
 const LEGACY_DATE_VERSION_RE = /^(\d{8})\.(\d+)$/;
 // 仅用于读取迁移前的历史标签/基线（0.x.y[-alpha|-beta|-rc.N].R）。
 const LEGACY_VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?\.(\d+)$/;
 const DSH_BASELINE_RE = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/;
 const STAGE = { alpha: 0, beta: 100, rc: 200, stable: 300 };
-const CURRENT_FORMAT_HINT = "YYYY.MMDD.发布次数（如 2026.1231.1）";
+const CURRENT_FORMAT_HINT = "YYYY.月日.发布次数（如 2026.1231.1、2027.101.1）";
 
 function todayDateString() {
 	return new Intl.DateTimeFormat("en-CA", {
@@ -38,8 +39,30 @@ function todayDateString() {
 		.replaceAll("-", "");
 }
 
+function monthDaySegment(datePart) {
+	return String(Number(datePart.slice(4, 8)));
+}
+
 function formatDateVersion(datePart, release) {
-	return `${datePart.slice(0, 4)}.${datePart.slice(4, 8)}.${release}`;
+	return `${datePart.slice(0, 4)}.${monthDaySegment(datePart)}.${release}`;
+}
+
+function expandMonthDay(version, segment) {
+	if (segment.length > 1 && segment.startsWith("0")) {
+		throw new Error(`版本 "${version}" 的月日不能带前导零（收到 "${segment}"）`);
+	}
+	let mm;
+	let dd;
+	if (segment.length === 3) {
+		mm = Number(segment.slice(0, 1));
+		dd = Number(segment.slice(1));
+	} else if (segment.length === 4) {
+		mm = Number(segment.slice(0, 2));
+		dd = Number(segment.slice(2));
+	} else {
+		throw new Error(`版本 "${version}" 应为 ${CURRENT_FORMAT_HINT}`);
+	}
+	return `${String(mm).padStart(2, "0")}${String(dd).padStart(2, "0")}`;
 }
 
 function normalizeDateInput(raw) {
@@ -47,8 +70,10 @@ function normalizeDateInput(raw) {
 		throw new Error(`日期 "${raw}" 应为 YYYYMMDD 或 YYYY.MMDD`);
 	}
 	if (/^\d{8}$/.test(raw)) return raw;
-	const dotted = /^(\d{4})\.(\d{4})$/.exec(raw);
-	if (dotted) return `${dotted[1]}${dotted[2]}`;
+	const padded = /^(\d{4})\.(\d{4})$/.exec(raw);
+	if (padded) return `${padded[1]}${padded[2]}`;
+	const unpadded = /^(\d{4})\.(\d{3})$/.exec(raw);
+	if (unpadded) return `${unpadded[1]}${expandMonthDay(raw, unpadded[2])}`;
 	throw new Error(`日期 "${raw}" 应为 YYYYMMDD 或 YYYY.MMDD`);
 }
 
@@ -86,10 +111,13 @@ function dateVersionCode(yyyy, mm, dd, release, version) {
 function parseSemverDateVersion(version) {
 	const m = typeof version === "string" && SEMVER_DATE_VERSION_RE.exec(version);
 	if (!m) throw new Error(`版本 "${version}" 应为 ${CURRENT_FORMAT_HINT}`);
-	const [, year, mmdd, count] = m;
-	const datePart = `${year}${mmdd}`;
+	const [, year, monthDay, count] = m;
+	const datePart = `${year}${expandMonthDay(version, monthDay)}`;
 	const { yyyy, mm, dd } = parseCalendarDate(version, datePart);
 	const release = parseReleaseCount(version, count);
+	if (formatDateVersion(datePart, release) !== version) {
+		throw new Error(`版本 "${version}" 应为 ${CURRENT_FORMAT_HINT}`);
+	}
 	const versionCode = dateVersionCode(yyyy, mm, dd, release, version);
 	const order = 1_000_000_000 + versionCode;
 	return { era: 2, version, datePart, release, order, versionCode };
@@ -273,7 +301,7 @@ function main([cmd = "show", ...rest]) {
 		case "show": {
 			if (rest.length) throw new Error(usage);
 			const origin = isDateEra(current)
-				? `日期 ${formatDateVersion(current.datePart, current.release).slice(0, 9)}`
+				? `日期 ${current.datePart.slice(0, 4)}.${monthDaySegment(current.datePart)}`
 				: `旧基线 ${current.dshVersion}`;
 			console.log(`${current.version}  （${origin}，发布次数 ${current.release}，versionCode ${current.versionCode}，harness 基线 ${dshVersion ?? "-"}）`);
 			break;
@@ -295,7 +323,7 @@ function main([cmd = "show", ...rest]) {
 			const candidateStr = isDateEra(current) && current.datePart === targetDate
 				? (() => {
 					if (current.release >= 99) {
-						throw new Error(`当日 (${formatDateVersion(targetDate, 1).slice(0, 9)}) 发布次数已到 .99 上限，请等待次日或通过 --date 指定新日期`);
+						throw new Error(`当日 (${targetDate.slice(0, 4)}.${monthDaySegment(targetDate)}) 发布次数已到 .99 上限，请等待次日或通过 --date 指定新日期`);
 					}
 					return formatDateVersion(targetDate, current.release + 1);
 				})()

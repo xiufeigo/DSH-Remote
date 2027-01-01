@@ -24,7 +24,7 @@ DSH-Remote：让手机访问本机 DSH Desktop 的旁路网关。pnpm monorepo�
 - `android/app/src/main/res/raw/dsh_sw.js` 由 `node android/sync-sw-asset.mjs` 从 `pwa.ts` 渲染，禁止手改；`/__dsh_remote__/sw.js` 路由必须保持 `.end(renderServiceWorker())`（有测试钉住）。
 - 工作区是 CRLF（`core.autocrlf=true`），编辑时保持原行尾；`android/build.ps1` 是带 BOM 的 UTF-8。
 - 测试自己起网关（临时目录 + 系统分配端口）。不要动 18443 端口上的进程和真实的 `~/.dsh-remote`。
-- 版本号只能用 `pnpm ver:bump` 改（见 `docs/versioning.md`）；当前格式为 `{YYYY}.{MMDD}.{发布次数}`（如 `2026.1231.1`）；变更记在 `CHANGELOG.md` 顶部的「待发布」段。
+- 版本号只能用 `pnpm ver:bump` 改（见 `docs/versioning.md`）；当前格式为 `{YYYY}.{月日}.{发布次数}`，月日不带前导零（如 `2026.1231.1`、`2027.101.1`）；变更记在 `CHANGELOG.md` 顶部的「待发布」段。
 - 性能结论先量后改：hook 的流式基准在 `scratch/perf-20261113/bench-hook.mjs`（`--mode=android|web --pace=raf|flood`），网关在 `bench-gateway.mjs`。
 
 ## 验收红线（永久铁律，禁止绕行）
