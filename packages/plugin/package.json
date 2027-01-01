@@ -28,7 +28,7 @@
     }
   },
   "scripts": {
-    "build": "tsdown",
+    "build": "tsdown && node scripts/normalize-client-sourcemap.mjs",
     "watch": "tsdown --watch",
     "typecheck": "tsc --noEmit",
     "plugin:install": "node scripts/install.mjs",

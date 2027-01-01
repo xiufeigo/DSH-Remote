@@ -6,6 +6,8 @@
 
 ## 待发布
 
+- **插件 sourcemap 与 Linux CI 对齐**：Windows 构建会把源码 CRLF 写进 `client.js.map` 的 `sourcesContent`。构建后统一成 LF，避免 Ubuntu 上 bundle 同步检查失败。
+
 ## v2027.101.1（2027-01-01）修复插件设置页空白，并让 1–9 月版本号保持合法 semver
 
 本版将桌面插件、配套网关和 Android App 一并升级到 `2027.101.1`。在 GitHub Release 下载 `dsh-remote-plugin-2027.101.1.zip` 和 `dsh-remote-2027.101.1.apk`。
