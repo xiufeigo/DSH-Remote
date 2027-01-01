@@ -18,6 +18,7 @@ $zip = Join-Path $out "$name.zip"
 & git -C $repo archive --format=zip "--output=$snapshot" HEAD -- `
     package.json pnpm-lock.yaml pnpm-workspace.yaml docs/plugin-install.md `
     packages/plugin/package.json packages/plugin/cordis.patch.yml packages/plugin/lib packages/plugin/scripts `
+    packages/plugin/locale packages/plugin/icon.svg packages/plugin/README.md `
     packages/gateway/package.json packages/gateway/src packages/gateway/assets
 if ($LASTEXITCODE -ne 0) { throw '导出插件源码失败' }
 [IO.Compression.ZipFile]::ExtractToDirectory($snapshot, $source)
