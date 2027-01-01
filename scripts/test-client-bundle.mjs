@@ -3,14 +3,14 @@
  * 客户端 bundle 加载测试：在 Node 里模拟壳的 window.__ModuleLoader__ 与模块表，
  * 真实执行 lib/client.js 工厂体，验证：
  *   1. 包装器形状正确、工厂可执行（CJS 垫片生效）；
- *   2. 导出 apply/inject/name；inject 只依赖 slots；
+ *   2. 导出 apply/inject/name；inject 只依赖 slots 与 locale；
  *   3. 工厂无副作用；apply 后安装样式，并只向 0.4.1 仍存在的
- *      plugins.bundle.config 与 settings.section 注册；
+ *      plugins.bundle.config 注册；
  *   4. 注册失败不得被吞掉。
  */
 
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -24,11 +24,16 @@ assert.equal(pluginManifest.name, "dsh-remote-plugin");
 assert.equal(pluginManifest.exports["./client"], "./lib/client.js");
 assert.equal(pluginManifest.dsh.client.platform, "web");
 assert.equal(pluginManifest.dsh.bundle.patch, "./cordis.patch.yml");
+assert.equal(pluginManifest.engines?.dsh, "^0.4.1-alpha.1", "必须按 0.4.1-alpha.1 起声明 engines.dsh");
+assert.equal(pluginManifest.exports["./icon"], "./icon.svg", "图标必须通过 ./icon 导出");
+assert.equal(pluginManifest.exports["./locale/*.json"], "./locale/*.json", "插件元数据 locale 必须导出");
+for (const rel of ["icon.svg", "README.md", "locale/en.json", "locale/zh.json"]) {
+	await access(join(repoRoot, "packages/plugin", rel));
+}
 assert.deepEqual(
 	pluginManifest.dsh.client.inject,
 	[
 		"@deepseek-ai/dsh-client-ui-plugin-manager",
-		"@deepseek-ai/dsh-client-ui-settings-general",
 	],
 	"dsh.client.inject 只能指向 0.4.1 仍存在的槽位声明包",
 );
@@ -43,6 +48,9 @@ assert.equal(code.includes("settings.plugin.item"), false, "产物不得再注�
 assert.equal(code.includes("settings.plugins.tab"), false, "产物不得再注册已删除的 settings.plugins.tab");
 assert.equal(code.includes("dsh-client-ui-settings-plugins"), false, "产物不得再引用已删除的 settings-plugins 包");
 assert.equal(code.includes("const subscribe = ctx.slots.subscribe"), false, "不得把 slots.subscribe 拆成裸函数，否则 0.4.1 会丢 this._core");
+for (const missingToken of ["--dsw-alias-bg-layer-3", "--dsw-alias-label-dimmed", "--dsw-alias-label-tertiary"]) {
+	assert.equal(code.includes(missingToken), false, `不得使用 0.4.1 不存在的主题变量 ${missingToken}`);
+}
 
 // 模拟浏览器最小组面：卡片样式表安装只用到这些。
 let loaded;
@@ -97,7 +105,7 @@ assert.equal(loaded.id, "dsh-remote-plugin");
 
 const exports = loaded.factory(shellRequire);
 assert.equal(typeof exports.apply, "function", "应导出 apply");
-assert.deepEqual(exports.inject, ["slots"], "客户端插件只应依赖 slots 服务");
+assert.deepEqual(exports.inject, ["slots", "locale"], "客户端插件应依赖 slots 与 locale 服务");
 assert.equal(exports.name, "dsh-remote-plugin");
 assert.equal(styles.length, 0, "工厂物化不得安装样式表");
 
@@ -112,6 +120,8 @@ console.log("✓ SSR 渲染通过（折叠态头部完整，长度", html.length
 
 const registrations = [];
 const injected = [];
+const locales = {};
+const localeRegistrations = [];
 const ctx = {
 	slots: {
 		inject(name, callback) {
@@ -123,6 +133,19 @@ const ctx = {
 			return () => {};
 		},
 	},
+	locale: {
+		register(ns, locale, dict) {
+			localeRegistrations.push({ ns, locale });
+			(locales[ns] ??= {})[locale] = dict;
+			return () => {};
+		},
+		bind(ns) {
+			return key => locales[ns]?.en?.[key] ?? key;
+		},
+	},
+	effect(setup) {
+		return setup();
+	},
 };
 exports.apply(ctx);
 
@@ -130,23 +153,22 @@ assert.equal(styles.length, 1, "apply 后应安装卡片样式表");
 assert.equal(styles[0].dataset.plugin, "dsh-remote-plugin");
 assert.deepEqual(
 	injected,
-	["plugins.bundle.config", "settings.section"],
-	"只应向 0.4.1 的 plugins.bundle.config 与 settings.section 注册",
+	["plugins.bundle.config"],
+	"只应向 0.4.1 的 plugins.bundle.config 注册",
 );
-assert.equal(registrations.length, 2);
-const [bundleConfig, settingsSection] = registrations;
+assert.equal(registrations.length, 1);
+const [bundleConfig] = registrations;
 assert.equal(bundleConfig.options.name, "plugins.bundle.config");
 assert.equal(bundleConfig.options.key, "dsh-remote-plugin");
 assert.equal(typeof bundleConfig.component, "function", "bundle config 应为 React 组件函数");
 const bundleHtml = renderToString(React.createElement(bundleConfig.component));
 assert.ok(bundleHtml.includes('aria-expanded="true"'), "插件详情页应直接展开渲染");
-assert.equal(settingsSection.options.name, "settings.section");
-assert.equal(settingsSection.options.id, "dsh-remote");
-assert.equal(settingsSection.options.order, 90);
-assert.equal(settingsSection.options.label, "DSH Remote");
-assert.equal(typeof settingsSection.component, "function", "settings section 应为 React 组件函数");
-const sectionHtml = renderToString(React.createElement(settingsSection.component));
-assert.ok(sectionHtml.includes('aria-expanded="true"'), "全局设置页应直接展开渲染");
+assert.equal(injected.includes("settings.section"), false, "标准组合包不得再向全局设置 settings.section 注册");
+assert.deepEqual(localeRegistrations.map(item => `${item.ns}:${item.locale}`).sort(), [
+	"dsh-remote-plugin:en",
+	"dsh-remote-plugin:zh",
+], "必须向 locale 服务注册 en / zh 字典");
+assert.ok(bundleHtml.includes("Access this computer"), "插件详情页文案必须来自 locale 字典");
 
 assert.throws(
 	() => {
@@ -158,6 +180,10 @@ assert.throws(
 				register() {
 					throw new Error("slot register boom");
 				},
+			},
+			locale: {
+				register() { return () => {}; },
+				bind() { return key => key; },
 			},
 		});
 	},
@@ -185,6 +211,10 @@ exports.apply({
 			subscribed.push(slot);
 			return () => {};
 		},
+	},
+	locale: {
+		register() { return () => {}; },
+		bind() { return key => key; },
 	},
 });
 assert.deepEqual(

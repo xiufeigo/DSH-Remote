@@ -6,6 +6,12 @@
 
 ## 待发布
 
+## v2027.101.2（2027-01-01）插件严格对齐 DSH 0.4.1 插件规范
+
+本版将桌面插件、配套网关和 Android App 的版本号一并升级到 `2027.101.2`（`versionCode 27010102`）。
+
+- **插件配置只留在插件详情页**：标准组合包的配置页是「插件 → 已安装 → dsh-remote-plugin → 设置」上的 `plugins.bundle.config`。去掉全局「设置」里多挂的 `settings.section`（`DSH Remote`），避免同一份表单出现两处。
+- **插件严格对齐 DSH 0.4.1 插件规范**：`package.json` 补齐 `engines.dsh: ^0.4.1-alpha.1`、`./locale/*.json`、`./icon` 导出与 `README.md`、`icon.svg`、`locale/en.json`、`locale/zh.json` 打包清单；界面文案改走 `ctx.locale` 双语字典；卡片样式移除 0.4.1 不存在的主题变量与硬编码色值；`lib/client.js` 重建后只注册 `plugins.bundle.config`。
 - **插件 sourcemap 与 Linux CI 对齐**：Windows 构建会把源码 CRLF 写进 `client.js.map` 的 `sourcesContent`。构建后统一成 LF，避免 Ubuntu 上 bundle 同步检查失败。
 
 ## v2027.101.1（2027-01-01）修复插件设置页空白，并让 1–9 月版本号保持合法 semver

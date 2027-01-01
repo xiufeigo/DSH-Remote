@@ -1,7 +1,7 @@
 {
   "name": "dsh-remote",
   "private": true,
-  "version": "2027.101.1",
+  "version": "2027.101.2",
   "dshVersion": "0.4.1-alpha.1",
   "config": {
     "frpVersion": "0.61.1"

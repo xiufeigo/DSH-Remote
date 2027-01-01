@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Remote",
+    "description": "Access this computer's DSH from your phone with xtcp + stcp visitor tunnels, and optionally expose a chosen public port for browser access. Configure it in Plugins → Installed → dsh-remote-plugin → Settings."
+  }
+}

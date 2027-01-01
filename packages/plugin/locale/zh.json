@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Remote",
+    "description": "手机远程访问本机 DSH：支持 xtcp + stcp 访客通道，并可同时启用指定公网端口供浏览器访问。在「插件 → 已安装 → dsh-remote-plugin → 设置」中配置。"
+  }
+}

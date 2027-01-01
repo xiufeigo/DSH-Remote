@@ -12,7 +12,7 @@ node packages/plugin/scripts/install.mjs --dry-run
 node packages/plugin/scripts/install.mjs
 ```
 
-3. 重启 DeepSeek Harness，在左侧「插件 → 已安装 → dsh-remote-plugin → 设置」或左下角「设置 → DSH Remote」打开配置面板。升级后可使用原来配对的设备重新连接。
+3. 重启 DeepSeek Harness，在左侧「插件 → 已安装 → dsh-remote-plugin → 设置」打开配置面板。升级后可使用原来配对的设备重新连接。
 
 如果检测到多份安装，请在两条命令末尾都加上 `--profile desktop` 或实际使用的配置名。遇到无法确认归属的链接或普通目录时，脚本会中止并显示路径。
 

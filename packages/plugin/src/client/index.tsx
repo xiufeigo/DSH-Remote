@@ -1,9 +1,10 @@
 /**
  * DSH-Remote —— 浏览器半边：DSH 0.4.1 配置页。
  *
- * 插件详情「设置」走 plugins.bundle.config（key 必须等于包名 dsh-remote-plugin）；
- * 全局「设置」走 settings.section。两处都用 ctx.slots.inject 等槽位声明后再
- * register；注册失败不得吞掉，以便进入浏览器半边同步失败并在槽位再次声明时重试。
+ * 插件详情「设置」走 plugins.bundle.config（key 必须等于包名 dsh-remote-plugin）。
+ * 用 ctx.slots.inject 等槽位声明后再 register；注册失败不得吞掉，以便进入
+ * 浏览器半边同步失败并在槽位再次声明时重试。全局「设置」是宿主与内置功能的
+ * settings.section，标准组合包不往那里再挂一份表单。
  * 数据不走 localStorage（那些值必须落在 PC 的 config.json），而是通过插件宿主
  * 半边注册在 DSH webServer 上的 /dsh-remote/config 路由读写，保存后宿主会
  * 自动重启网关子进程生效。
@@ -14,18 +15,157 @@
  *
  * 视觉与原生插件卡对齐：官方 PluginCard 所在包不在模块表上、无法 require，
  * 因此自绘同款结构并在 apply 里注入样式表；类名全局前缀 dshr-*，
- * 颜色全部走 --dsw-alias-* 主题变量，深浅色自适应。
+ * 颜色全部走 --dsw-alias-* 主题变量，深浅色自适应；界面文案全部走
+ * ctx.locale 双语字典（en / zh）。
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
+
+type Translate = (key: string) => string
+
+const NS = 'dsh-remote-plugin'
+
+const ZH = {
+  pluginName: "DSH Remote",
+  description: "手机远程访问本机 DSH：支持 xtcp + stcp 访客通道，并可同时启用指定公网端口供浏览器访问。",
+  gatewayRunningDevices: "运行中 · {count} 台设备",
+  gatewayNotRunning: "网关未运行",
+  configReadFailed: "读取配置失败：{detail}",
+  configIncomplete: "请填写 VPS 地址、登录密钥和访客密钥",
+  visitorKeyInvalid: "访客密钥至少 8 位，且只能使用可见 ASCII 字符",
+  saved: "已保存并重启网关（几秒后生效）",
+  saveFailed: "保存失败",
+  saveFailedDetail: "保存失败：{detail}",
+  restartSent: "重启指令已发出",
+  restartFailed: "重启失败：{detail}",
+  gatewayLastError: "上次启动网关失败：{detail}",
+  sectionGeneral: "常规",
+  autoStartLabel: "DSH 启动时自动拉起网关",
+  sectionTunnel: "远程隧道",
+  enableFrpLabel: "启用 frp 隧道",
+  enableFrpHint: "需要 VPS 上已部署 frps；手机凭访客密钥连入，无需扫码",
+  vpsAddressLabel: "VPS 地址",
+  vpsAddressPlaceholder: "例如 1.2.3.4",
+  controlPortLabel: "控制端口",
+  controlPortHint: "必须与 VPS frps.toml 的 bindPort 完全一致，不是默认 7000",
+  tunnelNameLabel: "隧道名",
+  tunnelNameHint: "写进 frps 的 proxy 名。多人共用一台 VPS 时必须互不相同；手机填同一名字（扫码会自动带上）。仅字母开头，字母数字和 - _，最多 32 位。留空则用 dsh-remote。",
+  tunnelModeLabel: "隧道模式",
+  modeXtcp: "打洞优先，失败中转",
+  modeStcp: "访客中转",
+  modeEntry: "仅公网入口",
+  entryEnabledLabel: "同时启用公网端口映射",
+  entryEnabledHint: "保留访客通道；浏览器访问公网入口时输入同一访客密钥",
+  entryPortLabel: "公网入口端口",
+  entryPortHint: "frps 必须允许该端口，防火墙和云安全组也需放行；默认自签证书会提示浏览器告警",
+  authTokenLabel: "登录密钥",
+  authTokenHint: "与 VPS frps.toml 的 auth.token 一致",
+  visitorKeyLabel: "访客密钥",
+  visitorKeyHint: "至少 8 位可见 ASCII。Android 和公网网页使用同一密钥；修改并保存后，浏览器需重新验证，Android 也需更新密钥。",
+  caFileLabel: "frps CA 文件（可选）",
+  caFileHint: "填写后 frpc 才校验 frps 证书。留空则只加密不校验。路径是电脑上的 CA 文件。",
+  certNameLabel: "frps 证书名称（可选）",
+  certNameHint: "与 frps 证书的使用者名称一致，和 CA 文件一起填。",
+  tunnelGenerated: "网关生成的隧道配置",
+  tunnelGeneratedHint: "保存并重启后生效。手机的 VPS、控制端口和访客隧道名应与这里一致。",
+  publicPort: "公网端口",
+  tunnelNoProxies: "尚未解析到 [[proxies]]",
+  tunnelDual: "已配置 xtcp 打洞 + stcp 降级",
+  tunnelMismatch: "输入框和网关生成的配置不一致。请点保存并重启网关；只点「重启网关」不会保存输入框里的改动。",
+  tunnelMissing: "尚未生成 frpc.toml。保存并重启网关后会出现 xtcp + stcp 两条代理。",
+  saveButton: "保存并重启网关",
+  savingButton: "保存中…",
+  restartButton: "重启网关",
+  restartingButton: "重启中…",
+  publicUrlLabel: "公网访问：",
+  publicUrlHint: "在网页中输入上方设置的访客密钥即可进入。",
+  configLabel: "配置",
+  } as const
+type MessageKey = keyof typeof ZH
+type Notice = { kind: 'ok' | 'err'; key: MessageKey; detail?: string }
+
+const EN: Record<MessageKey, string> = {
+  pluginName: "DSH Remote",
+  description: "Access this computer's DSH from your phone with xtcp + stcp visitor tunnels, and optionally expose a chosen public port for browser access.",
+  gatewayRunningDevices: "Running · {count} devices",
+  gatewayNotRunning: "Gateway not running",
+  configReadFailed: "Failed to read configuration: {detail}",
+  configIncomplete: "Fill in the VPS address, sign-in key, and visitor key",
+  visitorKeyInvalid: "Visitor key must be at least 8 visible ASCII characters",
+  saved: "Saved and restarted the gateway (takes effect in a few seconds)",
+  saveFailed: "Save failed",
+  saveFailedDetail: "Save failed: {detail}",
+  restartSent: "Restart requested",
+  restartFailed: "Restart failed: {detail}",
+  gatewayLastError: "Gateway failed to start last time: {detail}",
+  sectionGeneral: "General",
+  autoStartLabel: "Start the gateway automatically when DSH starts",
+  sectionTunnel: "Remote tunnel",
+  enableFrpLabel: "Enable frp tunnel",
+  enableFrpHint: "Requires frps on your VPS; phones connect with the visitor key, with no QR scan",
+  vpsAddressLabel: "VPS address",
+  vpsAddressPlaceholder: "e.g. 1.2.3.4",
+  controlPortLabel: "Control port",
+  controlPortHint: "Must match bindPort in the VPS frps.toml exactly; it is not the default 7000",
+  tunnelNameLabel: "Tunnel name",
+  tunnelNameHint: "The proxy name written to frps. Must be unique when a VPS is shared; enter the same name on the phone (QR scan fills it automatically). Start with a letter; letters, digits, - and _ only; at most 32 characters. Leave blank to use dsh-remote.",
+  tunnelModeLabel: "Tunnel mode",
+  modeXtcp: "Hole punching first, relay on failure",
+  modeStcp: "Visitor relay",
+  modeEntry: "Public entry only",
+  entryEnabledLabel: "Also expose a public port",
+  entryEnabledHint: "Keeps the visitor tunnel; browsers open the public entry and enter the same visitor key",
+  entryPortLabel: "Public entry port",
+  entryPortHint: "frps must allow this port, and firewalls and cloud security groups must allow it too; the default self-signed certificate triggers a browser warning",
+  authTokenLabel: "Sign-in key",
+  authTokenHint: "Matches auth.token in the VPS frps.toml",
+  visitorKeyLabel: "Visitor key",
+  visitorKeyHint: "At least 8 visible ASCII characters. Android and the public web page use the same key; after changing and saving, browsers must verify again and Android needs the new key.",
+  caFileLabel: "frps CA file (optional)",
+  caFileHint: "When set, frpc verifies the frps certificate; leave blank for encryption without verification. The path points to a CA file on this computer.",
+  certNameLabel: "frps certificate name (optional)",
+  certNameHint: "Matches the subject name of the frps certificate; use together with the CA file.",
+  tunnelGenerated: "Tunnel configuration generated by the gateway",
+  tunnelGeneratedHint: "Takes effect after saving and restarting. The VPS, control port, and visitor tunnel name on the phone should match these values.",
+  publicPort: "public port",
+  tunnelNoProxies: "No [[proxies]] parsed yet",
+  tunnelDual: "xtcp hole punching + stcp fallback configured",
+  tunnelMismatch: "These fields differ from the configuration generated by the gateway. Click Save and restart gateway; Restart gateway alone does not save the fields.",
+  tunnelMissing: "frpc.toml has not been generated yet. Save and restart the gateway to create the xtcp + stcp proxies.",
+  saveButton: "Save and restart gateway",
+  savingButton: "Saving…",
+  restartButton: "Restart gateway",
+  restartingButton: "Restarting…",
+  publicUrlLabel: "Public URL: ",
+  publicUrlHint: "Open the web page and enter the visitor key set above.",
+  configLabel: "Configure",
+  }
+const DICTS: Record<string, Record<string, string>> = { en: EN, zh: ZH }
+
+function formatMessage(tr: Translate, key: string, vars?: Record<string, string | number>): string {
+  const template = tr(key)
+  if (vars === undefined) return template
+  return template.replace(/\{(\w+)\}/g, (_match: string, name: string) => String(vars[name] ?? ''))
+}
+
+const fallbackTranslate: Translate = key => (ZH as Record<string, string>)[key] ?? key
+function noticeText(tr: Translate, notice: Notice): string {
+  return formatMessage(tr, notice.key, notice.detail === undefined ? undefined : { detail: notice.detail })
+}
 
 interface SlotsLike {
   inject(name: string, callback: () => unknown): void
   register(options: Record<string, unknown>, component: unknown): unknown
 }
 
+interface LocaleLike {
+  register(ns: string, locale: string, dict: Record<string, string>): () => void
+  bind(ns: string): Translate
+}
+
 interface ClientContext {
   slots: SlotsLike
+  locale: LocaleLike
   /** cordis 生命周期钩子：setup 在 apply 时执行，返回的清理函数随 ctx dispose 运行。 */
   effect?: (setup: () => void | (() => void), label?: string) => () => void
 }
@@ -37,7 +177,7 @@ async function fetchJson(path: string, init?: RequestInit): Promise<any> {
   })
   const payload = await response.json()
   if (!response.ok) {
-    const reason = Array.isArray(payload?.errors) ? payload.errors.join('；') : payload?.error
+    const reason = Array.isArray(payload?.errors) ? payload.errors.join('; ') : payload?.error
     throw new Error(reason || `HTTP ${response.status}`)
   }
   return payload
@@ -64,16 +204,16 @@ function beginRequest(ref: { current: AbortController | null }): AbortSignal {
 const CARD_CSS = `
 .dshr-card {
   list-style: none;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(20, 20, 30, 0.18));
+  border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 12px;
-  background: var(--dsw-alias-bg-layer-3, #fff);
-  color: var(--dsw-alias-label-primary, #1b1b1f);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
   transition: border-color .16s, background .16s;
 }
-.dshr-card:hover { border-color: var(--dsw-alias-label-dimmed, #9a9aa3); }
+.dshr-card:hover { border-color: var(--dsw-alias-label-secondary); }
 .dshr-card.open {
-  background: var(--dsw-alias-bg-layer-2, #ececee);
-  border-color: var(--dsw-alias-label-dimmed, #9a9aa3);
+  background: var(--dsw-alias-bg-layer-2);
+  border-color: var(--dsw-alias-label-secondary);
 }
 .dshr-head {
   width: 100%; appearance: none; border: 0; background: none; font: inherit;
@@ -82,28 +222,28 @@ const CARD_CSS = `
 }
 .dshr-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .dshr-name { font-size: 15px; font-weight: 600; line-height: 1.4; }
-.dshr-desc { font-size: 13px; line-height: 1.5; color: var(--dsw-alias-label-tertiary, #8b8b93); }
+.dshr-desc { font-size: 13px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
 .dshr-desc-inline { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
 .dshr-dot {
   width: 8px; height: 8px; border-radius: 50%; display: inline-block;
-  background: var(--dsw-alias-label-tertiary, #8b8b93);
+  background: var(--dsw-alias-state-idle-primary);
 }
-.dshr-dot.ok { background: var(--dsw-alias-state-success-primary, #2e9e5b); }
+.dshr-dot.ok { background: var(--dsw-alias-state-success-primary); }
 .dshr-chevron {
   flex: none; width: 8px; height: 8px; margin-right: 4px;
-  border-right: 1.5px solid var(--dsw-alias-label-tertiary, #8b8b93);
-  border-bottom: 1.5px solid var(--dsw-alias-label-tertiary, #8b8b93);
+  border-right: 1.5px solid var(--dsw-alias-label-secondary);
+  border-bottom: 1.5px solid var(--dsw-alias-label-secondary);
   transform: rotate(45deg); transition: transform .16s;
 }
 .dshr-card.open .dshr-chevron { transform: rotate(225deg); }
 .dshr-body {
-  border-top: 1px solid var(--dsw-alias-border-l2, rgba(20, 20, 30, 0.18));
+  border-top: 1px solid var(--dsw-alias-border-l2);
   margin: 0 16px; padding-bottom: 12px;
 }
 .dshr-section {
   font-size: 13px; font-weight: 600; line-height: 1.5;
-  color: var(--dsw-alias-label-secondary, #62626b);
-  padding: 12px 0 4px; border-top: 1px solid rgba(20, 20, 30, 0.12);
+  color: var(--dsw-alias-label-secondary);
+  padding: 12px 0 4px; border-top: 1px solid var(--dsw-alias-border-l1);
 }
 .dshr-body > .dshr-section:first-child { border-top: none; padding-top: 8px; }
 .dshr-row {
@@ -112,57 +252,60 @@ const CARD_CSS = `
 }
 .dshr-row-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .dshr-label { font-size: 13px; font-weight: 500; line-height: 1.5; }
-.dshr-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-tertiary, #8b8b93); }
+.dshr-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
 .dshr-input {
-  height: 34px; padding: 0 12px; border: 1px solid var(--dsw-alias-border-l2, rgba(20, 20, 30, 0.18));
-  border-radius: 8px; background: var(--dsw-alias-bg-layer-3, #fff);
+  height: 34px; padding: 0 12px; border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px; background: var(--dsw-alias-bg-layer-1);
   font: inherit; font-size: 13px; color: inherit;
 }
 select.dshr-input { width: 220px; max-width: 100%; }
 input.dshr-input[type="number"] { width: 130px; }
 .dshr-field { display: flex; flex-direction: column; gap: 4px; padding: 10px 0; }
 .dshr-field .dshr-input { width: 100%; max-width: 360px; height: 34px; }
-.dshr-input:focus-visible { outline: none; border-color: var(--dsw-alias-brand-primary, #3f6df5); }
+.dshr-input:focus-visible { outline: none; border-color: var(--dsw-alias-brand-primary); }
 .dshr-toggle {
   flex: none; position: relative; width: 40px; height: 22px; border-radius: 11px;
   border: none; padding: 2px; cursor: pointer;
-  background: var(--dsw-alias-border-l2, rgba(20, 20, 30, 0.18));
+  background: var(--dsw-alias-border-l2);
   transition: background .16s;
 }
-.dshr-toggle.on { background: var(--dsw-alias-brand-primary, #3f6df5); }
+.dshr-toggle.on { background: var(--dsw-alias-brand-primary); }
 .dshr-toggle-thumb {
-  display: block; width: 18px; height: 18px; border-radius: 50%; background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); transition: transform .16s;
+  display: block; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 1px 3px var(--dsw-alias-border-l2);
+  transition: transform .16s;
 }
 .dshr-toggle.on .dshr-toggle-thumb { transform: translateX(18px); }
 .dshr-actions { display: flex; gap: 8px; padding: 8px 0 4px; flex-wrap: wrap; }
 .dshr-btn {
-  appearance: none; border: 1px solid var(--dsw-alias-border-l2, rgba(20, 20, 30, 0.18));
+  appearance: none; border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 8px; padding: 6px 14px; font: inherit; font-size: 13px;
-  background: none; color: var(--dsw-alias-label-secondary, #62626b); cursor: pointer;
+  background: none; color: var(--dsw-alias-label-secondary); cursor: pointer;
 }
-.dshr-btn:hover:not(:disabled) { color: inherit; border-color: var(--dsw-alias-label-dimmed, #9a9aa3); }
+.dshr-btn:hover:not(:disabled) { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-secondary); }
 .dshr-btn:disabled { opacity: 0.4; cursor: default; }
 .dshr-btn.primary {
-  background: var(--dsw-alias-brand-primary, #3f6df5);
-  border-color: var(--dsw-alias-brand-primary, #3f6df5); color: #fff;
+  background: var(--dsw-alias-brand-primary);
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-bg-layer-1);
 }
 .dshr-code {
   margin-top: 8px; padding: 10px 12px; border-radius: 8px; font-size: 13px;
-  background: var(--dsw-alias-bg-layer-1, #f6f6f7);
-  border: 1px solid var(--dsw-alias-border-l2, rgba(20, 20, 30, 0.18));
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
 }
 .dshr-tunnel {
   margin: 8px 0 4px; padding: 10px 12px; border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-1, #f6f6f7);
-  border: 1px solid var(--dsw-alias-border-l2, rgba(20, 20, 30, 0.18));
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
 }
 .dshr-proxy {
   margin: 6px 0 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 12px; line-height: 1.65; white-space: pre-wrap; word-break: break-all;
 }
-.dshr-note { color: var(--dsw-alias-state-error-primary, #d5433e); font-size: 12px; margin-top: 6px; }
-.dshr-note.ok { color: var(--dsw-alias-state-success-primary, #2e9e5b); }
+.dshr-note { color: var(--dsw-alias-state-error-primary); font-size: 12px; margin-top: 6px; }
+.dshr-note.ok { color: var(--dsw-alias-state-success-primary); }
 `
 
 /**
@@ -251,15 +394,16 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
   )
 }
 
-/** 设置卡本体。0.4.1 的 plugins.bundle.config 与 settings.section 都渲染在 div 里。 */
-export function DshRemoteSettingsCard({ as = 'div', defaultOpen = false }: { as?: 'li' | 'div'; defaultOpen?: boolean } = {}) {
+/** 设置卡本体。0.4.1 的 plugins.bundle.config 渲染在 div 里。 */
+export function DshRemoteSettingsCard({ as = 'div', defaultOpen = false, t }: { as?: 'li' | 'div'; defaultOpen?: boolean; t?: Translate } = {}) {
+  const tr: Translate = t ?? fallbackTranslate
   const [open, setOpen] = useState(defaultOpen)
   const [form, setForm] = useState<any>(null)
   const [status, setStatus] = useState<any>(null)
   // WEB-03：统一忙碌锁，覆盖全部操作按钮（保存 与 重启网关）；
   // 值为在途操作类别，用于按钮文案与禁用判定。
   const [busy, setBusy] = useState<'save' | 'restart' | null>(null)
-  const [message, setMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+  const [message, setMessage] = useState<Notice | null>(null)
   const [authToken, setAuthToken] = useState('')
   const [visitorKey, setVisitorKey] = useState('')
 
@@ -299,7 +443,7 @@ export function DshRemoteSettingsCard({ as = 'div', defaultOpen = false }: { as?
         setVisitorKey(typeof payload.secrets?.visitorKey === 'string' ? payload.secrets.visitorKey : '')
       })
       .catch((error: unknown) => {
-        if (!isAbortError(error)) setMessage({ kind: 'err', text: `读取配置失败，${error instanceof Error ? error.message : String(error)}` })
+        if (!isAbortError(error)) setMessage({ kind: 'err', key: 'configReadFailed', detail: error instanceof Error ? error.message : String(error) })
       })
     refreshStatus()
   }, [refreshStatus])
@@ -322,11 +466,11 @@ export function DshRemoteSettingsCard({ as = 'div', defaultOpen = false }: { as?
     if (form.frp.enabled) {
       const key = visitorKey.trim()
       if (!authToken.trim() || !key || !String(form.frp.serverAddr ?? '').trim()) {
-        setMessage({ kind: 'err', text: '请填写 VPS 地址、登录密钥和访客密钥' })
+        setMessage({ kind: 'err', key: 'configIncomplete' })
         return
       }
       if (!/^[\x21-\x7E]{8,512}$/.test(key)) {
-        setMessage({ kind: 'err', text: '访客密钥至少 8 位，且只能使用可见 ASCII 字符' })
+        setMessage({ kind: 'err', key: 'visitorKeyInvalid' })
         return
       }
     }
@@ -356,13 +500,15 @@ export function DshRemoteSettingsCard({ as = 'div', defaultOpen = false }: { as?
       }
       const result = await fetchJson('/dsh-remote/config', { method: 'POST', body: JSON.stringify(payload), signal })
       if (result.ok === true) {
-        setMessage({ kind: 'ok', text: '已保存并重启网关（几秒后生效）' })
+        setMessage({ kind: 'ok', key: 'saved' })
         setTimeout(refreshStatus, 2500)
       } else {
-        setMessage({ kind: 'err', text: Array.isArray(result.errors) ? result.errors.join('；') : '保存失败' })
+        setMessage(Array.isArray(result.errors) && result.errors.length > 0
+          ? { kind: 'err', key: 'saveFailedDetail', detail: result.errors.join('; ') }
+          : { kind: 'err', key: 'saveFailed' })
       }
     } catch (error) {
-      if (!isAbortError(error)) setMessage({ kind: 'err', text: `保存失败：${String(error)}` })
+      if (!isAbortError(error)) setMessage({ kind: 'err', key: 'saveFailedDetail', detail: String(error) })
     } finally {
       setBusy(null)
     }
@@ -375,10 +521,10 @@ export function DshRemoteSettingsCard({ as = 'div', defaultOpen = false }: { as?
     const signal = beginRequest(opAbortRef)
     try {
       await fetchJson('/dsh-remote/restart', { method: 'POST', signal })
-      setMessage({ kind: 'ok', text: '重启指令已发出' })
+      setMessage({ kind: 'ok', key: 'restartSent' })
       setTimeout(refreshStatus, 3000)
     } catch (error) {
-      if (!isAbortError(error)) setMessage({ kind: 'err', text: `重启失败：${String(error)}` })
+      if (!isAbortError(error)) setMessage({ kind: 'err', key: 'restartFailed', detail: String(error) })
     } finally {
       setBusy(null)
     }
@@ -409,14 +555,14 @@ export function DshRemoteSettingsCard({ as = 'div', defaultOpen = false }: { as?
     <Root className={`dshr-card${open ? ' open' : ''}`}>
       <button type="button" className="dshr-head" aria-expanded={open} onClick={() => { setOpen(v => !v) }}>
         <span className="dshr-copy">
-          <span className="dshr-name">DSH Remote</span>
+          <span className="dshr-name">{tr('pluginName')}</span>
           <span className="dshr-desc">
-            手机远程访问本机 DSH：支持 xtcp + stcp 访客通道，并可同时启用指定公网端口供浏览器访问。
+            {tr('description')}
             {status !== undefined && status !== null
               ? (
                 <span className="dshr-desc-inline">
                   <span className={`dshr-dot${gatewayRunning ? ' ok' : ''}`} />
-                  {gatewayRunning ? `运行中 · ${String(status.deviceCount ?? '?')} 台设备` : '网关未运行'}
+                  {gatewayRunning ? formatMessage(tr, 'gatewayRunningDevices', { count: String(status.deviceCount ?? '?') }) : tr('gatewayNotRunning')}
                 </span>
               )
               : null}
@@ -426,132 +572,130 @@ export function DshRemoteSettingsCard({ as = 'div', defaultOpen = false }: { as?
       </button>
 
       {open && form === null && message !== null
-        ? <div className="dshr-body"><div role="alert" className="dshr-note">{message.text}</div></div>
+        ? <div className="dshr-body"><div role="alert" className="dshr-note">{noticeText(tr, message)}</div></div>
         : null}
       {open && form !== null
         ? (
           <div className="dshr-body">
             {!gatewayRunning && typeof status?.gatewayLastError === 'string' && status.gatewayLastError.length > 0
-              ? <div className="dshr-note">上次启动网关失败：{status.gatewayLastError}</div>
+              ? <div className="dshr-note">{formatMessage(tr, 'gatewayLastError', { detail: status.gatewayLastError })}</div>
               : null}
-            <div className="dshr-section">常规</div>
-            <Row label="DSH 启动时自动拉起网关">
-              <Toggle checked={form.autoStart} ariaLabel="DSH 启动时自动拉起网关" onChange={v => { patchForm({ autoStart: v }) }} />
+            <div className="dshr-section">{tr('sectionGeneral')}</div>
+            <Row label={tr('autoStartLabel')}>
+              <Toggle checked={form.autoStart} ariaLabel={tr('autoStartLabel')} onChange={v => { patchForm({ autoStart: v }) }} />
             </Row>
 
-            <div className="dshr-section">远程隧道</div>
-            <Row label="启用 frp 隧道" hint="需要 VPS 上已部署 frps；手机凭访客密钥连入，无需扫码">
-              <Toggle checked={form.frp.enabled} ariaLabel="启用 frp 隧道" onChange={v => { patchForm({ frp: { ...form.frp, enabled: v } }) }} />
+            <div className="dshr-section">{tr('sectionTunnel')}</div>
+            <Row label={tr('enableFrpLabel')} hint={tr('enableFrpHint')}>
+              <Toggle checked={form.frp.enabled} ariaLabel={tr('enableFrpLabel')} onChange={v => { patchForm({ frp: { ...form.frp, enabled: v } }) }} />
             </Row>
             {form.frp.enabled
               ? (
                 <>
                   <TextField
-                    label="VPS 地址"
-                    placeholder="例如 1.2.3.4"
+                    label={tr('vpsAddressLabel')}
+                    placeholder={tr('vpsAddressPlaceholder')}
                     value={form.frp.serverAddr}
                     onChange={v => { patchForm({ frp: { ...form.frp, serverAddr: v } }) }}
                   />
                   <TextField
-                    label="控制端口"
+                    label={tr('controlPortLabel')}
                     placeholder="7000"
                     value={String(form.frp.serverPort ?? '')}
                     onChange={v => {
                       const n = Number(v)
                       patchForm({ frp: { ...form.frp, serverPort: Number.isFinite(n) ? n : 0 } })
                     }}
-                    hint="必须与 VPS frps.toml 的 bindPort 完全一致，不是默认 7000"
+                    hint={tr('controlPortHint')}
                   />
                   <TextField
-                    label="隧道名"
+                    label={tr('tunnelNameLabel')}
                     placeholder="dsh-remote"
                     value={form.frp.name ?? ''}
                     onChange={v => { patchForm({ frp: { ...form.frp, name: v } }) }}
-                    hint="写进 frps 的 proxy 名。多人共用一台 VPS 时必须互不相同；手机填同一名字（扫码会自动带上）。仅字母开头，字母数字和 - _，最多 32 位。留空则用 dsh-remote。"
+                    hint={tr('tunnelNameHint')}
                   />
-                  <Row label="隧道模式">
-                    <select className="dshr-input" aria-label="隧道模式" value={form.frp.mode}
+                  <Row label={tr('tunnelModeLabel')}>
+                    <select className="dshr-input" aria-label={tr('tunnelModeLabel')} value={form.frp.mode}
                       onChange={event => { patchForm({ frp: { ...form.frp, mode: event.target.value } }) }}>
-                      <option value="xtcp">打洞优先，失败中转</option>
-                      <option value="stcp">访客中转</option>
-                      <option value="entry">仅公网入口</option>
+                      <option value="xtcp">{tr('modeXtcp')}</option>
+                      <option value="stcp">{tr('modeStcp')}</option>
+                      <option value="entry">{tr('modeEntry')}</option>
                     </select>
                   </Row>
                   {form.frp.mode !== 'entry'
-                    ? <Row label="同时启用公网端口映射" hint="保留访客通道；浏览器访问公网入口时输入同一访客密钥">
-                        <Toggle checked={form.frp.entryEnabled} ariaLabel="同时启用公网端口映射"
+                    ? <Row label={tr('entryEnabledLabel')} hint={tr('entryEnabledHint')}>
+                        <Toggle checked={form.frp.entryEnabled} ariaLabel={tr('entryEnabledLabel')}
                           onChange={v => { patchForm({ frp: { ...form.frp, entryEnabled: v } }) }} />
                       </Row>
                     : null}
                   {expectsEntry
-                    ? <TextField label="公网入口端口" placeholder="8443" value={String(form.frp.remotePort ?? '')}
+                    ? <TextField label={tr('entryPortLabel')} placeholder="8443" value={String(form.frp.remotePort ?? '')}
                         onChange={v => { patchForm({ frp: { ...form.frp, remotePort: Number(v) } }) }}
-                        hint="frps 必须允许该端口，防火墙和云安全组也需放行；默认自签证书会提示浏览器告警" />
+                        hint={tr('entryPortHint')} />
                     : null}
                   <TextField
-                    label="登录密钥"
+                    label={tr('authTokenLabel')}
                     password
                     value={authToken}
                     onChange={setAuthToken}
-                    hint="与 VPS frps.toml 的 auth.token 一致"
+                    hint={tr('authTokenHint')}
                   />
                   <TextField
-                    label="访客密钥"
+                    label={tr('visitorKeyLabel')}
                     password
                     value={visitorKey}
                     onChange={setVisitorKey}
-                    hint="至少 8 位可见 ASCII。Android 和公网网页使用同一密钥；修改并保存后，浏览器需重新验证，Android 也需更新密钥。"
+                    hint={tr('visitorKeyHint')}
                   />
                   <TextField
-                    label="frps CA 文件（可选）"
+                    label={tr('caFileLabel')}
                     value={String(form.frp.tlsTrustedCaFile ?? '')}
                     onChange={v => { patchForm({ frp: { ...form.frp, tlsTrustedCaFile: v } }) }}
-                    hint="填写后 frpc 才校验 frps 证书。留空则只加密不校验。路径是电脑上的 CA 文件。"
+                    hint={tr('caFileHint')}
                   />
                   <TextField
-                    label="frps 证书名称（可选）"
+                    label={tr('certNameLabel')}
                     value={String(form.frp.tlsServerName ?? '')}
                     onChange={v => { patchForm({ frp: { ...form.frp, tlsServerName: v } }) }}
-                    hint="与 frps 证书的使用者名称一致，和 CA 文件一起填。"
+                    hint={tr('certNameHint')}
                   />
                   {tunnel !== null
                     ? (
                       <div className="dshr-tunnel">
-                        <span className="dshr-label">网关生成的隧道配置</span>
-                        <p className="dshr-hint">
-                          保存并重启后生效。手机的 VPS、控制端口和访客隧道名应与这里一致。
-                        </p>
+                        <span className="dshr-label">{tr('tunnelGenerated')}</span>
+                        <p className="dshr-hint">{tr('tunnelGeneratedHint')}</p>
                         <div className="dshr-proxy">
                           {`${String(tunnel.serverAddr)}:${String(tunnel.serverPort)}`}
                           {"\n"}
                           {Array.isArray(tunnel.proxies) && tunnel.proxies.length > 0
-                            ? proxies.map(proxy => `${proxy.name} · ${proxy.type}${proxy.remotePort ? ` · 公网端口 ${proxy.remotePort}` : ''}`).join("\n")
-                            : "尚未解析到 [[proxies]]"}
+                            ? proxies.map(proxy => `${proxy.name} · ${proxy.type}${proxy.remotePort ? ` · ${tr('publicPort')} ${proxy.remotePort}` : ''}`).join("\n")
+                            : tr('tunnelNoProxies')}
                           {"\n"}
-                          {tunnel.dualProxy === true ? "已配置 xtcp 打洞 + stcp 降级" : ""}
+                          {tunnel.dualProxy === true ? tr('tunnelDual') : ""}
                         </div>
                         {tunnelMismatch
-                          ? <div className="dshr-note">输入框和网关生成的配置不一致。请点保存并重启网关；只点「重启网关」不会保存输入框里的改动。</div>
+                          ? <div className="dshr-note">{tr('tunnelMismatch')}</div>
                           : null}
                       </div>
                     )
-                    : <p className="dshr-hint">尚未生成 frpc.toml。保存并重启网关后会出现 xtcp + stcp 两条代理。</p>}
+                    : <p className="dshr-hint">{tr('tunnelMissing')}</p>}
                 </>
               )
               : null}
 
             <div className="dshr-actions">
               <button type="button" className="dshr-btn primary" disabled={busy !== null} onClick={() => { void save() }}>
-                {busy === 'save' ? '保存中…' : '保存并重启网关'}
+                {busy === 'save' ? tr('savingButton') : tr('saveButton')}
               </button>
               <button type="button" className="dshr-btn" disabled={busy !== null} onClick={() => { void restartGateway() }}>
-                {busy === 'restart' ? '重启中…' : '重启网关'}
+                {busy === 'restart' ? tr('restartingButton') : tr('restartButton')}
               </button>
             </div>
 
-            {publicUrl !== null ? <div className="dshr-code">公网访问：<a href={publicUrl} target="_blank" rel="noreferrer">{publicUrl}</a><p className="dshr-hint">在网页中输入上方设置的访客密钥即可进入。</p></div> : null}
+            {publicUrl !== null ? <div className="dshr-code">{tr('publicUrlLabel')}<a href={publicUrl} target="_blank" rel="noreferrer">{publicUrl}</a><p className="dshr-hint">{tr('publicUrlHint')}</p></div> : null}
 
-            {message !== null ? <div className={`dshr-note${message.kind === 'ok' ? ' ok' : ''}`}>{message.text}</div> : null}
+            {message !== null ? <div className={`dshr-note${message.kind === 'ok' ? ' ok' : ''}`}>{noticeText(tr, message)}</div> : null}
           </div>
         )
         : null}
@@ -560,17 +704,12 @@ export function DshRemoteSettingsCard({ as = 'div', defaultOpen = false }: { as?
 }
 
 /** 插件管理详情页（插件 → 已安装 → dsh-remote-plugin → 设置）：直接展开渲染。 */
-function DshRemoteBundleConfig() {
-  return <DshRemoteSettingsCard as="div" defaultOpen />
+function DshRemoteBundleConfig({ t }: { t?: Translate } = {}) {
+  return <DshRemoteSettingsCard as="div" defaultOpen t={t} />
 }
 
-/** 全局设置页（设置 → DSH Remote）：直接展开渲染。 */
-function DshRemoteSettingsSection() {
-  return <DshRemoteSettingsCard as="div" defaultOpen />
-}
-
-/** 必需服务：槽位注册器。移动端适配由 Android App 注入完成（见 android 壳），插件不再参与。 */
-export const inject = ['slots']
+/** 必需服务：槽位注册器与本地化字典。移动端适配由 Android App 注入完成（见 android 壳），插件不再参与。 */
+export const inject = ['slots', 'locale']
 export const name = 'dsh-remote-plugin'
 
 export function apply(ctx: ClientContext): void {
@@ -579,16 +718,20 @@ export function apply(ctx: ClientContext): void {
     installCardStyles()
     return removeCardStyles
   }, 'dsh-remote-plugin: card styles')
-  // plugins.bundle.config 由插件页 main 条目声明，只在该页挂载期间存在；
-  // settings.section 由 settings.section.view Factory 声明。inject 会等到
-  // 声明生效再 register，声明折叠后卸掉贡献，再次声明时重装。
+  // 界面文案统一走 Client locale 服务：注册 en / zh 字典，再绑定本命名空间。
+  for (const [locale, dict] of Object.entries(DICTS)) {
+    try {
+      const setup = () => ctx.locale.register(NS, locale, dict)
+      if (typeof ctx.effect === 'function') ctx.effect(setup, `dsh-remote-plugin: locale ${locale}`)
+      else setup()
+    } catch { /* 宿主不支持的 locale id */ }
+  }
+  const t = ctx.locale.bind(NS)
+  // plugins.bundle.config 由插件页 main 条目声明，只在该页挂载期间存在。
+  // inject 会等到声明生效再 register，声明折叠后卸掉贡献，再次声明时重装。
   ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register(
     { name: 'plugins.bundle.config', key: 'dsh-remote-plugin' },
-    DshRemoteBundleConfig as never,
-  ))
-  ctx.slots.inject('settings.section', () => ctx.slots.register(
-    { name: 'settings.section', id: 'dsh-remote', order: 90, label: 'DSH Remote' },
-    DshRemoteSettingsSection as never,
+    ((props: Record<string, unknown>) => <DshRemoteBundleConfig {...props} t={t} />) as never,
   ))
 
   // Optional zero-WebView UI extension discovery for native Android clients:
@@ -676,7 +819,7 @@ export function apply(ctx: ClientContext): void {
           const id = typeof opt.id === 'string' ? opt.id.trim() : key
           const pkg = key || id
           if (isExcluded(pkg) || !id) continue
-          detailActions.push({ actionId: id, packageName: pkg, label: resolveLabel(opt.label, '配置'), slotKind })
+          detailActions.push({ actionId: id, packageName: pkg, label: resolveLabel(opt.label, t('configLabel')), slotKind })
         }
       }
 
