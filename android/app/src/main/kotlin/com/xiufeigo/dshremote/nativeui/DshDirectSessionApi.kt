@@ -49,39 +49,51 @@ internal fun readBoundedHistoryPage(fetch: (Int) -> JSONObject): JSONObject {
 class DshDirectSessionApi(
 	private val config: NativeConnectionConfig,
 ) : NativeSessionApi, NativeTimelineApi {
-	private val client: OkHttpClient = OkHttpClient.Builder()
-		.connectTimeout(8, TimeUnit.SECONDS)
-		.readTimeout(15, TimeUnit.SECONDS)
-		.writeTimeout(15, TimeUnit.SECONDS)
-		.callTimeout(20, TimeUnit.SECONDS)
-		.followRedirects(false)
-		.followSslRedirects(false)
-		.retryOnConnectionFailure(false)
-		.apply {
-			NativePinnedTls.configure(
-				this,
-				config.certificateSha256(),
-				config.systemTrustAllowed(),
-			)
-		}
-		.build()
+	private val clientLazy = lazy {
+		OkHttpClient.Builder()
+			.connectTimeout(8, TimeUnit.SECONDS)
+			.readTimeout(15, TimeUnit.SECONDS)
+			.writeTimeout(15, TimeUnit.SECONDS)
+			.callTimeout(20, TimeUnit.SECONDS)
+			.followRedirects(false)
+			.followSslRedirects(false)
+			.retryOnConnectionFailure(false)
+			.apply {
+				NativePinnedTls.configure(
+					this,
+					config.certificateSha256(),
+					config.systemTrustAllowed(),
+				)
+			}
+			.build()
+	}
+	private val client: OkHttpClient get() = clientLazy.value
 
-	private val wsClient: OkHttpClient = client.newBuilder()
-		.readTimeout(0, TimeUnit.SECONDS)
-		.callTimeout(0, TimeUnit.SECONDS)
-		.pingInterval(20, TimeUnit.SECONDS)
-		.build()
+	private val wsClientLazy = lazy {
+		client.newBuilder()
+			.readTimeout(0, TimeUnit.SECONDS)
+			.callTimeout(0, TimeUnit.SECONDS)
+			.pingInterval(20, TimeUnit.SECONDS)
+			.build()
+	}
+	private val wsClient: OkHttpClient get() = wsClientLazy.value
 
-	private val uploadClient: OkHttpClient = client.newBuilder()
-		.readTimeout(35, TimeUnit.SECONDS)
-		.writeTimeout(35, TimeUnit.SECONDS)
-		.callTimeout(35, TimeUnit.SECONDS)
-		.build()
+	private val uploadClientLazy = lazy {
+		client.newBuilder()
+			.readTimeout(35, TimeUnit.SECONDS)
+			.writeTimeout(35, TimeUnit.SECONDS)
+			.callTimeout(35, TimeUnit.SECONDS)
+			.build()
+	}
+	private val uploadClient: OkHttpClient get() = uploadClientLazy.value
 
-	private val pluginBundleClient: OkHttpClient = client.newBuilder()
-		.readTimeout(90, TimeUnit.SECONDS)
-		.callTimeout(150, TimeUnit.SECONDS)
-		.build()
+	private val pluginBundleClientLazy = lazy {
+		client.newBuilder()
+			.readTimeout(90, TimeUnit.SECONDS)
+			.callTimeout(150, TimeUnit.SECONDS)
+			.build()
+	}
+	private val pluginBundleClient: OkHttpClient get() = pluginBundleClientLazy.value
 
 	private val sessionToolCallMeta = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, DshDirectWireParser.ToolCallMeta>>()
 	private val cachedSessionCwd = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -2398,15 +2410,26 @@ class DshDirectSessionApi(
 		return out.readByteArray()
 	}
 
-	override fun close() {
-		client.dispatcher.cancelAll()
-		wsClient.dispatcher.cancelAll()
-		uploadClient.dispatcher.cancelAll()
-		pluginBundleClient.dispatcher.cancelAll()
+	override fun evictIdleConnections() {
+		if (!clientLazy.isInitialized()) return
 		client.dispatcher.executorService.execute {
 			client.connectionPool.evictAll()
-			wsClient.connectionPool.evictAll()
-			uploadClient.connectionPool.evictAll()
+			if (uploadClientLazy.isInitialized()) uploadClient.connectionPool.evictAll()
+			if (pluginBundleClientLazy.isInitialized()) pluginBundleClient.connectionPool.evictAll()
+		}
+	}
+
+	override fun close() {
+		if (clientLazy.isInitialized()) client.dispatcher.cancelAll()
+		if (wsClientLazy.isInitialized()) wsClient.dispatcher.cancelAll()
+		if (uploadClientLazy.isInitialized()) uploadClient.dispatcher.cancelAll()
+		if (pluginBundleClientLazy.isInitialized()) pluginBundleClient.dispatcher.cancelAll()
+		if (clientLazy.isInitialized()) {
+			client.dispatcher.executorService.execute {
+				client.connectionPool.evictAll()
+				if (wsClientLazy.isInitialized()) wsClient.connectionPool.evictAll()
+				if (uploadClientLazy.isInitialized()) uploadClient.connectionPool.evictAll()
+			}
 		}
 	}
 

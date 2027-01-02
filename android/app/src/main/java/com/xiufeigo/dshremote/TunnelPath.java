@@ -1,8 +1,17 @@
 package com.xiufeigo.dshremote;
 
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * T104：本次隧道**实际走了哪条路**的判定器（打洞 / 回退中转 / 未试打洞）。
@@ -54,6 +63,19 @@ public final class TunnelPath {
 	 * 而**一次成功就把计数清零**（见 {@link #observe}）⇒ 打得通的网络永远不会被粘住。
 	 */
 	public static final int HOLE_FAIL_STREAK_TO_STICK = 2;
+	/** 跨冷启动持久化粘性中转记录的 TTL（6 小时，到期自动重试打洞）。 */
+	public static final long STICKY_PERSIST_TTL_MS = 6L * 60L * 60L * 1000L;
+	private static final int STICKY_PERSIST_MAX_ENTRIES = 32;
+
+	public interface StickyListener {
+		void onVisitorStickyChanged(String visitorName, boolean sticky);
+	}
+
+	private static volatile StickyListener stickyListener;
+
+	public static void setStickyListener(StickyListener listener) {
+		stickyListener = listener;
+	}
 
 	/** 打洞成功判据（frpc 原文，只认这一条：它之后的数据面真的在 P2P 连接上）。 */
 	static final String KEY_HOLE_OK = "establishing nat hole connection successful";
@@ -90,6 +112,8 @@ public final class TunnelPath {
 	private static int stickyActivations = 0;
 	private static String stickyContext = "";
 	private static String stickyResetReason = "";
+	private static final Map<String, Integer> visitorFailStreaks = new LinkedHashMap<>();
+	private static final Set<String> stickyVisitors = new LinkedHashSet<>();
 	/**
 	 * T113：**粘住那一刻**的连续失败次数。
 	 *
@@ -123,6 +147,19 @@ public final class TunnelPath {
 	 * —— 见 {@link #stickyRelay()} 的说明：同一次 frpc 进程内 toml 不可改，
 	 * 粘性唯一能起作用的地方就是"下一次 frpc 启动"。
 	 */
+	static String visitorNameOf(String line) {
+		if (line == null) return "";
+		String lower = line.toLowerCase(Locale.US);
+		int keyIdx = lower.indexOf(KEY_HOLE_OK);
+		if (keyIdx < 0) keyIdx = lower.indexOf(KEY_OPEN_TUNNEL_ERROR);
+		if (keyIdx <= 0) return "";
+		int close = line.lastIndexOf(']', keyIdx);
+		if (close <= 0) return "";
+		int open = line.lastIndexOf('[', close);
+		if (open < 0 || open + 1 >= close) return "";
+		return line.substring(open + 1, close).trim();
+	}
+
 	public static void reset(String nextStrategy) {
 		synchronized (LOCK) {
 			strategy = STRATEGY_RELAY.equals(nextStrategy) ? STRATEGY_RELAY : STRATEGY_P2P;
@@ -132,6 +169,7 @@ public final class TunnelPath {
 			holeCount = 0;
 			fallbackCount = 0;
 			holeFailStreak = 0;
+			visitorFailStreaks.clear();
 		}
 	}
 
@@ -148,6 +186,7 @@ public final class TunnelPath {
 			// 清零只发生在：上下文变化（网络/配置组/策略，noteStickyContext）/ 打洞成功 /
 			// App 进程退出（静态状态消失）。诊断行会如实写明"换网络或重开 App 后自动重试打洞"。
 			holeFailStreak = 0;
+			visitorFailStreaks.clear();
 		}
 	}
 
@@ -155,22 +194,53 @@ public final class TunnelPath {
 	public static void observe(String line) {
 		String hit = classify(line);
 		if (hit == null) return;
+		String visitor = visitorNameOf(line);
+		boolean notifyChange = false;
+		boolean notifySticky = false;
 		synchronized (LOCK) {
 			path = hit;
 			pathAt = System.currentTimeMillis();
 			if (PATH_HOLE.equals(hit)) {
 				holeCount += 1;
-				// T113：打洞真的成功过 ⇒ 解除粘性（这个网络是能打洞的，不该粘在中转上）。
-				holeFailStreak = 0;
-				stickyStreakAtEngage = 0;
-				stickyRelay = false;
+				if (!visitor.isEmpty()) {
+					visitorFailStreaks.remove(visitor);
+					if (stickyVisitors.remove(visitor)) {
+						notifyChange = true;
+						notifySticky = false;
+					}
+				}
+				// T113：仅单访客或所有已粘住访客均已打通时解除全局粘性，避免同 frps 兄弟机打洞成功误清慢机。
+				if (visitor.isEmpty() || stickyVisitors.isEmpty()) {
+					holeFailStreak = 0;
+					stickyStreakAtEngage = 0;
+					stickyRelay = false;
+				}
 			}
 			if (PATH_FALLBACK.equals(hit)) {
 				fallbackCount += 1;
 				holeFailStreak += 1;
-				if (holeFailStreak >= HOLE_FAIL_STREAK_TO_STICK && !stickyRelay) {
+				if (!visitor.isEmpty()) {
+					Integer prev = visitorFailStreaks.get(visitor);
+					int vStreak = (prev == null ? 0 : prev) + 1;
+					visitorFailStreaks.put(visitor, vStreak);
+					if (vStreak >= HOLE_FAIL_STREAK_TO_STICK && stickyVisitors.add(visitor)) {
+						stickyRelay = true;
+						if (stickyStreakAtEngage == 0) stickyStreakAtEngage = vStreak;
+						notifyChange = true;
+						notifySticky = true;
+					}
+				} else if (holeFailStreak >= HOLE_FAIL_STREAK_TO_STICK && !stickyRelay) {
 					stickyRelay = true;
 					stickyStreakAtEngage = holeFailStreak;
+				}
+			}
+		}
+		if (notifyChange) {
+			StickyListener listener = stickyListener;
+			if (listener != null) {
+				try {
+					listener.onVisitorStickyChanged(visitor, notifySticky);
+				} catch (Exception ignored) {
 				}
 			}
 		}
@@ -193,9 +263,122 @@ public final class TunnelPath {
 				stickyRelay = false;
 				holeFailStreak = 0;
 				stickyStreakAtEngage = 0;
+				visitorFailStreaks.clear();
+				stickyVisitors.clear();
 				stickyResetReason = "上下文变化（网络 / 配置组 / 策略）";
 			}
 			return changed;
+		}
+	}
+
+	/** 按访客名隔离的粘住集合（防御性副本）。 */
+	public static Set<String> stickyVisitors() {
+		synchronized (LOCK) {
+			return new LinkedHashSet<>(stickyVisitors);
+		}
+	}
+
+	/** 纯 JVM 持久化编码：每行 `enc(networkId)\tenc(frpsKey)\tenc(visitorName)\tsavedAtMs`。 */
+	public static Set<String> loadPersistedStickyVisitors(String raw, String networkId, String frpsKey, long nowMs) {
+		Set<String> out = new LinkedHashSet<>();
+		if (raw == null || raw.isEmpty() || networkId == null || frpsKey == null) return out;
+		for (String line : raw.split("\n")) {
+			if (line.isEmpty()) continue;
+			String[] parts = line.split("\t", 4);
+			if (parts.length != 4) continue;
+			long savedAt;
+			try {
+				savedAt = Long.parseLong(parts[3]);
+			} catch (NumberFormatException ignored) {
+				continue;
+			}
+			long age = nowMs - savedAt;
+			if (age < 0L || age > STICKY_PERSIST_TTL_MS) continue;
+			String entryNet = urlDecode(parts[0]);
+			String entryFrps = urlDecode(parts[1]);
+			String entryVisitor = urlDecode(parts[2]);
+			if (networkId.equals(entryNet) && frpsKey.equals(entryFrps) && !entryVisitor.isEmpty()) {
+				out.add(entryVisitor);
+			}
+		}
+		return out;
+	}
+
+	public static String updatePersistedStickyVisitors(
+		String raw, String networkId, String frpsKey, String visitorName, boolean sticky, long nowMs
+	) {
+		if (networkId == null || frpsKey == null || visitorName == null || visitorName.isEmpty()) {
+			return raw == null ? "" : raw;
+		}
+		String targetKey = urlEncode(networkId) + "\t" + urlEncode(frpsKey) + "\t" + urlEncode(visitorName);
+		LinkedHashMap<String, Long> entries = parsePersistedEntries(raw, nowMs);
+		entries.remove(targetKey);
+		if (sticky) {
+			entries.put(targetKey, nowMs);
+		}
+		return formatPersistedEntries(entries);
+	}
+
+	public static String clearPersistedForFrps(String raw, String frpsKey) {
+		if (raw == null || raw.isEmpty() || frpsKey == null) return "";
+		String encodedFrps = urlEncode(frpsKey);
+		StringBuilder sb = new StringBuilder();
+		for (String line : raw.split("\n")) {
+			if (line.isEmpty()) continue;
+			String[] parts = line.split("\t", 4);
+			if (parts.length == 4 && encodedFrps.equals(parts[1])) continue;
+			if (sb.length() > 0) sb.append('\n');
+			sb.append(line);
+		}
+		return sb.toString();
+	}
+
+	private static LinkedHashMap<String, Long> parsePersistedEntries(String raw, long nowMs) {
+		LinkedHashMap<String, Long> entries = new LinkedHashMap<>();
+		if (raw == null || raw.isEmpty()) return entries;
+		for (String line : raw.split("\n")) {
+			if (line.isEmpty()) continue;
+			String[] parts = line.split("\t", 4);
+			if (parts.length != 4) continue;
+			long savedAt;
+			try {
+				savedAt = Long.parseLong(parts[3]);
+			} catch (NumberFormatException ignored) {
+				continue;
+			}
+			long age = nowMs - savedAt;
+			if (age < 0L || age > STICKY_PERSIST_TTL_MS) continue;
+			entries.put(parts[0] + "\t" + parts[1] + "\t" + parts[2], savedAt);
+		}
+		return entries;
+	}
+
+	private static String formatPersistedEntries(LinkedHashMap<String, Long> entries) {
+		List<Map.Entry<String, Long>> list = new ArrayList<>(entries.entrySet());
+		Collections.sort(list, (a, b) -> Long.compare(a.getValue(), b.getValue()));
+		int start = Math.max(0, list.size() - STICKY_PERSIST_MAX_ENTRIES);
+		StringBuilder sb = new StringBuilder();
+		for (int i = start; i < list.size(); i++) {
+			Map.Entry<String, Long> e = list.get(i);
+			if (sb.length() > 0) sb.append('\n');
+			sb.append(e.getKey()).append('\t').append(e.getValue());
+		}
+		return sb.toString();
+	}
+
+	private static String urlEncode(String value) {
+		try {
+			return URLEncoder.encode(value == null ? "" : value, "UTF-8");
+		} catch (Exception ignored) {
+			return "";
+		}
+	}
+
+	private static String urlDecode(String value) {
+		try {
+			return URLDecoder.decode(value == null ? "" : value, "UTF-8");
+		} catch (Exception ignored) {
+			return "";
 		}
 	}
 
@@ -243,6 +426,8 @@ public final class TunnelPath {
 			stickyActivations = 0;
 			stickyContext = "";
 			stickyResetReason = "";
+			visitorFailStreaks.clear();
+			stickyVisitors.clear();
 		}
 	}
 

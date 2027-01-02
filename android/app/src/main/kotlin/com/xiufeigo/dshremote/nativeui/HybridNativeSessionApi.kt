@@ -221,6 +221,11 @@ class HybridNativeSessionApi(
 		emitAll(activeTimelineApi().streamEvents(sessionId))
 	}
 
+	override fun evictIdleConnections() {
+		direct.evictIdleConnections()
+		if (bffLazy.isInitialized()) bffLazy.value.evictIdleConnections()
+	}
+
 	override fun close() {
 		direct.close()
 		if (bffLazy.isInitialized()) bffLazy.value.close()

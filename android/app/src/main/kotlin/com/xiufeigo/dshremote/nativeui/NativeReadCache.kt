@@ -14,6 +14,8 @@ interface NativeReadCache {
 	fun saveSessions(sessions: List<NativeSessionSummary>, savedAt: Long)
 	fun loadTimeline(sessionId: String): NativeCacheEntry<NativeTimelineSnapshot>?
 	fun saveTimeline(snapshot: NativeTimelineSnapshot, savedAt: Long)
+	fun loadWorkspaceState(): NativeCacheEntry<NativeWorkspaceState>? = null
+	fun saveWorkspaceState(state: NativeWorkspaceState, savedAt: Long) {}
 }
 
 internal class NativeReadCacheException(message: String) : Exception(message)
@@ -152,6 +154,34 @@ internal object NativeReadCacheCodec {
 		NativeContractParser.parseSessionSnapshot(payload, expectedSessionId)
 	} catch (_: Exception) {
 		throw NativeReadCacheException("Invalid cached session timeline")
+	}
+
+	fun encodeWorkspaceState(state: NativeWorkspaceState): String {
+		val itemsArr = JSONArray()
+		for (item in state.items.take(500)) {
+			itemsArr.put(JSONObject().apply {
+				put("workspaceId", item.workspaceId)
+				put("path", item.path)
+				put("title", item.title)
+				put("sessionIds", JSONArray(item.sessionIds.take(5_000)))
+				putOptional("createdAt", item.createdAt)
+				putOptional("updatedAt", item.updatedAt)
+			})
+		}
+		val encoded = JSONObject()
+			.put("items", itemsArr)
+			.put("archivedSessionIds", JSONArray(state.archivedSessionIds.take(5_000)))
+			.put("pinnedSessionIds", JSONArray(state.pinnedSessionIds.take(1_000)))
+			.toString()
+		decodeWorkspaceState(encoded)
+		return encoded
+	}
+
+	fun decodeWorkspaceState(payload: String): NativeWorkspaceState = try {
+		requirePayloadSize(payload)
+		DshDirectWireParser.parseWorkspaceBaseline(JSONObject(payload))
+	} catch (_: Exception) {
+		throw NativeReadCacheException("Invalid cached workspace state")
 	}
 
 	private fun requirePayloadSize(payload: String) {

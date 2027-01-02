@@ -84,9 +84,25 @@ internal class NativeRoomReadCache(
 		dao.save(NativeReadCacheEntity(namespace, KIND_TIMELINE, snapshot.sessionId, payload, savedAt), MAX_CACHED_TIMELINES)
 	}
 
+	override fun loadWorkspaceState(): NativeCacheEntry<NativeWorkspaceState>? {
+		val entity = dao.read(namespace, KIND_WORKSPACES, "") ?: return null
+		return try {
+			NativeCacheEntry(NativeReadCacheCodec.decodeWorkspaceState(entity.payload), entity.savedAt)
+		} catch (_: NativeReadCacheException) {
+			dao.delete(namespace, KIND_WORKSPACES, "")
+			null
+		}
+	}
+
+	override fun saveWorkspaceState(state: NativeWorkspaceState, savedAt: Long) {
+		val payload = NativeReadCacheCodec.encodeWorkspaceState(state)
+		dao.save(NativeReadCacheEntity(namespace, KIND_WORKSPACES, "", payload, savedAt), MAX_CACHED_TIMELINES)
+	}
+
 	companion object {
 		internal const val KIND_SESSIONS = "sessions"
 		internal const val KIND_TIMELINE = "timeline"
+		internal const val KIND_WORKSPACES = "workspaces"
 		private const val MAX_CACHED_TIMELINES = 32
 	}
 }

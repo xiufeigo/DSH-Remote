@@ -18,7 +18,10 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
 sealed interface NativeAuthResult {
-	data class Success(val cookieHeader: String) : NativeAuthResult
+	data class Success(
+		val cookieHeader: String,
+		val issuedCookieHeader: String = cookieHeader,
+	) : NativeAuthResult
 	data class Failure(val code: String, val message: String) : NativeAuthResult
 }
 
@@ -33,12 +36,18 @@ internal sealed interface NativeGatewaySessionProbe {
 internal interface NativeCookieBridge {
 	fun readCookieHeader(baseUrl: HttpUrl): String
 	fun writeSetCookies(baseUrl: HttpUrl, setCookies: List<String>)
+	fun writeSetCookiesAsync(baseUrl: HttpUrl, setCookies: List<String>) = writeSetCookies(baseUrl, setCookies)
 	fun clearDeviceCookies(baseUrl: HttpUrl)
 	fun flush()
 }
 
 internal object AndroidWebKitCookieBridge : NativeCookieBridge {
+	private val cookieManagerInitialized = java.util.concurrent.atomic.AtomicBoolean(false)
+
+	fun isInitialized(): Boolean = cookieManagerInitialized.get()
+
 	override fun readCookieHeader(baseUrl: HttpUrl): String = try {
+		cookieManagerInitialized.set(true)
 		CookieManager.getInstance().getCookie(baseUrl.toString()).orEmpty()
 	} catch (_: Throwable) {
 		""
@@ -50,6 +59,7 @@ internal object AndroidWebKitCookieBridge : NativeCookieBridge {
 		val cookieUrl = baseUrl.toString()
 		if (Looper.myLooper() == Looper.getMainLooper()) {
 			try {
+				cookieManagerInitialized.set(true)
 				val cm = CookieManager.getInstance()
 				cm.setAcceptCookie(true)
 				for (raw in pendingCookies) cm.setCookie(cookieUrl, raw)
@@ -61,6 +71,7 @@ internal object AndroidWebKitCookieBridge : NativeCookieBridge {
 		val latch = CountDownLatch(pendingCookies.size)
 		val write = Runnable {
 			try {
+				cookieManagerInitialized.set(true)
 				val cm = CookieManager.getInstance()
 				cm.setAcceptCookie(true)
 				for (raw in pendingCookies) {
@@ -78,8 +89,28 @@ internal object AndroidWebKitCookieBridge : NativeCookieBridge {
 		}
 	}
 
+	override fun writeSetCookiesAsync(baseUrl: HttpUrl, setCookies: List<String>) {
+		val pendingCookies = setCookies.filter { it.isNotBlank() }
+		if (pendingCookies.isEmpty()) return
+		val cookieUrl = baseUrl.toString()
+		try {
+			Handler(Looper.getMainLooper()).post {
+				try {
+					cookieManagerInitialized.set(true)
+					val cm = CookieManager.getInstance()
+					cm.setAcceptCookie(true)
+					for (raw in pendingCookies) cm.setCookie(cookieUrl, raw, null)
+					cm.flush()
+				} catch (_: Throwable) {
+				}
+			}
+		} catch (_: Throwable) {
+		}
+	}
+
 	override fun clearDeviceCookies(baseUrl: HttpUrl) {
 		try {
+			cookieManagerInitialized.set(true)
 			val cm = CookieManager.getInstance()
 			val origin = baseUrl.toString()
 			val existing = cm.getCookie(origin).orEmpty()
@@ -93,6 +124,7 @@ internal object AndroidWebKitCookieBridge : NativeCookieBridge {
 	}
 
 	override fun flush() {
+		if (!cookieManagerInitialized.get()) return
 		try {
 			CookieManager.getInstance().flush()
 		} catch (_: Throwable) {
@@ -297,12 +329,21 @@ object NativeGatewayAuthClient {
 				if (deviceCookies.isEmpty()) {
 					return NativeAuthResult.Failure("missing-cookie", "服务器未返回设备凭据 Cookie")
 				}
-				cookieBridge.writeSetCookies(baseUrl, deviceCookies)
-				val mergedHeader = mergeDeviceCookies(cookieBridge.readCookieHeader(baseUrl), deviceCookies)
-				if (mergedHeader.isEmpty()) {
+				val issuedOnly = mergeDeviceCookies(null, deviceCookies)
+				cookieBridge.writeSetCookiesAsync(baseUrl, deviceCookies)
+				val existingForMerge = if (cookieBridge === AndroidWebKitCookieBridge && !AndroidWebKitCookieBridge.isInitialized()) {
+					""
+				} else {
+					cookieBridge.readCookieHeader(baseUrl)
+				}
+				val mergedHeader = mergeDeviceCookies(existingForMerge, deviceCookies)
+				if (mergedHeader.isEmpty() && issuedOnly.isEmpty()) {
 					return NativeAuthResult.Failure("missing-cookie", "设备凭据 Cookie 写入失败")
 				}
-				NativeAuthResult.Success(mergedHeader)
+				NativeAuthResult.Success(
+					cookieHeader = mergedHeader.ifEmpty { issuedOnly },
+					issuedCookieHeader = issuedOnly.ifEmpty { mergedHeader },
+				)
 			}
 		} catch (_: SSLException) {
 			NativeAuthResult.Failure("certificate-untrusted", "服务器证书不受信任")

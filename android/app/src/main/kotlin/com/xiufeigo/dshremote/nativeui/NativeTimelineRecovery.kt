@@ -56,7 +56,8 @@ internal fun NativeTimelineUiState.shouldResumeTimeline(tunnelRestarted: Boolean
 	if (capabilities?.sessionEvents != true) return backgroundMs >= 20_000L
 	if (!liveConnected) return true
 	// After a full WebSocket ping interval an apparently live socket may be stale.
-	// Don't interrupt active user interactions or an ongoing generation.
+	// Don't interrupt active user interactions; a "running" flag older than 2 min is likely stale too.
+	val runningProbablyStale = sessionActivity != "running" || backgroundMs >= 120_000L
 	return backgroundMs >= 20_000L && pendingQuestion == null && pendingApproval == null &&
-		pendingDangerPermission == null && !isSending && sessionActivity != "running"
+		pendingDangerPermission == null && !isSending && runningProbablyStale
 }

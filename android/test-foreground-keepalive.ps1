@@ -1,4 +1,4 @@
-# T138：「切后台回来不重连」的前台服务保活契约（JVM + 源码契约，无需设备）。
+﻿# T138：「切后台回来不重连」的前台服务保活契约（JVM + 源码契约，无需设备）。
 #
 # 症状（用户口径）：Android 端只要进后台，重新打开就提示重新连接，而且还有点慢。
 #
@@ -229,14 +229,40 @@ public final class T138ForegroundArm {
 	}
 }
 '@
+$exe = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
+$javacBin = if ($env:JAVA_HOME) { Join-Path $jdk "bin/javac$exe" } else { 'javac' }
+$javaBin = if ($env:JAVA_HOME) { Join-Path $jdk "bin/java$exe" } else { 'java' }
 $armSrc = Join-Path $out 'T138ForegroundArm.java'
 Set-Content -Path $armSrc -Value $arm -Encoding utf8NoBOM
-& "$jdk/bin/javac.exe" -encoding UTF-8 -nowarn -cp "$platform" -d "$out/classes" $armSrc 2>&1 | Out-Host
+$armCp = "$out/classes" + [IO.Path]::PathSeparator + $platform
+& $javacBin -encoding UTF-8 -nowarn -cp "$platform" -d "$out/classes" $armSrc 2>&1 | Out-Host
 if ($LASTEXITCODE -ne 0) { $failures.Add('arm 1 javac failed') }
 else {
-	& "$jdk/bin/java.exe" "-Dstdout.encoding=UTF-8" -cp "$out/classes;$platform" com.xiufeigo.dshremote.T138ForegroundArm 2>&1 | Out-Host
+	& $javaBin "-Dstdout.encoding=UTF-8" -cp $armCp com.xiufeigo.dshremote.T138ForegroundArm 2>&1 | Out-Host
 	if ($LASTEXITCODE -ne 0) { $failures.Add('arm 1 assertions failed') }
 }
+
+# ── Native 保活与网络切换重连契约 ──────────────────────────────────────────────
+Write-Host "`n-- Native 保活与网络切换重连契约 --"
+Check ($svcSrc.Contains('NATIVE_PRIMARY_ATTACHED') -and $svcSrc.Contains('NATIVE_DETAIL_ATTACHED')) `
+	'3.1 TunnelService 使用跨实例保留的 NATIVE_PRIMARY_ATTACHED / NATIVE_DETAIL_ATTACHED'
+$actionStopAt = $svcSrc.IndexOf('ACTION_STOP.equals(intent.getAction())')
+$actionStopEnd = if ($actionStopAt -ge 0) { $svcSrc.IndexOf('return START_NOT_STICKY;', $actionStopAt) } else { -1 }
+$actionStopBlock = if ($actionStopAt -ge 0 -and $actionStopEnd -gt $actionStopAt) { $svcSrc.Substring($actionStopAt, $actionStopEnd - $actionStopAt) } else { '' }
+Check ($actionStopBlock.Contains('NATIVE_PRIMARY_ATTACHED.set(false)') -and $actionStopBlock.Contains('NATIVE_DETAIL_ATTACHED.set(false)')) `
+	'3.2 ACTION_STOP 清空原生保活标志'
+$netAt = $svcSrc.IndexOf('private void networkChanged()')
+$netBlock = $null
+if ($netAt -ge 0) {
+	$open = $svcSrc.IndexOf('{', $netAt); $depth = 0
+	for ($i = $open; $i -lt $svcSrc.Length; $i++) {
+		$c = $svcSrc[$i]
+		if ($c -eq '{') { $depth++ }
+		elseif ($c -eq '}') { $depth--; if ($depth -eq 0) { $netBlock = $svcSrc.Substring($netAt, $i - $netAt + 1); break } }
+	}
+}
+Check ($null -ne $netBlock -and $netBlock.Contains('restartNow()')) `
+	'3.3 TunnelService.networkChanged 在切回在线网络时重启活跃 frpc'
 
 # ── 判据顺序必须与生产源码一致（防止臂 1 变成"自己跟自己玩"）────────────────────
 Write-Host "`n-- 判据顺序与生产源码同构 --"

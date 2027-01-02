@@ -204,6 +204,7 @@ interface NativeSessionApi {
 	suspend fun loadPluginUiCatalog(
 		cachedFragments: Map<String, NativePluginUiCatalog> = emptyMap(),
 	): Pair<NativePluginUiCatalog, Map<String, NativePluginUiCatalog>> = NativePluginUiCatalog() to cachedFragments
+	fun evictIdleConnections() {}
 	fun close() {}
 }
 
@@ -253,6 +254,7 @@ interface NativeTimelineApi {
 	suspend fun answerApproval(request: NativeApprovalRequest, decision: String): NativeInteractionReceipt
 	suspend fun answerQuestions(request: NativeQuestionRequest, answers: List<NativeQuestionAnswer>): NativeInteractionReceipt
 	fun streamEvents(sessionId: String): Flow<NativeTimelineEvent>
+	fun evictIdleConnections() {}
 	fun close() {}
 }
 
@@ -1002,6 +1004,12 @@ class OkHttpNativeSessionApi(
 			}
 		}
 		return out.readByteArray()
+	}
+
+	override fun evictIdleConnections() {
+		client.dispatcher.executorService.execute {
+			client.connectionPool.evictAll()
+		}
 	}
 
 	override fun close() {

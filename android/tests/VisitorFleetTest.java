@@ -20,6 +20,7 @@ public final class VisitorFleetTest {
 		duplicateNameGetsSuffix();
 		duplicatePortReassigned();
 		stickyScopeSameFrpsStaysStable();
+		perVisitorStickyIsolationAndPersistence();
 		if (!failures.isEmpty()) {
 			for (String failure : failures) System.out.println("FAIL " + failure);
 			throw new AssertionError(failures.size() + " failed, " + passed + " passed");
@@ -133,6 +134,41 @@ public final class VisitorFleetTest {
 		String singleA = VisitorFleet.stickyScopeKey(profiles, "a", false);
 		String singleB = VisitorFleet.stickyScopeKey(profiles, "b", false);
 		check(!singleA.equals(singleB), "single 模式下按单机与策略隔离 stickyScopeKey");
+	}
+
+	private static void perVisitorStickyIsolationAndPersistence() {
+		TunnelPath.resetStickyForTest();
+		TunnelPath.reset(VisitorConfig.STRATEGY_P2P);
+		TunnelPath.noteStickyContext("wlan0=[192.168.5.15/24];|fleet:vps|p2p");
+		TunnelPath.observe("[pc-b-visitor] open tunnel error: context deadline exceeded");
+		TunnelPath.observe("[pc-b-visitor] open tunnel error: context deadline exceeded");
+		TunnelPath.observe("[pc-a-visitor] establishing nat hole connection successful, sid [s1], remoteAddr [1.2.3.4:5]");
+		java.util.Set<String> stuck = TunnelPath.stickyVisitors();
+		check(stuck.contains("pc-b-visitor"), "慢机 pc-b-visitor 仍保持粘住中转");
+		check(!stuck.contains("pc-a-visitor"), "打洞成功的 pc-a-visitor 不进入粘住集合");
+
+		ProfileStore.Profile a = machine("a", "vps.example", "pc-a", 16226);
+		ProfileStore.Profile b = machine("b", "vps.example", "pc-b", 16227);
+		String toml = VisitorFleet.buildSameFrps(list(a, b), "b", false, stuck).get(0).toml;
+		int aIdx = toml.indexOf("name = \"pc-a-visitor\"");
+		int bIdx = toml.indexOf("name = \"pc-b-stcp-visitor\"");
+		check(aIdx >= 0 && toml.contains("type = \"xtcp\""), "兄弟机 pc-a 保留 xtcp 打洞能力");
+		check(bIdx >= 0 && !toml.contains("name = \"pc-b-visitor\""), "粘住的 pc-b 直接渲染纯 stcp，0 打洞超时等待");
+
+		long now = 1_800_000_000_000L;
+		String net = "wlan0=[192.168.5.15/24];";
+		String frps = VisitorFleet.frpsKey(b);
+		String raw = TunnelPath.updatePersistedStickyVisitors("", net, frps, "pc-b-visitor", true, now);
+		check(TunnelPath.loadPersistedStickyVisitors(raw, net, frps, now + 1_000L).contains("pc-b-visitor"),
+			"持久化粘性记录在 TTL 内可读回");
+		check(TunnelPath.loadPersistedStickyVisitors(raw, "rmnet0=[10.0.0.2/24];", frps, now + 1_000L).isEmpty(),
+			"切换网络后不会误读旧网络的持久化粘性记录");
+		check(TunnelPath.loadPersistedStickyVisitors(raw, net, frps, now + TunnelPath.STICKY_PERSIST_TTL_MS + 1L).isEmpty(),
+			"超出 6h TTL 后自动过期以重试打洞");
+		String cleared = TunnelPath.clearPersistedForFrps(raw, frps);
+		check(TunnelPath.loadPersistedStickyVisitors(cleared, net, frps, now + 1_000L).isEmpty(),
+			"手动切换策略清理对应 frps 的持久化记录");
+		TunnelPath.resetStickyForTest();
 	}
 
 	private static ProfileStore.Profile machine(String id, String host, String tunnel, int port) {

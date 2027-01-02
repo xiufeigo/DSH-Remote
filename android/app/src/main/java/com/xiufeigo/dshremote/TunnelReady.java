@@ -42,6 +42,8 @@ public final class TunnelReady {
 	 */
 	private static final String[] READY_KEYWORDS = {
 		"start proxy success",
+		"start visitor success",
+		"visitor added:",
 		"login to server success"
 	};
 
@@ -70,6 +72,20 @@ public final class TunnelReady {
 		String lower = line.toLowerCase(Locale.US);
 		for (String keyword : READY_KEYWORDS) {
 			if (lower.contains(keyword)) return keyword;
+		}
+		return null;
+	}
+
+	/** 识别 frpc 访客监听就绪/失活状态迁移；返回 null 表示该行不影响当前状态。 */
+	public static Boolean observeVisitorListeningTransition(String line) {
+		if (line == null) return null;
+		String lower = line.toLowerCase(Locale.US);
+		if (lower.contains("visitor added:") || lower.contains("start proxy success")) return Boolean.TRUE;
+		if (lower.contains("heartbeat timeout")
+			|| lower.contains("try to connect to server")
+			|| lower.contains("listener closed")
+			|| lower.contains("login to server failed")) {
+			return Boolean.FALSE;
 		}
 		return null;
 	}

@@ -2650,14 +2650,15 @@ internal fun effortFlowX(phase: Float, offset: Float, width: Float, height: Floa
 internal fun effortBubbleY(phase: Float, offset: Float, baseline: Float): Float =
 	0.5f + (baseline - 0.5f) * 0.72f + 0.16f * sin(phase * 6.0 * PI + offset).toFloat()
 
-private data class EffortStar(
+internal data class EffortStar(
 	val xFrac: Float,
 	val yFrac: Float,
 	val radiusDp: Float,
 	val phase: Float,
 )
 
-private val ultraEffortStars: List<EffortStar> = listOf(
+internal val ultraEffortStars: List<EffortStar> = listOf(
+	EffortStar(0.025f, 0.66f, 1.1f, 2.2f),
 	EffortStar(0.06f, 0.28f, 1.3f, 0.1f),
 	EffortStar(0.11f, 0.68f, 1.8f, 1.4f),
 	EffortStar(0.16f, 0.38f, 1.0f, 2.7f),
@@ -2673,6 +2674,9 @@ private val ultraEffortStars: List<EffortStar> = listOf(
 	EffortStar(0.76f, 0.70f, 1.2f, 4.0f),
 	EffortStar(0.81f, 0.30f, 1.4f, 2.8f),
 	EffortStar(0.87f, 0.56f, 1.0f, 0.4f),
+	EffortStar(0.91f, 0.26f, 1.5f, 3.6f),
+	EffortStar(0.95f, 0.72f, 1.2f, 1.7f),
+	EffortStar(0.99f, 0.44f, 1.7f, 4.9f),
 	EffortStar(0.14f, 0.80f, 1.1f, 5.5f),
 	EffortStar(0.44f, 0.52f, 0.9f, 3.4f),
 	EffortStar(0.67f, 0.20f, 1.2f, 4.8f),

@@ -590,3 +590,53 @@ test("Android 原生端：响应式服务器列表、精确保存 ID 与 CI 单�
 		".github/workflows/android.yml 必须执行 Gradle :app:testDebugUnitTest 单测门禁",
 	);
 });
+
+test("Android 原生端：空闲断连自动修复、唤醒刷新与前台保活 CI 门禁", async () => {
+	const { readFileSync } = await import("node:fs");
+	const { join, dirname } = await import("node:path");
+	const { fileURLToPath } = await import("node:url");
+	const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+	const sessionsActivity = readFileSync(
+		join(repoRoot, "android/app/src/main/kotlin/com/xiufeigo/dshremote/nativeui/NativeSessionsActivity.kt"),
+		"utf8",
+	);
+	const detailActivity = readFileSync(
+		join(repoRoot, "android/app/src/main/kotlin/com/xiufeigo/dshremote/nativeui/NativeSessionDetailActivity.kt"),
+		"utf8",
+	);
+	const cacheSessionScript = readFileSync(
+		join(repoRoot, "android/test-cache-session.ps1"),
+		"utf8",
+	);
+
+	assert.match(
+		sessionsActivity,
+		/resumeSessions\(restarted,\s*backgroundMs\)/,
+		"NativeSessionsActivity 必须把 backgroundMs 传给 resumeSessions 以在长后台唤醒后刷新",
+	);
+	assert.match(
+		sessionsActivity,
+		/onRequestTunnelRepair\s*=/,
+		"NativeSessionsActivity 必须向 ViewModel 注入 onRequestTunnelRepair",
+	);
+	assert.match(
+		detailActivity,
+		/onRequestTunnelRepair\s*=/,
+		"NativeSessionDetailActivity 必须向 NativeTimelineViewModel 注入 onRequestTunnelRepair",
+	);
+	assert.match(
+		detailActivity,
+		/setNativeDetailAttached\(true\)/,
+		"NativeSessionDetailActivity 必须独立持有前台保活标记",
+	);
+	assert.match(
+		cacheSessionScript,
+		/TunnelReadyTest/,
+		"android/test-cache-session.ps1 必须运行 TunnelReadyTest",
+	);
+	assert.match(
+		cacheSessionScript,
+		/test-foreground-keepalive\.ps1/,
+		"android/test-cache-session.ps1 必须运行 test-foreground-keepalive.ps1",
+	);
+});

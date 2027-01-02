@@ -5,8 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewModelScope as lifecycleViewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -92,29 +93,23 @@ class NativeSessionsViewModel(
 	private val accountCache: NativeAccountSnapshotCache? = null,
 	private val accountCacheNamespace: String? = null,
 	private val pluginUiCache: NativePluginUiExtensionCache? = null,
+	startPaused: Boolean = false,
+	private val onRequestTunnelRepair: (suspend () -> Boolean)? = null,
+	private val autoReconnectBaseDelayMs: Long = 2_000L,
+	private val injectedScope: CoroutineScope? = null,
 ) : ViewModel() {
-	private val initialCachedAccount = if (accountCache != null && !accountCacheNamespace.isNullOrBlank()) {
-		accountCache.load(accountCacheNamespace)
-	} else {
-		null
-	}
-	private val initialCachedPluginCatalog = if (pluginUiCache != null && !accountCacheNamespace.isNullOrBlank()) {
-		pluginUiCache.loadServerCatalog(accountCacheNamespace) ?: NativePluginUiCatalog()
-	} else {
-		NativePluginUiCatalog()
-	}
-	private val mutableState = MutableStateFlow(
-		NativeSessionsUiState(
-			isLoading = true,
-			accountState = initialCachedAccount?.state,
-			accountProfile = initialCachedAccount?.profile,
-			accountBalance = initialCachedAccount?.balance,
-			pluginUiCatalog = initialCachedPluginCatalog,
-		),
-	)
+	private val viewModelScope: CoroutineScope
+		get() = injectedScope ?: lifecycleViewModelScope
+	@Volatile
+	private var networkPaused: Boolean = startPaused
+	@Volatile
+	private var hadInitialCachedAccount: Boolean = false
+	private val mutableState = MutableStateFlow(NativeSessionsUiState(isLoading = true))
 	val state: StateFlow<NativeSessionsUiState> = mutableState.asStateFlow()
 	private var generation = 0L
 	private var refreshJob: Job? = null
+	private var autoReconnectJob: Job? = null
+	private var consecutiveRefreshFailures = 0
 	private var createJob: Job? = null
 	private var directoryJob: Job? = null
 	private var workspaceStreamJob: Job? = null
@@ -126,41 +121,82 @@ class NativeSessionsViewModel(
 
 	init {
 		viewModelScope.launch {
-			val cached = withContext(Dispatchers.IO) {
-				try {
+			val ns = accountCacheNamespace
+			val (cachedSessions, cachedWorkspaces, cachedAccount, cachedPluginCatalog) = withContext(Dispatchers.IO) {
+				val sessions = try {
 					readCache?.loadSessions()
 				} catch (_: Exception) {
 					null
 				}
+				val workspaces = try {
+					readCache?.loadWorkspaceState()
+				} catch (_: Exception) {
+					null
+				}
+				val account = try {
+					if (accountCache != null && !ns.isNullOrBlank()) accountCache.load(ns) else null
+				} catch (_: Exception) {
+					null
+				}
+				val pluginCatalog = try {
+					if (pluginUiCache != null && !ns.isNullOrBlank()) pluginUiCache.loadServerCatalog(ns) else null
+				} catch (_: Exception) {
+					null
+				}
+				CachedStartupBundle(sessions, workspaces, account, pluginCatalog)
 			}
-			if (cached != null && generation == 0L) {
-				mutableState.update {
-					it.copy(
-						isLoading = false,
-						snapshot = NativeSessionSnapshot(nativeCachedReadOnlyHello(), cached.value),
-						showingCachedReadModel = true,
-						readModelCachedAt = cached.savedAt,
+			hadInitialCachedAccount = cachedAccount != null
+			if (cachedSessions != null || cachedWorkspaces != null || cachedAccount != null || cachedPluginCatalog != null) {
+				mutableState.update { current ->
+					current.copy(
+						isLoading = if (current.snapshot == null && cachedSessions != null) false else current.isLoading,
+						snapshot = current.snapshot ?: cachedSessions?.let { NativeSessionSnapshot(nativeCachedReadOnlyHello(), it.value) },
+						workspaceState = if (!current.workspaceState.ready && current.workspaceState.items.isEmpty() && cachedWorkspaces != null) {
+							cachedWorkspaces.value
+						} else {
+							current.workspaceState
+						},
+						showingCachedReadModel = if (current.snapshot == null && cachedSessions != null) true else current.showingCachedReadModel,
+						readModelCachedAt = if (current.snapshot == null && cachedSessions != null) cachedSessions.savedAt else current.readModelCachedAt,
+						accountState = current.accountState ?: cachedAccount?.state,
+						accountProfile = current.accountProfile ?: cachedAccount?.profile,
+						accountBalance = current.accountBalance ?: cachedAccount?.balance,
+						pluginUiCatalog = if (current.pluginUiCatalog.isEmpty() && cachedPluginCatalog != null) {
+							cachedPluginCatalog
+						} else {
+							current.pluginUiCatalog
+						},
 					)
 				}
 			}
-			if (generation == 0L) refresh()
+			if (!networkPaused && generation == 0L) refresh()
 		}
 	}
 
-	internal fun resumeSessions(tunnelRestarted: Boolean) {
+	internal fun onTransportReady() {
+		if (!networkPaused) return
+		networkPaused = false
+		if (generation == 0L) refresh()
+	}
+
+	internal fun resumeSessions(tunnelRestarted: Boolean, backgroundMs: Long = 0L) {
 		val current = state.value
 		if (nativeConnectionIssue(current.errorCode)?.stopsAutomaticReconnect == true) return
-		if (tunnelRestarted) {
+		val staleAfterBackground = backgroundMs >= 20_000L
+		if (tunnelRestarted || staleAfterBackground) {
+			api.evictIdleConnections()
 			workspaceStreamJob?.cancel()
 			sessionEventsJob?.cancel()
 			workspaceStreamJob = null
 			sessionEventsJob = null
 		}
-		if (tunnelRestarted || current.errorCode != null || current.showingCachedReadModel) refresh()
+		if (tunnelRestarted || staleAfterBackground || current.errorCode != null || current.showingCachedReadModel) refresh()
 	}
 
 	fun refresh() {
 		val currentGeneration = ++generation
+		autoReconnectJob?.cancel()
+		autoReconnectJob = null
 		refreshJob?.cancel()
 		refreshJob = viewModelScope.launch {
 			mutableState.update { current ->
@@ -171,19 +207,21 @@ class NativeSessionsViewModel(
 					errorMessage = null,
 				)
 			}
-			if (mutableState.value.accountState == null || initialCachedAccount != null) {
-				refreshAccount()
-			}
-			if (mutableState.value.heroControls == null) {
-				loadHeroControls()
-			}
-			if (mutableState.value.agentPresetRoster == null) {
-				loadAgentPresets()
-			}
-			refreshPluginUiCatalog()
+			// Run workspace/follow WebSocket in parallel with POST /api/session/list (single-wave cold load).
+			ensureWorkspaceStream()
 			try {
-				val snapshot = api.loadSnapshot()
+				val snapshot = try {
+					api.loadSnapshot()
+				} catch (error: NativeApiException) {
+					if (error.code != "network-unavailable" && error.code != "timeout") throw error
+					api.evictIdleConnections()
+					runCatching { onRequestTunnelRepair?.invoke() }
+					kotlinx.coroutines.delay(250L)
+					if (generation != currentGeneration) return@launch
+					api.loadSnapshot()
+				}
 				if (generation != currentGeneration) return@launch
+				consecutiveRefreshFailures = 0
 				withContext(Dispatchers.IO) {
 					try {
 						readCache?.saveSessions(snapshot.sessions, System.currentTimeMillis())
@@ -202,26 +240,62 @@ class NativeSessionsViewModel(
 					)
 				}
 				if (snapshot.hello.sessionEvents) {
-					ensureWorkspaceStream()
 					ensureSessionListStream()
 				} else {
+					workspaceStreamJob?.cancel()
+					workspaceStreamJob = null
 					mutableState.update { current ->
 						current.copy(workspaceState = current.workspaceState.copy(ready = true))
 					}
 				}
+				// Secondary metadata runs after first paint so it reuses the warm HTTP/1.1 connection pool.
+				if (mutableState.value.accountState == null || hadInitialCachedAccount) {
+					refreshAccount()
+				}
+				if (mutableState.value.heroControls == null) {
+					loadHeroControls()
+				}
+				if (mutableState.value.agentPresetRoster == null) {
+					loadAgentPresets()
+				}
+				refreshPluginUiCatalog()
 			} catch (error: CancellationException) {
 				throw error
 			} catch (error: Exception) {
 				if (generation != currentGeneration) return@launch
 				val apiError = error as? NativeApiException
+				val code = apiError?.code ?: "internal-error"
+				consecutiveRefreshFailures += 1
 				mutableState.update { current ->
 					current.copy(
 						isLoading = false,
 						isRefreshing = false,
-						errorCode = apiError?.code ?: "internal-error",
+						errorCode = code,
 						errorMessage = apiError?.message ?: "无法加载会话列表",
 					)
 				}
+				if (nativeConnectionIssue(code)?.stopsAutomaticReconnect != true &&
+					code != "upstream-rpc-unavailable" &&
+					code != "http-404"
+				) {
+					scheduleAutoReconnect()
+				}
+			}
+		}
+	}
+
+	private fun scheduleAutoReconnect() {
+		if (autoReconnectJob?.isActive == true) return
+		val exponent = (consecutiveRefreshFailures - 1).coerceIn(0, 3)
+		val delayMs = (autoReconnectBaseDelayMs * (1L shl exponent)).coerceAtMost(15_000L)
+		autoReconnectJob = viewModelScope.launch {
+			kotlinx.coroutines.delay(delayMs)
+			val curErr = mutableState.value.errorCode
+			if (curErr == null || nativeConnectionIssue(curErr)?.stopsAutomaticReconnect == true) return@launch
+			api.evictIdleConnections()
+			runCatching { onRequestTunnelRepair?.invoke() }
+			if (refreshJob?.isActive != true) {
+				refresh()
 			}
 		}
 	}
@@ -234,8 +308,24 @@ class NativeSessionsViewModel(
 				try {
 					api.streamWorkspaces().collect { event ->
 						failures = 0
+						var nextWs: NativeWorkspaceState? = null
 						mutableState.update { current ->
-							current.copy(workspaceState = reduceWorkspaceState(current.workspaceState, event))
+							val reduced = reduceWorkspaceState(current.workspaceState, event)
+							nextWs = reduced
+							current.copy(workspaceState = reduced)
+						}
+						val toSave = nextWs
+						if (toSave != null && toSave.ready) {
+							viewModelScope.launch(Dispatchers.IO) {
+								try {
+									readCache?.saveWorkspaceState(toSave, System.currentTimeMillis())
+								} catch (_: Exception) {
+								}
+							}
+						}
+						val err = mutableState.value.errorCode
+						if ((err == "network-unavailable" || err == "timeout") && refreshJob?.isActive != true) {
+							refresh()
 						}
 					}
 				} catch (error: CancellationException) {
@@ -250,8 +340,10 @@ class NativeSessionsViewModel(
 					if (failures >= 3 && !mutableState.value.workspaceState.ready) {
 						mutableState.update { it.copy(workspaceState = it.workspaceState.copy(ready = true)) }
 					}
+					api.evictIdleConnections()
+					runCatching { onRequestTunnelRepair?.invoke() }
 				}
-				kotlinx.coroutines.delay(2_000L)
+				kotlinx.coroutines.delay(autoReconnectBaseDelayMs)
 			}
 		}
 	}
@@ -1122,6 +1214,7 @@ class NativeSessionsViewModel(
 
 	override fun onCleared() {
 		refreshJob?.cancel()
+		autoReconnectJob?.cancel()
 		createJob?.cancel()
 		directoryJob?.cancel()
 		workspaceStreamJob?.cancel()
@@ -1139,3 +1232,10 @@ class NativeSessionsViewModel(
 		private const val MAX_CREATE_CWD_LENGTH = 4_096
 	}
 }
+
+private data class CachedStartupBundle(
+	val sessions: NativeCacheEntry<List<NativeSessionSummary>>?,
+	val workspaces: NativeCacheEntry<NativeWorkspaceState>?,
+	val account: CachedAccountSnapshot?,
+	val pluginCatalog: NativePluginUiCatalog?,
+)

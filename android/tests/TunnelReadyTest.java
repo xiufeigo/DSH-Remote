@@ -68,6 +68,26 @@ public class TunnelReadyTest {
         check(TunnelReady.waitingLabel(-1).equals("正在等待隧道就绪…（0s / 最多 20s）"),
             "negative elapsed is clamped");
 
+        // ⑤ 访客监听健康状态迁移：就绪置 true，心跳超时/监听关闭/重连置 false
+        check(Boolean.TRUE.equals(TunnelReady.observeVisitorListeningTransition(
+            "2027-01-02 17:18:28.819 [I] [visitor/visitor_manager.go:172] visitor added: [bigfatdog-stcp-visitor]")),
+            "visitor added sets listening true");
+        check(Boolean.FALSE.equals(TunnelReady.observeVisitorListeningTransition(
+            "[W] [client/control.go:266] [59525d1c84f1f6e3] heartbeat timeout")),
+            "heartbeat timeout resets listening false");
+        check(Boolean.FALSE.equals(TunnelReady.observeVisitorListeningTransition(
+            "[W] [visitor/xtcp.go:96] [xiufeigo-visitor] xtcp local listener closed")),
+            "xtcp local listener closed resets listening false");
+        check(Boolean.FALSE.equals(TunnelReady.observeVisitorListeningTransition(
+            "[W] [visitor/stcp.go:71] [bigfatdog-stcp-visitor] stcp internal listener closed")),
+            "stcp internal listener closed resets listening false");
+        check(Boolean.FALSE.equals(TunnelReady.observeVisitorListeningTransition(
+            "[I] [client/service.go:295] try to connect to server...")),
+            "try to connect resets listening false");
+        check(TunnelReady.observeVisitorListeningTransition(
+            "establishing nat hole connection successful") == null,
+            "nat hole success alone leaves listening unchanged");
+
         System.out.println("TunnelReady tests passed: " + checks);
     }
 }

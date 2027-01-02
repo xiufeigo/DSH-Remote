@@ -17,14 +17,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import com.xiufeigo.dshremote.BuildConfig
 import com.xiufeigo.dshremote.MainActivity
+import com.xiufeigo.dshremote.ProfileStore
+import com.xiufeigo.dshremote.TunnelReady
+import com.xiufeigo.dshremote.TunnelService
 import com.xiufeigo.dshremote.designsystem.DshTheme
 import com.xiufeigo.dshremote.glassspike.GlassMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class NativeSessionDetailActivity : ComponentActivity() {
 	private var pausedAt: Long? = null
+	private val initialStopGen: Int by lazy { TunnelService.userStopGeneration() }
+	private var lastDetailRepairKickMs = 0L
 	internal var rightShortcuts: NativeRightActions? = null
 
 	override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
@@ -115,6 +125,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 			return
 		}
 		nativeGatewayUrl = config.baseUrl.toString()
+		TunnelService.setNativeDetailAttached(true)
 		val viewModel = ViewModelProvider(
 			this,
 			NativeTimelineViewModelFactory(
@@ -123,6 +134,7 @@ class NativeSessionDetailActivity : ComponentActivity() {
 				sessionId,
 				NativeComposerStore(File(File(filesDir, "native-composer"), config.storageNamespace())),
 				initialRunning = initialRunning,
+				onRequestTunnelRepair = ::repairActiveTunnelFromDetail,
 			),
 		).get(NativeTimelineViewModel::class.java)
 		nativeViewModel = viewModel
@@ -152,7 +164,12 @@ class NativeSessionDetailActivity : ComponentActivity() {
 					state = state,
 					appearance = appearanceSettings.copy(glassMode = effectiveGlassMode),
 					onBack = ::openSessionList,
-					onRefresh = viewModel::refresh,
+					onRefresh = {
+						lifecycleScope.launch {
+							repairActiveTunnelFromDetail()
+							viewModel.refresh()
+						}
+					},
 					onOpenWebView = ::openWebView,
 					onToggleWorkspaceFiles = viewModel::toggleWorkspaceFiles,
 					onToggleTimelineDock = viewModel::toggleTimelineDock,
@@ -197,9 +214,55 @@ class NativeSessionDetailActivity : ComponentActivity() {
 		super.onResume()
 		if (::appearancePreferences.isInitialized) appearancePreferences.snapshot()
 		streamNotificationsAllowed = true
+		TunnelService.setNativeDetailAttached(true)
 		nativeViewModel?.onNotificationForeground()
-		pausedAt?.let { nativeViewModel?.resumeTimeline(false, SystemClock.elapsedRealtime() - it) }
+		val previousPause = pausedAt ?: return
 		pausedAt = null
+		val elapsed = SystemClock.elapsedRealtime() - previousPause
+		lifecycleScope.launch {
+			val restarted = repairActiveTunnelFromDetail()
+			nativeViewModel?.resumeTimeline(restarted, elapsed)
+		}
+	}
+
+	override fun onDestroy() {
+		TunnelService.setNativeDetailAttached(false)
+		super.onDestroy()
+	}
+
+	private suspend fun repairActiveTunnelFromDetail(): Boolean {
+		val prefs = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE)
+		val active = ProfileStore.getActive(prefs) ?: return false
+		if (!active.isValid || ProfileStore.tunnelUnavailable(active)) return false
+		if (TunnelService.userStopGeneration() != initialStopGen) return false
+		val healthy = TunnelService.isRunning() && TunnelService.isAnyFleetVisitorListening()
+		val now = System.currentTimeMillis()
+		if (healthy && now - lastDetailRepairKickMs < 15_000L) return false
+		lastDetailRepairKickMs = now
+		val token = TunnelService.issueSyncToken()
+		val svc = Intent(this, TunnelService::class.java).apply {
+			action = TunnelService.ACTION_SYNC
+			putExtra(
+				TunnelService.EXTRA_FLEET_SCOPE,
+				if (ProfileStore.preconnectSameFrps(prefs)) TunnelService.SCOPE_SAME_FRPS else TunnelService.SCOPE_ACTIVE,
+			)
+			putExtra(TunnelService.EXTRA_SYNC_TOKEN, token)
+			putExtra(TunnelService.EXTRA_REPAIR_UNHEALTHY, true)
+		}
+		try {
+			if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(svc)
+			else startService(svc)
+		} catch (_: Exception) {
+			return false
+		}
+		if (token > 0) withContext(Dispatchers.IO) { TunnelService.awaitSync(token, 5_000L) }
+		val deadline = System.currentTimeMillis() + 8_000L
+		var attempts = 0
+		while (System.currentTimeMillis() < deadline) {
+			if (TunnelService.isRunning() && TunnelService.isAnyFleetVisitorListening()) return true
+			delay(TunnelReady.nextDelayMs(++attempts).toLong())
+		}
+		return TunnelService.isRunning() && TunnelService.isAnyFleetVisitorListening()
 	}
 
 	override fun onPause() {
@@ -308,6 +371,7 @@ internal class NativeTimelineViewModelFactory(
 	private val sessionId: String,
 	private val composerStore: NativeComposerStore,
 	private val initialRunning: Boolean = false,
+	private val onRequestTunnelRepair: (suspend () -> Boolean)? = null,
 ) : ViewModelProvider.Factory {
 	override fun <T : ViewModel> create(modelClass: Class<T>): T {
 		require(modelClass.isAssignableFrom(NativeTimelineViewModel::class.java)) { "Unknown ViewModel type" }
@@ -319,6 +383,7 @@ internal class NativeTimelineViewModelFactory(
 			NativeNotificationController(context, sessionId),
 			NativeReadCacheProvider.forConnection(context, config.storageNamespace()),
 			initialRunning = initialRunning,
+			onRequestTunnelRepair = onRequestTunnelRepair,
 		) as T
 	}
 }

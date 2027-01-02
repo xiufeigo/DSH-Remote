@@ -145,6 +145,34 @@ class NativeReadCacheTest {
 		assertNull(decoded.messages.first().requestId)
 	}
 
+	@Test
+	fun `workspace cache round trips items archived pinned and rejects corrupt payloads`() {
+		val state = NativeWorkspaceState(
+			items = listOf(
+				NativeWorkspaceView(
+					workspaceId = "ws-1",
+					path = "/work/dsh",
+					title = "DSH-Remote",
+					sessionIds = listOf("s-1", "s-2"),
+					createdAt = "2027-01-01T00:00:00.000Z",
+					updatedAt = "2027-01-02T00:00:00.000Z",
+				),
+			),
+			archivedSessionIds = setOf("s-old"),
+			pinnedSessionIds = listOf("s-1"),
+			ready = false,
+		)
+		val encoded = NativeReadCacheCodec.encodeWorkspaceState(state)
+		val decoded = NativeReadCacheCodec.decodeWorkspaceState(encoded)
+		assertTrue(decoded.ready)
+		assertEquals(state.items, decoded.items)
+		assertEquals(state.archivedSessionIds, decoded.archivedSessionIds)
+		assertEquals(state.pinnedSessionIds, decoded.pinnedSessionIds)
+		assertThrows(NativeReadCacheException::class.java) {
+			NativeReadCacheCodec.decodeWorkspaceState("not-json")
+		}
+	}
+
 	private fun message(seq: Long) = NativeTimelineMessage(
 		id = "message-$seq",
 		seq = seq,

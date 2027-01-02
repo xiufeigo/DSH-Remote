@@ -43,6 +43,7 @@ public class FrpcManager {
 	private final String confName;
 	private ChildProcess process;
 	private volatile boolean stopping = false;
+	private volatile boolean visitorsListening = false;
 	private volatile int startEpoch = 0;
 	private Thread watcher;
 	private volatile long backoffMs = 1000;
@@ -76,6 +77,10 @@ public class FrpcManager {
 		return binFile.exists() && binFile.canExecute();
 	}
 
+	public boolean isVisitorsListening() {
+		return visitorsListening && !stopping && isProcessAlive(process);
+	}
+
 	public synchronized void start(final VisitorConfig cfg) {
 		managedSource = null;
 		launchToml(cfg.toToml(), cfg.effectiveStrategy(), cfg, true);
@@ -100,6 +105,15 @@ public class FrpcManager {
 		return toml != null && toml.equals(launchedToml) && !stopping && isProcessAlive(process);
 	}
 
+	/** 立即重启当前受管 frpc 子进程并重置退避（用于网络切换或上游失联自愈）。 */
+	public synchronized void restartNow() {
+		if (stopping || managedSource == null) return;
+		String toml = managedSource.toml();
+		String strategy = managedSource.strategy();
+		if (toml == null || toml.isEmpty()) return;
+		launchToml(toml, strategy, null, true);
+	}
+
 	/**
 	 * 同一份 toml 的崩溃退避还挂在这个对象上（进程还在，或看门狗还在睡）。
 	 * 同步访客集时不要换一个新的 FrpcManager，否则退避会被清成 1 秒。
@@ -115,6 +129,7 @@ public class FrpcManager {
 		stopLocked();
 		if (resetBackoff || alive >= 60_000L) backoffMs = 1000L;
 		stopping = false;
+		visitorsListening = false;
 		final int epoch = startEpoch;
 		launchedToml = toml;
 		if (!binaryAvailable()) {
@@ -162,6 +177,13 @@ public class FrpcManager {
 					// （打洞成功 / 5s 超时回退），所以每一行都喂给判定器；
 					// 它只认那两条原文，其余行原样忽略，绝不放行任何连接。
 					TunnelPath.observe(line);
+					Boolean listeningTransition = TunnelReady.observeVisitorListeningTransition(line);
+					if (Boolean.TRUE.equals(listeningTransition)) {
+						visitorsListening = true;
+						notifyReady();
+					} else if (Boolean.FALSE.equals(listeningTransition)) {
+						visitorsListening = false;
+					}
 					if (!signaled && TunnelReady.isReadyLine(line)) {
 						signaled = true;
 						log("frpc 就绪信号：" + TunnelReady.readyKeywordOf(line)
@@ -263,6 +285,7 @@ public class FrpcManager {
 
 	private void stopLocked() {
 		stopping = true;
+		visitorsListening = false;
 		startEpoch += 1;
 		Thread w = watcher;
 		watcher = null;

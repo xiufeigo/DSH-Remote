@@ -303,6 +303,81 @@ class NativeServerSwitchingAndManagerTest {
 		)
 	}
 
+	@Test
+	fun `cold start fast path skips cookie bridge and login probe and recovers on cert rotation`() = runBlocking {
+		gatewayA = startMockGateway(
+			port = findFreeFleetPort(16310),
+			cookieName = "dr_device_fastpath1",
+			visitorSecret = "secret-fast",
+			sessionId = "session-fast-A",
+			pairOnly = false,
+		)
+		val profileA = makeTunnelProfile("fast-a", "快启动机", "frps.shared.example", gatewayA.port, "secret-fast", gatewayA.fingerprintSha256)
+		ProfileStore.saveAll(prefs, listOf(profileA))
+
+		// First launch: slow path authenticates and mirrors cookie + pin into prefs.
+		controller.connectProfile(profileA)
+		val firstReady = awaitReady()
+		assertEquals(listOf("session-fast-A"), DshDirectSessionApi(firstReady.config).loadSnapshot().sessions.map { it.id })
+		assertEquals(1, gatewayA.loginHits.get())
+		val loginProbeHitsBefore = gatewayA.loginProbeHits.get()
+
+		// Second controller over same prefs simulates cold process restart with zero Chromium CookieManager reads.
+		val readCount = AtomicInteger(0)
+		val countingCookies = object : NativeCookieBridge {
+			override fun readCookieHeader(baseUrl: HttpUrl): String {
+				readCount.incrementAndGet()
+				return ""
+			}
+			override fun writeSetCookies(baseUrl: HttpUrl, setCookies: List<String>) {}
+			override fun clearDeviceCookies(baseUrl: HttpUrl) {}
+			override fun flush() {}
+		}
+		val coldController = NativeConnectionController(
+			appContext = null,
+			prefs = prefs,
+			mainDispatcher = mainDispatcher,
+			ioDispatcher = ioDispatcher,
+			cookieBridge = countingCookies,
+			tunnelBridge = tunnelBridge,
+		)
+		try {
+			coldController.connectProfile(profileA)
+			val initialState = coldController.state.value
+			assertTrue(
+				"Cold start must immediately expose previewConfig on Connecting or jump straight to Ready, got $initialState",
+				(initialState is NativeConnectionUiState.Connecting && initialState.previewConfig != null) ||
+					initialState is NativeConnectionUiState.Ready,
+			)
+			val coldReady = withTimeout(10_000L) {
+				val term = coldController.state.first {
+					it is NativeConnectionUiState.Ready ||
+						it is NativeConnectionUiState.Failed ||
+						it is NativeConnectionUiState.NeedsAuth ||
+						it is NativeConnectionUiState.NeedsCertTrust
+				}
+				assertTrue("Expected Ready on fast path, got $term", term is NativeConnectionUiState.Ready)
+				term as NativeConnectionUiState.Ready
+			}
+			assertEquals("Fast path must not read Android CookieManager / boot Chromium", 0, readCount.get())
+			assertEquals("Fast path must skip GET /__dsh_remote__/login probe", loginProbeHitsBefore, gatewayA.loginProbeHits.get())
+			assertEquals(listOf("session-fast-A"), DshDirectSessionApi(coldReady.config).loadSnapshot().sessions.map { it.id })
+
+			// Simulate certificate rotation: recoverFromCertificateUntrusted must drop back to NeedsCertTrust (CHANGED).
+			prefs.edit().putString(CertPin.profileKey(profileA.id), "0".repeat(64)).commit()
+			coldController.recoverFromCertificateUntrusted(coldReady.config)
+			val certState = withTimeout(10_000L) {
+				coldController.state.first {
+					it is NativeConnectionUiState.NeedsCertTrust || it is NativeConnectionUiState.Failed
+				}
+			}
+			assertTrue("Expected NeedsCertTrust on pin mismatch, got $certState", certState is NativeConnectionUiState.NeedsCertTrust)
+			assertEquals(CertPin.Action.CHANGED, (certState as NativeConnectionUiState.NeedsCertTrust).decision.action)
+		} finally {
+			coldController.dispose()
+		}
+	}
+
 	private suspend fun awaitReady(): NativeConnectionUiState.Ready = withTimeout(10_000L) {
 		val terminal = controller.state.first {
 			it is NativeConnectionUiState.Ready ||
@@ -385,6 +460,7 @@ class NativeServerSwitchingAndManagerTest {
 		serverSocket.bind(InetSocketAddress("127.0.0.1", port))
 		val validTokens = ConcurrentHashMap.newKeySet<String>()
 		val loginHits = AtomicInteger(0)
+		val loginProbeHits = AtomicInteger(0)
 		val stopped = AtomicBoolean(false)
 		val executor = Executors.newCachedThreadPool()
 
@@ -464,6 +540,7 @@ class NativeServerSwitchingAndManagerTest {
 							when (path) {
 								"/__dsh_remote__/login" -> {
 									if (method == "GET") {
+										loginProbeHits.incrementAndGet()
 										val token = parseCookie(cookieHeader, cookieName)
 										if (token != null && token in validTokens) {
 											writeHttpResponse(out, 302, "Found", listOf("Location" to "/"))
@@ -544,7 +621,7 @@ class NativeServerSwitchingAndManagerTest {
 				}
 			}
 		}
-		return MockGateway(port, fp, loginHits) {
+		return MockGateway(port, fp, loginHits, loginProbeHits) {
 			stopped.set(true)
 			try { serverSocket.close() } catch (_: Exception) {}
 			executor.shutdownNow()
@@ -565,6 +642,7 @@ class NativeServerSwitchingAndManagerTest {
 		val port: Int,
 		val fingerprintSha256: String,
 		val loginHits: AtomicInteger,
+		val loginProbeHits: AtomicInteger,
 		private val onStop: () -> Unit,
 	) {
 		fun stop() = onStop()

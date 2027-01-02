@@ -43,4 +43,30 @@ class DshEffortSliderTest {
 			assertEquals(ys.first(), ys.last(), 0.0001f)
 		}
 	}
+
+	@Test fun `ultra bubbles cover full loop continuously without wraparound gap`() {
+		assertTrue(ultraEffortStars.all { it.xFrac in 0f..<1f })
+		val sorted = ultraEffortStars.map { it.xFrac }.sorted()
+		for (i in 0 until sorted.lastIndex) {
+			assertTrue("Interior gap ${sorted[i + 1] - sorted[i]} too large", sorted[i + 1] - sorted[i] <= 0.065f)
+		}
+		val wrapGap = (1f - sorted.last()) + sorted.first()
+		assertTrue("Wrap-around gap $wrapGap too large", wrapGap <= 0.065f)
+
+		val corridorStart = 18f
+		val corridorEnd = 186f
+		for (step in 0..99) {
+			val t = step / 100f
+			val visible = ultraEffortStars
+				.map { effortFlowX(t, it.xFrac, 240f, 36f) }
+				.filter { it in corridorStart..corridorEnd }
+				.sorted()
+			assertTrue("Expected visible bubbles at phase=$t", visible.isNotEmpty())
+			val points = listOf(corridorStart) + visible + listOf(corridorEnd)
+			for (i in 0 until points.lastIndex) {
+				val dist = points[i + 1] - points[i]
+				assertTrue("Gap $dist px too wide at phase=$t between ${points[i]} and ${points[i + 1]}", dist <= 25f)
+			}
+		}
+	}
 }

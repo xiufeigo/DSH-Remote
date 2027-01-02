@@ -2,8 +2,9 @@ package com.xiufeigo.dshremote.nativeui
 
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewModelScope as lifecycleViewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -300,7 +301,11 @@ class NativeTimelineViewModel(
 	private val notificationController: NativeNotificationController? = null,
 	private val readCache: NativeReadCache? = null,
 	initialRunning: Boolean = false,
+	private val onRequestTunnelRepair: (suspend () -> Boolean)? = null,
+	private val injectedScope: CoroutineScope? = null,
 ) : ViewModel() {
+	private val viewModelScope: CoroutineScope
+		get() = injectedScope ?: lifecycleViewModelScope
 	private val mutableState = MutableStateFlow(
 		NativeTimelineUiState(
 			isLoading = true,
@@ -500,6 +505,7 @@ class NativeTimelineViewModel(
 	internal fun resumeTimeline(tunnelRestarted: Boolean, backgroundMs: Long) {
 		// The initial cache restore owns the first refresh.
 		if (generation == 0L || !mutableState.value.shouldResumeTimeline(tunnelRestarted, backgroundMs)) return
+		if (tunnelRestarted || backgroundMs >= 20_000L) api.evictIdleConnections()
 		refreshTimeline(restartStream = true)
 	}
 
@@ -553,11 +559,16 @@ class NativeTimelineViewModel(
 			} catch (error: Exception) {
 				if (generation != currentGeneration) return@launch
 				val apiError = error as? NativeApiException
+				val code = apiError?.code ?: "internal-error"
+				if (code == "network-unavailable" || code == "timeout") {
+					api.evictIdleConnections()
+					viewModelScope.launch { runCatching { onRequestTunnelRepair?.invoke() } }
+				}
 				mutableState.update { current ->
 					current.copy(
 						isLoading = false,
 						isRefreshing = false,
-						errorCode = apiError?.code ?: "internal-error",
+						errorCode = code,
 						errorMessage = apiError?.message ?: "无法加载会话内容",
 					)
 				}
@@ -802,6 +813,14 @@ class NativeTimelineViewModel(
 					val code = (error as? NativeApiException)?.code ?: "stream-reconnecting"
 					mutableState.update { it.afterStreamFailure(code) }
 					if (nativeConnectionIssue(code)?.stopsAutomaticReconnect == true) return@launch
+					if (code == "network-unavailable" || code == "timeout" || code == "stream-reconnecting" || code == "stream-ended") {
+						api.evictIdleConnections()
+						val repaired = runCatching { onRequestTunnelRepair?.invoke() }.getOrNull() == true
+						if (repaired && failures == 0) {
+							failures = 1
+							continue
+						}
+					}
 				}
 				failures = (failures + 1).coerceAtMost(5)
 				delay((500L * (1L shl failures)).coerceAtMost(10_000L))

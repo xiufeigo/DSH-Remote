@@ -62,6 +62,8 @@ public class TunnelService extends Service {
 	public static final String ACTION_SESSION_ATTACH = "com.xiufeigo.dshremote.action.SESSION_ATTACH";
 	/** {@link #ACTION_SESSION_ATTACH} 的载荷：true = 会话页在屏上。 */
 	public static final String EXTRA_SESSION_ATTACHED = "dshr_session_attached";
+	/** 为 true 时在访客监听异常或疑似卡死时强制重启对应 frpc 进程。 */
+	public static final String EXTRA_REPAIR_UNHEALTHY = "dshr_repair_unhealthy";
 	/** 当前这台，加上同一台 frps 上的其他服务器。 */
 	public static final String SCOPE_SAME_FRPS = "same-frps";
 	/** MainActivity 传入协商后的本地绑定端口（AND-07）；缺省时服务侧自行协商。 */
@@ -69,6 +71,7 @@ public class TunnelService extends Service {
 	/** 为 true 时另起一个 frpc，不停当前这条。当前页继续用旧端口，直到交接。 */
 	public static final String EXTRA_OVERLAP = "dshr_overlap";
 	private static final String TAG = "dshr-svc";
+	public static final String KEY_STICKY_RELAY_CACHE = "t113_sticky_relay_cache_v1";
 
 	private static final String CHANNEL_SESSION = "session_progress";
 	private static final String CHANNEL_KEEP = "tunnel_keep";
@@ -102,6 +105,11 @@ public class TunnelService extends Service {
 	// The WebView launcher can finish *after* Native has attached. Each owner
 	// may only release its own hold, regardless of the Activity teardown order.
 	private static volatile boolean nativeSessionAttached;
+	// Survive TunnelService onDestroy so a START_STICKY restart does not lose foreground keepalive.
+	private static final java.util.concurrent.atomic.AtomicBoolean NATIVE_PRIMARY_ATTACHED =
+		new java.util.concurrent.atomic.AtomicBoolean(false);
+	private static final java.util.concurrent.atomic.AtomicBoolean NATIVE_DETAIL_ATTACHED =
+		new java.util.concurrent.atomic.AtomicBoolean(false);
 	private static volatile int userStopGeneration;
 	private static final java.util.concurrent.atomic.AtomicInteger SYNC_SEQ = new java.util.concurrent.atomic.AtomicInteger();
 	private static volatile int completedSyncToken;
@@ -143,8 +151,17 @@ public class TunnelService extends Service {
 
 	/** Native starts the real visitor via ACTION_SYNC, never an empty WebView service. */
 	public static void setNativeSessionAttached(boolean attached) {
+		NATIVE_PRIMARY_ATTACHED.set(attached);
 		if (nativeSessionAttached == attached) return;
 		nativeSessionAttached = attached;
+		TunnelService svc = instance;
+		if (svc != null) svc.publishForeground();
+	}
+
+	/** Independent foreground keepalive hold for NativeSessionDetailActivity. */
+	public static void setNativeDetailAttached(boolean attached) {
+		boolean prev = NATIVE_DETAIL_ATTACHED.getAndSet(attached);
+		if (prev == attached) return;
 		TunnelService svc = instance;
 		if (svc != null) svc.publishForeground();
 	}
@@ -178,11 +195,31 @@ public class TunnelService extends Service {
 	/** 同一台 frps 一个进程。key 是地址、端口和登录密钥。 */
 	private final Map<String, FrpcManager> fleet = new LinkedHashMap<>();
 	private volatile int fleetGeneration;
+	private long lastForceRepairRestartAt = 0L;
+	private String lastOnlineNetworkId = "";
 	/** 待切换的访客仅在本进程存活，重启只恢复已提交的配置。 */
 	private volatile String stagingProfileId;
 
 	public static boolean isRunning() {
 		return instance != null;
+	}
+
+	public static boolean isAnyFleetVisitorListening() {
+		TunnelService svc = instance;
+		if (svc == null) return false;
+		try {
+			SharedPreferences prefs = svc.getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+			ProfileStore.Profile active = ProfileStore.getActive(prefs);
+			synchronized (svc.frpcLock) {
+				if (active != null && active.isValid()) {
+					FrpcManager manager = svc.fleet.get(VisitorFleet.frpsKey(active));
+					if (manager != null) return manager.isVisitorsListening();
+				}
+				return svc.frpc != null && svc.frpc.isVisitorsListening();
+			}
+		} catch (Exception e) {
+			return false;
+		}
 	}
 
 	public static void updateSessionNotice(Context ctx, String title, String text, boolean running) {
@@ -232,6 +269,7 @@ public class TunnelService extends Service {
 	public void onCreate() {
 		super.onCreate();
 		instance = this;
+		TunnelPath.setStickyListener(this::persistVisitorSticky);
 		NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
 		if (nm != null && Build.VERSION.SDK_INT >= 26) {
 			NotificationChannel session = new NotificationChannel(
@@ -262,6 +300,9 @@ public class TunnelService extends Service {
 		// publishForeground 的启动时序（见该方法注释）。
 		if (intent != null && ACTION_STOP.equals(intent.getAction())) {
 			userStopGeneration++;
+			NATIVE_PRIMARY_ATTACHED.set(false);
+			NATIVE_DETAIL_ATTACHED.set(false);
+			nativeSessionAttached = false;
 			Log.i(TAG, "收到通知断开操作，停止隧道");
 			stopSelfHonoringForegroundContract();
 			return START_NOT_STICKY;
@@ -311,7 +352,8 @@ public class TunnelService extends Service {
 		}
 		stagingProfileId = intent == null ? null : intent.getStringExtra(EXTRA_STAGING_PROFILE);
 		final int syncToken = intent == null ? 0 : intent.getIntExtra(EXTRA_SYNC_TOKEN, 0);
-		syncFleet(canonicalScope(scope, prefs), syncToken);
+		final boolean repairUnhealthy = intent != null && intent.getBooleanExtra(EXTRA_REPAIR_UNHEALTHY, false);
+		syncFleet(canonicalScope(scope, prefs), syncToken, repairUnhealthy);
 		return START_STICKY;
 	}
 
@@ -339,7 +381,7 @@ public class TunnelService extends Service {
 	 * 把已保存的隧道收成若干 frpc 进程：同一台 frps 的访客写进同一份 toml。
 	 * 文本没变并且进程还活着时不重启，避免切服务器时把当前页的连接掐掉。
 	 */
-	private void syncFleet(final String scope, final int syncToken) {
+	private void syncFleet(final String scope, final int syncToken, final boolean repairUnhealthy) {
 		publishForeground();
 		final int generation = ++fleetGeneration;
 		getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).edit()
@@ -349,6 +391,8 @@ public class TunnelService extends Service {
 				synchronized (frpcLock) {
 					if (generation != fleetGeneration || instance != TunnelService.this) return;
 					noteStickyOnSync();
+					String curNet = networkId();
+					if (!"none".equals(curNet)) lastOnlineNetworkId = curNet;
 					SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
 					List<ProfileStore.Profile> profiles = ProfileStore.list(prefs);
 					String activeId = ProfileStore.getActiveId(prefs);
@@ -393,6 +437,20 @@ public class TunnelService extends Service {
 					for (VisitorFleet.Group group : groups) {
 						keep.add(group.key);
 						FrpcManager existing = fleet.get(group.key);
+						boolean forceRepair = false;
+						if (repairUnhealthy && existing != null) {
+							if (!existing.isVisitorsListening()) {
+								forceRepair = true;
+							} else if (System.currentTimeMillis() - lastForceRepairRestartAt >= 15_000L) {
+								forceRepair = true;
+								lastForceRepairRestartAt = System.currentTimeMillis();
+							}
+						}
+						if (forceRepair) {
+							Log.i(TAG, "自愈重启访客组：" + group.key);
+							existing.restartNow();
+							continue;
+						}
 						if (existing != null && existing.matchesRunning(group.toml)) continue;
 						if (existing != null && existing.retainsBackoff(group.toml)) continue;
 						if (existing != null) existing.stop();
@@ -456,9 +514,42 @@ public class TunnelService extends Service {
 		return null;
 	}
 
+	private void persistVisitorSticky(String visitorName, boolean sticky) {
+		try {
+			SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+			ProfileStore.Profile active = ProfileStore.getActive(prefs);
+			if (active == null || !active.isValid()) return;
+			String netId = networkId();
+			String frpsKey = VisitorFleet.frpsKey(active);
+			String raw = prefs.getString(KEY_STICKY_RELAY_CACHE, "");
+			String updated = TunnelPath.updatePersistedStickyVisitors(
+				raw, netId, frpsKey, visitorName, sticky, System.currentTimeMillis());
+			prefs.edit().putString(KEY_STICKY_RELAY_CACHE, updated).apply();
+		} catch (Exception e) {
+			Log.w(TAG, "T113 持久化粘性状态失败：" + e);
+		}
+	}
+
 	private List<VisitorFleet.Group> groupsFor(List<ProfileStore.Profile> profiles, String activeId, String scope) {
+		SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+		java.util.Set<String> stickyNames = new java.util.LinkedHashSet<>(TunnelPath.stickyVisitors());
+		ProfileStore.Profile active = null;
+		for (ProfileStore.Profile p : profiles) {
+			if (p != null && activeId != null && activeId.equals(p.id)) {
+				active = p;
+				break;
+			}
+		}
+		if (active != null && active.isValid()) {
+			String raw = prefs.getString(KEY_STICKY_RELAY_CACHE, "");
+			if (raw != null && !raw.isEmpty()) {
+				stickyNames.addAll(TunnelPath.loadPersistedStickyVisitors(
+					raw, networkId(), VisitorFleet.frpsKey(active), System.currentTimeMillis()));
+			}
+		}
+		boolean globalSticky = TunnelPath.stickyRelay() && TunnelPath.stickyVisitors().isEmpty();
 		return VisitorFleet.forSession(profiles, activeId, stagingProfileId, SCOPE_SAME_FRPS.equals(scope),
-			TunnelPath.stickyRelay());
+			globalSticky, stickyNames);
 	}
 
 	private void stopFleetLocked() {
@@ -595,7 +686,25 @@ public class TunnelService extends Service {
 
 	private void networkChanged() {
 		PROCESS_QUEUE.execute(() -> {
-			if (instance == TunnelService.this) noteStickyOnSync();
+			if (instance != TunnelService.this) return;
+			synchronized (frpcLock) {
+				noteStickyOnSync();
+				String curNet = networkId();
+				if ("none".equals(curNet)) {
+					lastOnlineNetworkId = "none";
+					return;
+				}
+				if (!curNet.isEmpty() && !curNet.equals(lastOnlineNetworkId)) {
+					String prev = lastOnlineNetworkId;
+					lastOnlineNetworkId = curNet;
+					if (!prev.isEmpty()) {
+						Log.i(TAG, "网络切换恢复 (" + prev + " -> " + curNet + ")，立即重连 frpc");
+						for (FrpcManager manager : fleet.values()) {
+							if (manager != null) manager.restartNow();
+						}
+					}
+				}
+			}
 		});
 	}
 
@@ -676,7 +785,11 @@ public class TunnelService extends Service {
 			enterForeground(buildNotification());
 			return;
 		}
-		if (sessionAttached || nativeSessionAttached) {
+		if (sessionAttached) {
+			enterForeground(buildNotification());
+			return;
+		}
+		if (nativeSessionAttached || NATIVE_PRIMARY_ATTACHED.get() || NATIVE_DETAIL_ATTACHED.get()) {
 			enterForeground(buildNotification());
 			return;
 		}
@@ -832,6 +945,7 @@ public class TunnelService extends Service {
 	@Override
 	public void onDestroy() {
 		if (instance == this) {
+			TunnelPath.setStickyListener(null);
 			instance = null;
 			sessionRunning = false;
 			sessionTitle = "";

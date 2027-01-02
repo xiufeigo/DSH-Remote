@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 一个 frpc 进程挂同一台 frps 上的全部访客，每台电脑一个固定本地端口。
@@ -91,6 +92,11 @@ public final class VisitorFleet {
 	 * @param stickyRelay    连续打洞失败后，本来要打洞的访客这次直接写成中转
 	 */
 	public static List<Group> build(List<ProfileStore.Profile> profiles, String onlyProfileId, boolean stickyRelay) {
+		return build(profiles, onlyProfileId, stickyRelay, null);
+	}
+
+	public static List<Group> build(List<ProfileStore.Profile> profiles, String onlyProfileId, boolean stickyRelay,
+			Set<String> stickyVisitorNames) {
 		Map<String, List<ProfileStore.Profile>> byFrps = new LinkedHashMap<>();
 		for (ProfileStore.Profile profile : profiles) {
 			if (!eligible(profile) || profile.bindPort <= 0) continue;
@@ -105,7 +111,7 @@ public final class VisitorFleet {
 		}
 		List<Group> groups = new ArrayList<>();
 		for (Map.Entry<String, List<ProfileStore.Profile>> entry : byFrps.entrySet()) {
-			groups.add(render(entry.getKey(), entry.getValue(), stickyRelay));
+			groups.add(render(entry.getKey(), entry.getValue(), stickyRelay, stickyVisitorNames));
 		}
 		return groups;
 	}
@@ -115,6 +121,11 @@ public final class VisitorFleet {
 	 * 当前这台不在列表里时返回空，不把别的中转也拉起来。
 	 */
 	public static List<Group> buildSameFrps(List<ProfileStore.Profile> profiles, String activeId, boolean stickyRelay) {
+		return buildSameFrps(profiles, activeId, stickyRelay, null);
+	}
+
+	public static List<Group> buildSameFrps(List<ProfileStore.Profile> profiles, String activeId, boolean stickyRelay,
+			Set<String> stickyVisitorNames) {
 		ProfileStore.Profile active = find(profiles, activeId);
 		if (active == null || !eligible(active)) return new ArrayList<>();
 		String key = frpsKey(active);
@@ -122,7 +133,7 @@ public final class VisitorFleet {
 		for (ProfileStore.Profile profile : profiles) {
 			if (eligible(profile) && key.equals(frpsKey(profile))) members.add(profile);
 		}
-		return build(members, "", stickyRelay);
+		return build(members, "", stickyRelay, stickyVisitorNames);
 	}
 
 	/**
@@ -131,10 +142,17 @@ public final class VisitorFleet {
 	 */
 	static List<Group> forSession(List<ProfileStore.Profile> profiles, String activeId, String stagingId,
 			boolean sameFrps, boolean stickyRelay) {
+		return forSession(profiles, activeId, stagingId, sameFrps, stickyRelay, null);
+	}
+
+	static List<Group> forSession(List<ProfileStore.Profile> profiles, String activeId, String stagingId,
+			boolean sameFrps, boolean stickyRelay, Set<String> stickyVisitorNames) {
 		List<Group> groups = new ArrayList<>();
 		for (String id : new String[]{activeId, stagingId}) {
 			if (id == null || id.isEmpty()) continue;
-			List<Group> selected = sameFrps ? buildSameFrps(profiles, id, stickyRelay) : build(profiles, id, stickyRelay);
+			List<Group> selected = sameFrps
+				? buildSameFrps(profiles, id, stickyRelay, stickyVisitorNames)
+				: build(profiles, id, stickyRelay, stickyVisitorNames);
 			if (selected.isEmpty()) continue;
 			Group group = selected.get(0);
 			if (!sameFrps) group = new Group(group.key + "\n" + id, group.toml, group.strategy);
@@ -143,15 +161,13 @@ public final class VisitorFleet {
 		return groups;
 	}
 
-	private static Group render(String key, List<ProfileStore.Profile> members, boolean stickyRelay) {
+	private static Group render(String key, List<ProfileStore.Profile> members, boolean stickyRelay,
+			Set<String> stickyVisitorNames) {
 		Map<String, Integer> nameCount = new LinkedHashMap<>();
 		List<VisitorConfig> configs = new ArrayList<>();
 		for (ProfileStore.Profile profile : members) {
 			VisitorConfig cfg = profile.toVisitorConfig();
 			cfg.bindPort = profile.bindPort;
-			if (stickyRelay && VisitorConfig.STRATEGY_P2P.equals(cfg.effectiveStrategy())) {
-				cfg.strategy = VisitorConfig.STRATEGY_RELAY;
-			}
 			configs.add(cfg);
 			String name = cfg.serverName;
 			Integer seen = nameCount.get(name);
@@ -163,12 +179,18 @@ public final class VisitorFleet {
 		boolean anyHole = false;
 		for (int i = 0; i < members.size(); i++) {
 			VisitorConfig cfg = configs.get(i);
-			if (VisitorConfig.STRATEGY_P2P.equals(cfg.effectiveStrategy())) anyHole = true;
 			int ordinal = emitted.containsKey(cfg.serverName) ? emitted.get(cfg.serverName) + 1 : 1;
 			emitted.put(cfg.serverName, ordinal);
 			Integer total = nameCount.get(cfg.serverName);
 			String suffix = (total != null && total > 1 && ordinal > 1)
 				? nameSuffix(members.get(i).id) : "";
+			String xtcpVisitorName = cfg.serverName + "-visitor" + suffix;
+			boolean stickThisVisitor = stickyRelay
+				|| (stickyVisitorNames != null && stickyVisitorNames.contains(xtcpVisitorName));
+			if (stickThisVisitor && VisitorConfig.STRATEGY_P2P.equals(cfg.effectiveStrategy())) {
+				cfg.strategy = VisitorConfig.STRATEGY_RELAY;
+			}
+			if (VisitorConfig.STRATEGY_P2P.equals(cfg.effectiveStrategy())) anyHole = true;
 			cfg.appendVisitors(toml, suffix);
 		}
 		String strategy = anyHole ? VisitorConfig.STRATEGY_P2P : VisitorConfig.STRATEGY_RELAY;

@@ -130,6 +130,13 @@ class NativeSessionsActivity : ComponentActivity() {
 		enableEdgeToEdge()
 		requestPeakDisplayRefreshRate(this)
 		connectionController.bootstrapFromIntent(intent)
+		when (val initialConn = connectionController.state.value) {
+			is NativeConnectionUiState.Ready -> ensureSessionsViewModel(initialConn.config, transportReady = true)
+			is NativeConnectionUiState.Connecting -> initialConn.previewConfig?.let {
+				ensureSessionsViewModel(it, transportReady = false)
+			}
+			else -> Unit
+		}
 
 		setContent {
 			val appearanceSettings by NativeAppearancePreferences.settingsFlow.collectAsState()
@@ -144,13 +151,18 @@ class NativeSessionsActivity : ComponentActivity() {
 			}
 
 			LaunchedEffect(connectionState) {
-				val ready = connectionState as? NativeConnectionUiState.Ready
-				if (ready == null) {
-					clearSessionsViewModel()
-					return@LaunchedEffect
+				when (val conn = connectionState) {
+					is NativeConnectionUiState.Ready -> {
+						ensureSessionsViewModel(conn.config, transportReady = true)
+						showServerManager = false
+					}
+					is NativeConnectionUiState.Connecting -> {
+						val preview = conn.previewConfig
+						if (preview != null) ensureSessionsViewModel(preview, transportReady = false)
+						else clearSessionsViewModel()
+					}
+					else -> clearSessionsViewModel()
 				}
-				ensureSessionsViewModel(ready.config)
-				showServerManager = false
 			}
 
 			val currentSessionsVm = sessionsViewModel
@@ -159,8 +171,10 @@ class NativeSessionsActivity : ComponentActivity() {
 
 			LaunchedEffect(connectionState, sessionsState?.errorCode) {
 				val ready = connectionState as? NativeConnectionUiState.Ready ?: return@LaunchedEffect
-				if (!ready.isFixture && sessionsState?.errorCode == "unauthenticated") {
-					connectionController.recoverFromUnauthenticated(ready.config)
+				if (ready.isFixture) return@LaunchedEffect
+				when (sessionsState?.errorCode) {
+					"unauthenticated" -> connectionController.recoverFromUnauthenticated(ready.config)
+					"certificate-untrusted" -> connectionController.recoverFromCertificateUntrusted(ready.config)
 				}
 			}
 
@@ -353,11 +367,29 @@ class NativeSessionsActivity : ComponentActivity() {
 							)
 						}
 						is NativeConnectionUiState.Connecting -> {
-							NativeConnectingScreen(
-								serverName = conn.serverName,
-								stage = conn.stage,
-								onManageServers = { showServerManager = true },
-							)
+							val previewCfg = conn.previewConfig
+							if (previewCfg != null) {
+								val previewSessionsState = sessionsState ?: NativeSessionsUiState(isLoading = true)
+								Box(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
+									RenderReadyWorkspaceBranch(
+										config = previewCfg,
+										isFixture = false,
+										transportConnecting = true,
+										serversState = serversState,
+										readySessionsState = previewSessionsState,
+										currentSessionsVm = currentSessionsVm,
+										inlineTimelineVm = inlineTimelineVm,
+										appearanceSettings = appearanceSettings,
+										effectiveGlassMode = effectiveGlassMode,
+									)
+								}
+							} else {
+								NativeConnectingScreen(
+									serverName = conn.serverName,
+									stage = conn.stage,
+									onManageServers = { showServerManager = true },
+								)
+							}
 						}
 						is NativeConnectionUiState.NeedsCertTrust -> {
 							NativeCertTrustScreen(
@@ -387,7 +419,9 @@ class NativeSessionsActivity : ComponentActivity() {
 							val readySessionsState = sessionsState ?: NativeSessionsUiState(isLoading = true)
 							Box(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
 								RenderReadyWorkspaceBranch(
-									conn = conn,
+									config = conn.config,
+									isFixture = conn.isFixture,
+									transportConnecting = false,
 									serversState = serversState,
 									readySessionsState = readySessionsState,
 									currentSessionsVm = currentSessionsVm,
@@ -416,7 +450,9 @@ class NativeSessionsActivity : ComponentActivity() {
 
 	@Composable
 	private fun RenderReadyWorkspaceBranch(
-		conn: NativeConnectionUiState.Ready,
+		config: NativeConnectionConfig,
+		isFixture: Boolean,
+		transportConnecting: Boolean,
 		serversState: NativeSavedServersState,
 		readySessionsState: NativeSessionsUiState,
 		currentSessionsVm: NativeSessionsViewModel?,
@@ -430,7 +466,7 @@ class NativeSessionsActivity : ComponentActivity() {
 			serverSnapshot = serversState.snapshot,
 			serverPickerOpen = serverPickerOpen,
 			tunnelRunning = connectionController.isTunnelRunning(),
-			isConnectingServer = false,
+			isConnectingServer = transportConnecting || readySessionsState.showingCachedReadModel || (readySessionsState.isLoading && readySessionsState.snapshot == null),
 			mobileDrawerOpen = mobileDrawerOpen,
 			activeSessionId = activeSessionId,
 			activeSessionTitle = activeSessionTitle,
@@ -458,7 +494,7 @@ class NativeSessionsActivity : ComponentActivity() {
 				connectionController.connectById(kind, id)
 			},
 			onReauthenticate = {
-				if (!conn.isFixture) connectionController.requestReAuthCurrent()
+				if (!isFixture) connectionController.requestReAuthCurrent()
 			},
 			onStopTunnel = {
 				connectionController.stopActiveTunnel()
@@ -552,8 +588,8 @@ class NativeSessionsActivity : ComponentActivity() {
 					currentSessionsVm?.createSessionAt(targetCwd, null, resolveDefaultAgentPreset(appearanceSettings, readySessionsState.agentPresetRoster))
 				}
 			},
-			gatewayOrigin = conn.config.originHeader(),
-			connectionConfig = conn.config,
+			gatewayOrigin = config.originHeader(),
+			connectionConfig = config,
 			onLoadQuotaProviders = { probe -> currentSessionsVm?.loadQuotaMeterProviders(probe) },
 			onMutateQuotaGateway = { provider, family, reset ->
 				currentSessionsVm?.mutateQuotaMeterGateway(provider, family, reset)
@@ -757,11 +793,14 @@ class NativeSessionsActivity : ComponentActivity() {
 		activeConfig = null
 	}
 
-	private fun ensureSessionsViewModel(config: NativeConnectionConfig) {
+	private fun ensureSessionsViewModel(config: NativeConnectionConfig, transportReady: Boolean = true) {
 		val key = config.storageNamespace()
 		if (sessionsConfigKey == key && sessionsViewModel != null) {
-			if (sessionsViewModel?.state?.value?.errorCode != null) {
-				sessionsViewModel?.refresh()
+			if (transportReady) {
+				sessionsViewModel?.onTransportReady()
+				if (sessionsViewModel?.state?.value?.errorCode != null) {
+					sessionsViewModel?.refresh()
+				}
 			}
 			return
 		}
@@ -769,7 +808,12 @@ class NativeSessionsActivity : ComponentActivity() {
 		val store = ViewModelStore()
 		val vm = ViewModelProvider(
 			store,
-			NativeSessionsViewModelFactory(applicationContext, config),
+			NativeSessionsViewModelFactory(
+				applicationContext,
+				config,
+				startPaused = !transportReady,
+				onRequestTunnelRepair = { connectionController.repairTunnelIfNeeded(config) },
+			),
 		).get(NativeSessionsViewModel::class.java)
 		sessionsStore = store
 		sessionsViewModel = vm
@@ -788,7 +832,7 @@ class NativeSessionsActivity : ComponentActivity() {
 		val backgroundMs = SystemClock.elapsedRealtime() - previousPause
 		if (::connectionController.isInitialized) {
 			connectionController.recoverForeground { restarted ->
-				sessionsViewModel?.resumeSessions(restarted)
+				sessionsViewModel?.resumeSessions(restarted, backgroundMs)
 				activeTimelineViewModel?.resumeTimeline(restarted, backgroundMs)
 			}
 		}
@@ -840,6 +884,7 @@ class NativeSessionsActivity : ComponentActivity() {
 				sessionId,
 				NativeComposerStore(File(File(filesDir, "native-composer"), config.storageNamespace())),
 				initialRunning = initialRunning,
+				onRequestTunnelRepair = { connectionController.repairTunnelIfNeeded(config) },
 			),
 		).get(NativeTimelineViewModel::class.java)
 		rightLayouts.get(config.storageNamespace(), sessionId)?.let(vm::restoreRightLayout)
@@ -882,7 +927,13 @@ class NativeSessionsActivity : ComponentActivity() {
 
 	private fun switchServer(entry: NativeServerEntry) {
 		serverPickerOpen = false
-		if (!entry.enabled || entry.isCurrent) return
+		if (!entry.enabled) return
+		if (entry.isCurrent) {
+			if (sessionsViewModel?.state?.value?.errorCode != null || !connectionController.isTunnelRunning()) {
+				connectionController.connectById(entry.kind, entry.id)
+			}
+			return
+		}
 		streamNotificationsAllowed = false
 		activeTimelineViewModel?.onNotificationForeground()
 		clearInlineSession()
@@ -1006,6 +1057,8 @@ class NativeSessionsActivity : ComponentActivity() {
 private class NativeSessionsViewModelFactory(
 	private val context: Context,
 	private val config: NativeConnectionConfig,
+	private val startPaused: Boolean = false,
+	private val onRequestTunnelRepair: (suspend () -> Boolean)? = null,
 ) : ViewModelProvider.Factory {
 	override fun <T : ViewModel> create(modelClass: Class<T>): T {
 		require(modelClass.isAssignableFrom(NativeSessionsViewModel::class.java)) { "Unknown ViewModel type" }
@@ -1016,6 +1069,8 @@ private class NativeSessionsViewModelFactory(
 			NativeAccountSnapshotCache(File(context.filesDir, "native-account-cache")),
 			config.storageNamespace(),
 			NativePluginUiExtensionCache(File(context.filesDir, "plugin_ui_extensions")),
+			startPaused = startPaused,
+			onRequestTunnelRepair = onRequestTunnelRepair,
 		) as T
 	}
 }
