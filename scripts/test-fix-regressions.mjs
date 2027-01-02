@@ -515,3 +515,78 @@ test("PERF-08：空闲 7s 后的请求复用同一条连接", async () => {
 	}
 });
 console.log("fix-regressions：阶段 0/1 修复行为钉桩已就绪");
+
+// Android 原生端多服务器同 FRP 切换、连接管理响应式刷新与 CI 单测门禁回归检查
+test("Android 原生端：响应式服务器列表、精确保存 ID 与 CI 单测门禁", async () => {
+	const { readFileSync } = await import("node:fs");
+	const { join, dirname } = await import("node:path");
+	const { fileURLToPath } = await import("node:url");
+	const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+	const sessionsActivity = readFileSync(
+		join(repoRoot, "android/app/src/main/kotlin/com/xiufeigo/dshremote/nativeui/NativeSessionsActivity.kt"),
+		"utf8",
+	);
+	const connectionScreens = readFileSync(
+		join(repoRoot, "android/app/src/main/kotlin/com/xiufeigo/dshremote/nativeui/NativeConnectionScreens.kt"),
+		"utf8",
+	);
+	const serverPickerUi = readFileSync(
+		join(repoRoot, "android/app/src/main/kotlin/com/xiufeigo/dshremote/nativeui/NativeServerPickerUi.kt"),
+		"utf8",
+	);
+	const androidWorkflow = readFileSync(
+		join(repoRoot, ".github/workflows/android.yml"),
+		"utf8",
+	);
+
+	assert.match(
+		sessionsActivity,
+		/connectionController\.serversState\.collectAsState\(\)/,
+		"NativeSessionsActivity 必须通过 serversState.collectAsState() 响应式驱动服务器列表",
+	);
+	assert.doesNotMatch(
+		sessionsActivity,
+		/tunnels\s*=\s*connectionController\.listTunnelProfiles\(\)/,
+		"禁止向 NativeServerManagerScreen 传入非响应式的一次性 listTunnelProfiles() 快照",
+	);
+	assert.doesNotMatch(
+		sessionsActivity,
+		/lastOrNull\s*\{\s*[\s\S]*?\.serverAddr\s*==/,
+		"禁止在保存并连接时用 lastOrNull { it.serverAddr == ... } 猜测刚保存的同 frps 服务器",
+	);
+	assert.doesNotMatch(
+		connectionScreens,
+		/\brefreshTick\b/,
+		"NativeServerManagerScreen 禁止使用无法触发父级重组的 refreshTick 假刷新",
+	);
+	assert.match(
+		connectionScreens,
+		/parseTunnelServerPortInput\(/,
+		"NativeConnectionScreens 必须用 parseTunnelServerPortInput 解析留空默认 7000 的控制端口",
+	);
+	assert.match(
+		serverPickerUi,
+		/parseTunnelServerPortInput\(/,
+		"NativeServerPickerUi 必须用 parseTunnelServerPortInput 解析留空默认 7000 的控制端口",
+	);
+	assert.doesNotMatch(
+		connectionScreens,
+		/mutableStateOf\([^)]*(?:\?:\s*7000|\?:\s*"7000"|\?:\s*ProfileStore\.DEFAULT_TUNNEL_NAME)/,
+		"添加隧道表单禁止预填默认端口或隧道名，应仅作为占位底值显示",
+	);
+	assert.doesNotMatch(
+		serverPickerUi,
+		/mutableStateOf\([^)]*(?:\?:\s*7000|\?:\s*"7000"|\?:\s*ProfileStore\.DEFAULT_TUNNEL_NAME)/,
+		"添加服务器弹窗禁止预填默认端口或隧道名，应仅作为占位底值显示",
+	);
+	assert.doesNotMatch(
+		serverPickerUi,
+		/留空使用默认 dsh"/,
+		"隧道名称占位底值必须与 ProfileStore.DEFAULT_TUNNEL_NAME (dsh-remote) 一致",
+	);
+	assert.match(
+		androidWorkflow,
+		/:app:testDebugUnitTest|testDebugUnitTest/,
+		".github/workflows/android.yml 必须执行 Gradle :app:testDebugUnitTest 单测门禁",
+	);
+});

@@ -37,6 +37,10 @@ public final class VisitorFleet {
 			|| (port >= ProfileStore.PORT_RANGE_MIN && port <= PORT_MAX);
 	}
 
+	interface PortProbe {
+		boolean isBindable(int port);
+	}
+
 	/**
 	 * 给还没有端口的配置组分配固定端口。已经记下的合法端口保持不动，
 	 * 这样正在打开的 127.0.0.1 不会在下次启动时被换掉。
@@ -45,6 +49,10 @@ public final class VisitorFleet {
 	 * @return 有没有把新端口写进某个配置组
 	 */
 	public static boolean assignPorts(List<ProfileStore.Profile> profiles, String activeId, int preferredPort) {
+		return assignPorts(profiles, activeId, preferredPort, ProfileStore::isBindable);
+	}
+
+	static boolean assignPorts(List<ProfileStore.Profile> profiles, String activeId, int preferredPort, PortProbe probe) {
 		boolean changed = false;
 		List<Integer> used = new ArrayList<>();
 		for (ProfileStore.Profile profile : profiles) {
@@ -60,7 +68,7 @@ public final class VisitorFleet {
 		}
 		ProfileStore.Profile active = find(profiles, activeId);
 		if (active != null && eligible(active) && active.bindPort == 0) {
-			int port = pick(used, preferredPort);
+			int port = pick(used, preferredPort, probe);
 			if (port > 0) {
 				active.bindPort = port;
 				used.add(port);
@@ -69,7 +77,7 @@ public final class VisitorFleet {
 		}
 		for (ProfileStore.Profile profile : profiles) {
 			if (!eligible(profile) || profile.bindPort != 0) continue;
-			int port = pick(used, 0);
+			int port = pick(used, 0, probe);
 			if (port < 0) continue;
 			profile.bindPort = port;
 			used.add(port);
@@ -172,6 +180,33 @@ public final class VisitorFleet {
 			+ "\n" + profile.serverPort + "\n" + profile.authToken;
 	}
 
+	/**
+	 * T113 粘性作用域键（与网络身份拼成 stickyContext）。
+	 * sameFrps 模式下按共享 frps 分组与组级基础策略生成，切换同一 frps 下的兄弟服务器不会误清 stickyRelay；
+	 * single 模式下仍按单机 active.id + 策略隔离。
+	 */
+	public static String stickyScopeKey(List<ProfileStore.Profile> profiles, String activeId, boolean sameFrps) {
+		ProfileStore.Profile active = find(profiles, activeId);
+		if (sameFrps) {
+			if (active == null || !eligible(active)) return "fleet:|" + VisitorConfig.STRATEGY_P2P;
+			String key = frpsKey(active);
+			boolean anyHole = false;
+			if (profiles != null) {
+				for (ProfileStore.Profile profile : profiles) {
+					if (eligible(profile) && key.equals(frpsKey(profile))
+						&& VisitorConfig.STRATEGY_P2P.equals(ProfileStore.effectiveStrategy(profile))) {
+						anyHole = true;
+						break;
+					}
+				}
+			}
+			return "fleet:" + key + "|" + (anyHole ? VisitorConfig.STRATEGY_P2P : VisitorConfig.STRATEGY_RELAY);
+		}
+		String id = active == null || active.id == null ? "" : active.id;
+		String strategy = active == null ? VisitorConfig.STRATEGY_P2P : ProfileStore.effectiveStrategy(active);
+		return "single:" + id + "|" + strategy;
+	}
+
 	private static String nameSuffix(String profileId) {
 		StringBuilder suffix = new StringBuilder("-");
 		String id = profileId == null ? "" : profileId;
@@ -189,13 +224,13 @@ public final class VisitorFleet {
 	 * 已经记下的合法端口不走这里，也不在 {@link #assignPorts} 里探测；
 	 * 那个口可能正被本进程的 frpc 占着，死活交给连接前的 health 探针。
 	 */
-	private static int pick(List<Integer> used, int preferred) {
-		if (legalPort(preferred) && !used.contains(preferred) && ProfileStore.isBindable(preferred)) return preferred;
-		if (!used.contains(ProfileStore.BIND_PORT) && ProfileStore.isBindable(ProfileStore.BIND_PORT)) {
+	private static int pick(List<Integer> used, int preferred, PortProbe probe) {
+		if (legalPort(preferred) && !used.contains(preferred) && probe.isBindable(preferred)) return preferred;
+		if (!used.contains(ProfileStore.BIND_PORT) && probe.isBindable(ProfileStore.BIND_PORT)) {
 			return ProfileStore.BIND_PORT;
 		}
 		for (int port = ProfileStore.PORT_RANGE_MIN; port <= PORT_MAX; port++) {
-			if (!used.contains(port) && ProfileStore.isBindable(port)) return port;
+			if (!used.contains(port) && probe.isBindable(port)) return port;
 		}
 		return -1;
 	}

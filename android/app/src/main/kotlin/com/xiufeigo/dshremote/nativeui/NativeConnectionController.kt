@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Build
 import android.webkit.CookieManager
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,18 +69,98 @@ sealed interface NativeConnectionUiState {
 	) : NativeConnectionUiState
 }
 
+@Immutable
+data class NativeSavedServersState(
+	val tunnels: List<ProfileStore.Profile>,
+	val directNodes: List<ProfileStore.DirectNode>,
+	val snapshot: NativeServerSnapshot,
+)
+
+sealed interface NativeServerSaveResult {
+	data class Saved(val kind: String, val id: String) : NativeServerSaveResult
+	data class Invalid(val message: String) : NativeServerSaveResult
+}
+
+internal interface NativeTunnelBridge {
+	fun startAndRequestSync(): Int
+	fun awaitSync(token: Int, timeoutMs: Long): Boolean
+	fun stop()
+	fun isRunning(): Boolean
+	fun setNativeSessionAttached(attached: Boolean)
+	fun userStopGeneration(): Int
+	fun isLoopbackOpen(port: Int): Boolean
+}
+
+private class AndroidTunnelBridge(private val appContext: Context) : NativeTunnelBridge {
+	override fun startAndRequestSync(): Int {
+		val prefs = appContext.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+		val token = TunnelService.issueSyncToken()
+		val svc = Intent(appContext, TunnelService::class.java).apply {
+			action = TunnelService.ACTION_SYNC
+			putExtra(
+				TunnelService.EXTRA_FLEET_SCOPE,
+				if (ProfileStore.preconnectSameFrps(prefs)) TunnelService.SCOPE_SAME_FRPS else TunnelService.SCOPE_ACTIVE,
+			)
+			putExtra(TunnelService.EXTRA_SYNC_TOKEN, token)
+		}
+		return try {
+			if (Build.VERSION.SDK_INT >= 26) appContext.startForegroundService(svc)
+			else appContext.startService(svc)
+			token
+		} catch (_: Exception) {
+			0
+		}
+	}
+
+	override fun awaitSync(token: Int, timeoutMs: Long): Boolean = TunnelService.awaitSync(token, timeoutMs)
+
+	override fun stop() {
+		try {
+			appContext.stopService(Intent(appContext, TunnelService::class.java))
+		} catch (_: Exception) {
+		}
+	}
+
+	override fun isRunning(): Boolean = TunnelService.isRunning()
+	override fun setNativeSessionAttached(attached: Boolean) = TunnelService.setNativeSessionAttached(attached)
+	override fun userStopGeneration(): Int = TunnelService.userStopGeneration()
+	override fun isLoopbackOpen(port: Int): Boolean = try {
+		Socket().use { socket ->
+			socket.connect(InetSocketAddress("127.0.0.1", port), TunnelReady.PROBE_TIMEOUT_MS.toInt())
+			true
+		}
+	} catch (_: Exception) {
+		false
+	}
+}
+
 /**
  * Kotlin-first connection manager owning tunnel startup, port assignment, CertPin TOFU/CHANGED
  * verification, native gateway login/pair, and server switching without booting WebView.
  */
-class NativeConnectionController(context: Context) {
-	private val appContext = context.applicationContext
-	private val prefs: SharedPreferences = appContext.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
-	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+class NativeConnectionController internal constructor(
+	private val appContext: Context?,
+	private val prefs: SharedPreferences,
+	mainDispatcher: CoroutineDispatcher,
+	private val ioDispatcher: CoroutineDispatcher,
+	private val cookieBridge: NativeCookieBridge,
+	private val tunnelBridge: NativeTunnelBridge,
+) {
+	constructor(context: Context) : this(
+		appContext = context.applicationContext,
+		prefs = context.applicationContext.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE),
+		mainDispatcher = Dispatchers.Main.immediate,
+		ioDispatcher = Dispatchers.IO,
+		cookieBridge = AndroidWebKitCookieBridge,
+		tunnelBridge = AndroidTunnelBridge(context.applicationContext),
+	)
+
+	private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
 	private var activeJob: Job? = null
 	private var recoveryJob: Job? = null
 	private var tunnelStopGeneration: Int? = null
 	private var pendingImport: VisitorConfig? = null
+	private var lastAutoReauthNamespace: String? = null
 
 	private val _state = MutableStateFlow<NativeConnectionUiState>(NativeConnectionUiState.NeedsServerSetup)
 	val state: StateFlow<NativeConnectionUiState> = _state.asStateFlow()
@@ -86,9 +168,34 @@ class NativeConnectionController(context: Context) {
 	private val _pendingImportState = MutableStateFlow<VisitorConfig?>(null)
 	val pendingImportState: StateFlow<VisitorConfig?> = _pendingImportState.asStateFlow()
 
+	private val _serversState = MutableStateFlow(readServersSnapshot())
+	val serversState: StateFlow<NativeSavedServersState> = _serversState.asStateFlow()
+
+	private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+		if (key == null || key in SERVER_PREF_KEYS) {
+			refreshServersState()
+		}
+	}
+
 	init {
 		ProfileStore.migrateLegacy(prefs)
 		ProfileStore.migrateDirect(prefs)
+		prefs.registerOnSharedPreferenceChangeListener(prefsListener)
+		refreshServersState()
+	}
+
+	private fun refreshServersState() {
+		_serversState.value = readServersSnapshot()
+	}
+
+	private fun readServersSnapshot(): NativeSavedServersState {
+		val currentReady = _state.value as? NativeConnectionUiState.Ready
+		val baseUrl = currentReady?.target?.baseUrl?.toString().orEmpty()
+		return NativeSavedServersState(
+			tunnels = ProfileStore.list(prefs),
+			directNodes = ProfileStore.listDirect(prefs),
+			snapshot = buildNativeServerSnapshot(prefs, baseUrl, currentReady?.target?.name),
+		)
 	}
 
 	fun bootstrapFromIntent(intent: Intent) {
@@ -98,7 +205,7 @@ class NativeConnectionController(context: Context) {
 			intent.hasExtra(NativeSessionsActivity.EXTRA_CERT_SHA256)
 		if (hasFixture) {
 			try {
-				val config = NativeConnectionIntentResolver.resolve(appContext, intent)
+				val config = NativeConnectionIntentResolver.resolve(requireNotNull(appContext), intent)
 				_state.value = NativeConnectionUiState.Ready(config = config, target = null, isFixture = true)
 			} catch (error: NativeApiException) {
 				_state.value = NativeConnectionUiState.Failed("Fixture", error.message ?: error.code, null)
@@ -184,6 +291,8 @@ class NativeConnectionController(context: Context) {
 		val root = parsed.newBuilder().encodedPath("/").query(null).fragment(null).build()
 		rememberLast(NativeExistingSessionResolver.KIND_DIRECT, node.id)
 		prefs.edit().putString(ProfileStore.KEY_DIRECT_ACTIVE, node.id).apply()
+		lastAutoReauthNamespace = null
+		refreshServersState()
 		releaseTunnelAttachment()
 		val target = NativeActiveTarget(
 			kind = NativeExistingSessionResolver.KIND_DIRECT,
@@ -200,13 +309,15 @@ class NativeConnectionController(context: Context) {
 	fun connectProfile(profile: ProfileStore.Profile) {
 		activeJob?.cancel()
 		recoveryJob?.cancel()
-		tunnelStopGeneration = TunnelService.userStopGeneration()
+		tunnelStopGeneration = tunnelBridge.userStopGeneration()
+		lastAutoReauthNamespace = null
 		val name = profile.name.ifBlank { profile.serverAddr }
 		_state.value = NativeConnectionUiState.Connecting(name, "正在准备加密隧道…")
 		ProfileStore.setActiveId(prefs, profile.id)
 		rememberLast(NativeExistingSessionResolver.KIND_TUNNEL, profile.id)
+		refreshServersState()
 		activeJob = scope.launch {
-			val assignedPort = withContext(Dispatchers.IO) {
+			val assignedPort = withContext(ioDispatcher) {
 				val all = ProfileStore.list(prefs)
 				val preferred = if (prefs.getString(ProfileStore.KEY_TUNNEL_PROFILE, "") == profile.id) {
 					prefs.getInt(ProfileStore.KEY_BOUND_PORT, 0)
@@ -227,7 +338,13 @@ class NativeConnectionController(context: Context) {
 				}
 				editor.commit()
 			}
-			startTunnelService()
+			val syncToken = startTunnelService()
+			if (syncToken > 0) {
+				withContext(ioDispatcher) {
+					tunnelBridge.awaitSync(syncToken, 5_000L)
+				}
+			}
+			if (tunnelStopGeneration != tunnelBridge.userStopGeneration()) return@launch
 			val ready = waitForLoopbackPort(name, assignedPort)
 			if (!ready) {
 				_state.value = NativeConnectionUiState.Failed(
@@ -237,8 +354,8 @@ class NativeConnectionController(context: Context) {
 				)
 				return@launch
 			}
-			if (tunnelStopGeneration != TunnelService.userStopGeneration()) return@launch
-			TunnelService.setNativeSessionAttached(true)
+			if (tunnelStopGeneration != tunnelBridge.userStopGeneration()) return@launch
+			tunnelBridge.setNativeSessionAttached(true)
 			val baseUrl = "https://127.0.0.1:$assignedPort/".toHttpUrlOrNull()!!
 			val storedPin = prefs.getString(CertPin.profileKey(profile.id), null)
 				?: seedFp.takeIf { it.length == 64 }
@@ -260,7 +377,7 @@ class NativeConnectionController(context: Context) {
 		activeJob?.cancel()
 		_state.value = NativeConnectionUiState.Connecting(target.name, "正在校验服务器证书…")
 		activeJob = scope.launch {
-			val inspection = withContext(Dispatchers.IO) {
+			val inspection = withContext(ioDispatcher) {
 				NativeTlsInspector.inspect(prefs, target.baseUrl, target.profileId, target.rawPort)
 			}
 			when (inspection) {
@@ -289,46 +406,98 @@ class NativeConnectionController(context: Context) {
 	fun trustCurrentCertificate() {
 		val pending = _state.value as? NativeConnectionUiState.NeedsCertTrust ?: return
 		prefs.edit().putString(pending.decision.key, pending.actualSha256).commit()
+		lastAutoReauthNamespace = null
 		proceedAfterTls(pending.target.copy(storedFingerprint = pending.actualSha256))
 	}
 
 	fun rejectCurrentCertificate() {
 		_state.value = NativeConnectionUiState.NeedsServerSetup
+		refreshServersState()
 	}
 
-	private fun proceedAfterTls(target: NativeActiveTarget) {
+	private fun proceedAfterTls(target: NativeActiveTarget, forceReAuth: Boolean = false) {
 		activeJob?.cancel()
 		activeJob = scope.launch {
-			val cookie = readDeviceCookie(target.baseUrl)
-			if (cookie != null) {
-				val config = NativeConnectionConfig.fromStoredCredential(
-					rawBaseUrl = target.baseUrl.toString(),
-					rawCookie = cookie,
-					storedCertificateSha256 = target.storedFingerprint,
-				)
-				_state.value = NativeConnectionUiState.Ready(config, target, isFixture = false)
-				return@launch
+			val existingCookie = if (forceReAuth) null else readDeviceCookie(target.baseUrl)
+			val probe = withContext(ioDispatcher) {
+				NativeGatewayAuthClient.probeGatewaySession(target.baseUrl, target.storedFingerprint, existingCookie)
 			}
+			when (probe) {
+				is NativeGatewaySessionProbe.Authenticated -> {
+					if (existingCookie != null) {
+						val config = NativeConnectionConfig.fromStoredCredential(
+							rawBaseUrl = target.baseUrl.toString(),
+							rawCookie = existingCookie,
+							storedCertificateSha256 = target.storedFingerprint,
+						)
+						_state.value = NativeConnectionUiState.Ready(config, target, isFixture = false)
+						refreshServersState()
+						return@launch
+					}
+				}
+				is NativeGatewaySessionProbe.NoGatewayAuthEndpoint -> {
+					if (existingCookie != null) {
+						val config = NativeConnectionConfig.fromStoredCredential(
+							rawBaseUrl = target.baseUrl.toString(),
+							rawCookie = existingCookie,
+							storedCertificateSha256 = target.storedFingerprint,
+						)
+						_state.value = NativeConnectionUiState.Ready(config, target, isFixture = false)
+						refreshServersState()
+						return@launch
+					}
+				}
+				is NativeGatewaySessionProbe.TlsRejected -> {
+					_state.value = NativeConnectionUiState.Failed(target.name, "无法校验服务器证书：${probe.message}", target)
+					return@launch
+				}
+				is NativeGatewaySessionProbe.Unreachable -> {
+					_state.value = NativeConnectionUiState.Failed(target.name, "无法连接到服务器：${probe.message}", target)
+					return@launch
+				}
+				is NativeGatewaySessionProbe.NeedsAuth -> Unit
+			}
+			val probedMode = (probe as? NativeGatewaySessionProbe.NeedsAuth)?.mode ?: "login"
 			// Tunnel profiles carry the shared visitor secret; exchange automatically before prompting.
 			if (target.secretKey.isNotBlank()) {
 				_state.value = NativeConnectionUiState.Connecting(target.name, "正在自动登录设备…")
-				val auth = withContext(Dispatchers.IO) {
-					NativeGatewayAuthClient.loginWithSecret(target.baseUrl, target.storedFingerprint, target.secretKey)
-				}
-				if (auth is NativeAuthResult.Success) {
-					val config = NativeConnectionConfig.fromStoredCredential(
-						rawBaseUrl = target.baseUrl.toString(),
-						rawCookie = auth.cookieHeader,
-						storedCertificateSha256 = target.storedFingerprint,
+				val auth = withContext(ioDispatcher) {
+					NativeGatewayAuthClient.loginWithSecret(
+						baseUrl = target.baseUrl,
+						storedPin = target.storedFingerprint,
+						secret = target.secretKey,
+						deviceLabel = NativeGatewayAuthClient.resolveDeviceLoginName(prefs),
+						cookieBridge = cookieBridge,
 					)
-					_state.value = NativeConnectionUiState.Ready(config, target, isFixture = false)
-					return@launch
+				}
+				when (auth) {
+					is NativeAuthResult.Success -> {
+						val config = NativeConnectionConfig.fromStoredCredential(
+							rawBaseUrl = target.baseUrl.toString(),
+							rawCookie = auth.cookieHeader,
+							storedCertificateSha256 = target.storedFingerprint,
+						)
+						_state.value = NativeConnectionUiState.Ready(config, target, isFixture = false)
+						refreshServersState()
+						return@launch
+					}
+					is NativeAuthResult.Failure -> {
+						if (auth.code == "auth-rejected" || auth.code == "rate-limited") {
+							_state.value = NativeConnectionUiState.NeedsAuth(
+								target = target,
+								mode = "login",
+								errorMessage = auth.message,
+							)
+							return@launch
+						}
+						if (auth.code == "certificate-untrusted" || auth.code == "network-unavailable") {
+							_state.value = NativeConnectionUiState.Failed(target.name, auth.message, target)
+							return@launch
+						}
+					}
 				}
 			}
-			val mode = withContext(Dispatchers.IO) {
-				NativeGatewayAuthClient.probeAuthMode(target.baseUrl, target.storedFingerprint)
-			}
-			_state.value = NativeConnectionUiState.NeedsAuth(target = target, mode = mode)
+			_state.value = NativeConnectionUiState.NeedsAuth(target = target, mode = probedMode)
 		}
 	}
 
@@ -338,14 +507,28 @@ class NativeConnectionController(context: Context) {
 			_state.value = current.copy(errorMessage = "请输入内容后再继续")
 			return
 		}
+		lastAutoReauthNamespace = null
 		_state.value = current.copy(isSubmitting = true, errorMessage = null, mode = mode)
 		activeJob?.cancel()
 		activeJob = scope.launch {
-			val result = withContext(Dispatchers.IO) {
+			val deviceLabel = NativeGatewayAuthClient.resolveDeviceLoginName(prefs)
+			val result = withContext(ioDispatcher) {
 				if (mode == "pair") {
-					NativeGatewayAuthClient.pairWithCode(current.target.baseUrl, current.target.storedFingerprint, secretOrCode)
+					NativeGatewayAuthClient.pairWithCode(
+						baseUrl = current.target.baseUrl,
+						storedPin = current.target.storedFingerprint,
+						code = secretOrCode,
+						deviceLabel = deviceLabel,
+						cookieBridge = cookieBridge,
+					)
 				} else {
-					NativeGatewayAuthClient.loginWithSecret(current.target.baseUrl, current.target.storedFingerprint, secretOrCode)
+					NativeGatewayAuthClient.loginWithSecret(
+						baseUrl = current.target.baseUrl,
+						storedPin = current.target.storedFingerprint,
+						secret = secretOrCode,
+						deviceLabel = deviceLabel,
+						cookieBridge = cookieBridge,
+					)
 				}
 			}
 			when (result) {
@@ -356,6 +539,7 @@ class NativeConnectionController(context: Context) {
 						storedCertificateSha256 = current.target.storedFingerprint,
 					)
 					_state.value = NativeConnectionUiState.Ready(config, current.target, isFixture = false)
+					refreshServersState()
 				}
 				is NativeAuthResult.Failure -> {
 					_state.value = current.copy(isSubmitting = false, errorMessage = result.message, mode = mode)
@@ -371,8 +555,21 @@ class NativeConnectionController(context: Context) {
 			is NativeConnectionUiState.Failed -> current.target
 			else -> null
 		} ?: return
-		NativeGatewayAuthClient.clearDeviceCookie(target.baseUrl)
-		proceedAfterTls(target)
+		if (!isLoopbackHost(target.baseUrl.host)) {
+			cookieBridge.clearDeviceCookies(target.baseUrl)
+		}
+		lastAutoReauthNamespace = null
+		proceedAfterTls(target, forceReAuth = true)
+	}
+
+	fun recoverFromUnauthenticated(failedConfig: NativeConnectionConfig) {
+		val ready = _state.value as? NativeConnectionUiState.Ready ?: return
+		if (ready.isFixture) return
+		val target = ready.target ?: return
+		val ns = failedConfig.storageNamespace()
+		if (ready.config.storageNamespace() != ns || lastAutoReauthNamespace == ns) return
+		lastAutoReauthNamespace = ns
+		proceedAfterTls(target, forceReAuth = true)
 	}
 
 	fun confirmImportLink(cfg: VisitorConfig) {
@@ -393,6 +590,7 @@ class NativeConnectionController(context: Context) {
 			tlsServerName = cfg.tlsServerName.orEmpty()
 		}
 		ProfileStore.upsert(prefs, profile)
+		refreshServersState()
 		connectProfile(profile)
 	}
 
@@ -408,21 +606,40 @@ class NativeConnectionController(context: Context) {
 		return true
 	}
 
-	fun saveDirectNode(existingId: String?, name: String, rawUrl: String): String? {
-		val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return "请输入合法的 HTTPS 地址"
-		if (parsed.scheme != "https") return "网关地址必须使用 https://"
+	fun saveDirectNode(existingId: String?, name: String, rawUrl: String): String? =
+		(saveDirectNodeResult(existingId, name, rawUrl) as? NativeServerSaveResult.Invalid)?.message
+
+	fun saveDirectNodeResult(existingId: String?, name: String, rawUrl: String): NativeServerSaveResult {
+		val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return NativeServerSaveResult.Invalid("请输入合法的 HTTPS 地址")
+		if (parsed.scheme != "https") return NativeServerSaveResult.Invalid("网关地址必须使用 https://")
 		val node = ProfileStore.DirectNode().apply {
 			id = existingId.orEmpty()
 			this.name = name.trim().ifBlank { parsed.host }
 			url = parsed.newBuilder().encodedPath("/").query(null).fragment(null).build().toString()
 		}
-		if (!node.isValid) return "无效的网关地址"
+		if (!node.isValid) return NativeServerSaveResult.Invalid("无效的网关地址")
 		ProfileStore.upsertDirect(prefs, node)
-		return null
+		refreshServersState()
+		return NativeServerSaveResult.Saved(NativeExistingSessionResolver.KIND_DIRECT, node.id)
 	}
 
 	fun deleteDirectNode(id: String) {
+		val removed = ProfileStore.listDirect(prefs).firstOrNull { it.id == id }
+		val wasActive = currentTargetId(NativeExistingSessionResolver.KIND_DIRECT) == id
 		ProfileStore.deleteDirect(prefs, id)
+		removed?.url?.toHttpUrlOrNull()?.let { parsed ->
+			prefs.edit().remove(CertPin.HOST_PREFIX + CertPin.hostLabel(parsed.host, parsed.port)).apply()
+		}
+		clearLastIfMatches(NativeExistingSessionResolver.KIND_DIRECT, id)
+		refreshServersState()
+		if (wasActive) {
+			lastAutoReauthNamespace = null
+			if (!connectLastServer()) {
+				stopActiveTunnel()
+				_state.value = NativeConnectionUiState.NeedsServerSetup
+				refreshServersState()
+			}
+		}
 	}
 
 	fun saveTunnelProfile(
@@ -434,9 +651,25 @@ class NativeConnectionController(context: Context) {
 		authToken: String,
 		secretKey: String,
 		strategy: String? = null,
-	): String? {
+	): String? = (saveTunnelProfileResult(
+		existingId, name, serverAddr, serverPort, tunnelName, authToken, secretKey, strategy,
+	) as? NativeServerSaveResult.Invalid)?.message
+
+	fun saveTunnelProfileResult(
+		existingId: String?,
+		name: String,
+		serverAddr: String,
+		serverPort: Int,
+		tunnelName: String,
+		authToken: String,
+		secretKey: String,
+		strategy: String? = null,
+	): NativeServerSaveResult {
 		if (serverAddr.isBlank() || serverPort !in 1..65535 || authToken.isBlank() || secretKey.isBlank()) {
-			return "请填写完整的 VPS 地址、控制端口、登录密钥与访客密钥"
+			return NativeServerSaveResult.Invalid("请填写完整的 VPS 地址、控制端口、登录密钥与访客密钥")
+		}
+		if (!ProfileStore.isValidTunnelNameInput(tunnelName)) {
+			return NativeServerSaveResult.Invalid("隧道名只能以字母开头，仅含字母、数字、- 和 _，最长 32 位")
 		}
 		val existing = existingId?.let { ProfileStore.get(prefs, it) }
 		val profile = (existing ?: ProfileStore.newProfile()).apply {
@@ -449,27 +682,95 @@ class NativeConnectionController(context: Context) {
 			if (strategy != null) this.strategy = strategy
 		}
 		ProfileStore.upsert(prefs, profile)
-		return null
+		refreshServersState()
+		return NativeServerSaveResult.Saved(NativeExistingSessionResolver.KIND_TUNNEL, profile.id)
+	}
+
+	fun handleSavedWithoutExplicitConnect(
+		result: NativeServerSaveResult.Saved,
+		previousTunnel: ProfileStore.Profile? = null,
+		previousDirect: ProfileStore.DirectNode? = null,
+	) {
+		val current = _state.value
+		when (result.kind) {
+			NativeExistingSessionResolver.KIND_TUNNEL -> {
+				val updated = ProfileStore.get(prefs, result.id) ?: return
+				val matchesActive = when (current) {
+					is NativeConnectionUiState.Ready -> current.target?.kind == result.kind && current.target.id == result.id
+					is NativeConnectionUiState.Failed -> current.target?.kind == result.kind && current.target.id == result.id
+					is NativeConnectionUiState.NeedsAuth -> current.target.kind == result.kind && current.target.id == result.id
+					else -> false
+				}
+				if (matchesActive) {
+					val paramsChanged = previousTunnel == null ||
+						previousTunnel.serverAddr != updated.serverAddr ||
+						previousTunnel.serverPort != updated.serverPort ||
+						previousTunnel.tunnelName != updated.tunnelName ||
+						previousTunnel.authToken != updated.authToken ||
+						previousTunnel.secretKey != updated.secretKey ||
+						ProfileStore.effectiveStrategy(previousTunnel) != ProfileStore.effectiveStrategy(updated)
+					if (current is NativeConnectionUiState.Ready && !paramsChanged) {
+						val newName = updated.name.ifBlank { updated.serverAddr }
+						_state.value = current.copy(target = current.target?.copy(name = newName))
+						refreshServersState()
+					} else {
+						connectProfile(updated)
+					}
+				} else if (tunnelBridge.isRunning()) {
+					startTunnelService()
+				}
+			}
+			NativeExistingSessionResolver.KIND_DIRECT -> {
+				val updated = ProfileStore.listDirect(prefs).firstOrNull { it.id == result.id } ?: return
+				val matchesActive = when (current) {
+					is NativeConnectionUiState.Ready -> current.target?.kind == result.kind && current.target.id == result.id
+					is NativeConnectionUiState.Failed -> current.target?.kind == result.kind && current.target.id == result.id
+					is NativeConnectionUiState.NeedsAuth -> current.target.kind == result.kind && current.target.id == result.id
+					else -> false
+				}
+				if (matchesActive) {
+					val urlChanged = previousDirect == null || previousDirect.url != updated.url
+					if (current is NativeConnectionUiState.Ready && !urlChanged) {
+						val newName = updated.name.ifBlank { updated.url }
+						_state.value = current.copy(target = current.target?.copy(name = newName))
+						refreshServersState()
+					} else {
+						connectDirect(updated)
+					}
+				}
+			}
+		}
 	}
 
 	fun deleteTunnelProfile(id: String) {
+		val wasActive = currentTargetId(NativeExistingSessionResolver.KIND_TUNNEL) == id
 		ProfileStore.delete(prefs, id)
+		prefs.edit().remove(CertPin.profileKey(id)).apply()
+		clearLastIfMatches(NativeExistingSessionResolver.KIND_TUNNEL, id)
+		refreshServersState()
+		if (wasActive) {
+			lastAutoReauthNamespace = null
+			if (!connectLastServer()) {
+				stopActiveTunnel()
+				_state.value = NativeConnectionUiState.NeedsServerSetup
+				refreshServersState()
+			}
+		} else if (tunnelBridge.isRunning()) {
+			startTunnelService()
+		}
 	}
 
 	fun stopActiveTunnel() {
 		releaseTunnelAttachment()
-		try {
-			appContext.stopService(Intent(appContext, TunnelService::class.java))
-		} catch (_: Exception) {
-		}
+		tunnelBridge.stop()
 	}
 
-	fun isTunnelRunning(): Boolean = TunnelService.isRunning()
+	fun isTunnelRunning(): Boolean = tunnelBridge.isRunning()
 
 	private fun releaseTunnelAttachment() {
 		recoveryJob?.cancel()
 		tunnelStopGeneration = null
-		TunnelService.setNativeSessionAttached(false)
+		tunnelBridge.setNativeSessionAttached(false)
 	}
 
 	/**
@@ -486,12 +787,12 @@ class NativeConnectionController(context: Context) {
 			return
 		}
 		fun stillCurrent(): Boolean = _state.value === ready &&
-			tunnelStopGeneration == TunnelService.userStopGeneration() &&
+			tunnelStopGeneration == tunnelBridge.userStopGeneration() &&
 			ProfileStore.getActiveId(prefs) == target.profileId
 		if (!stillCurrent()) return
 		recoveryJob = scope.launch {
-			val listening = TunnelService.isRunning() && withContext(Dispatchers.IO) {
-				isLoopbackOpen(target.rawPort)
+			val listening = tunnelBridge.isRunning() && withContext(ioDispatcher) {
+				tunnelBridge.isLoopbackOpen(target.rawPort)
 			}
 			if (!stillCurrent()) return@launch
 			if (!listening) {
@@ -502,13 +803,13 @@ class NativeConnectionController(context: Context) {
 				withTimeoutOrNull(TunnelReady.TUNNEL_READY_TIMEOUT_MS.toLong()) {
 					var attempts = 0
 					while (stillCurrent()) {
-						if (TunnelService.isRunning() && withContext(Dispatchers.IO) { isLoopbackOpen(target.rawPort) }) break
+						if (tunnelBridge.isRunning() && withContext(ioDispatcher) { tunnelBridge.isLoopbackOpen(target.rawPort) }) break
 						delay(TunnelReady.nextDelayMs(++attempts).toLong())
 					}
 				}
 			}
 			if (!stillCurrent()) return@launch
-			if (TunnelService.isRunning()) TunnelService.setNativeSessionAttached(true)
+			if (tunnelBridge.isRunning()) tunnelBridge.setNativeSessionAttached(true)
 			onReady(!listening)
 		}
 	}
@@ -527,15 +828,13 @@ class NativeConnectionController(context: Context) {
 		prefs.edit().remove(key).apply()
 	}
 
-	fun listSavedServers(): NativeServerSnapshot {
-		val current = (_state.value as? NativeConnectionUiState.Ready)?.target?.baseUrl?.toString().orEmpty()
-		return loadNativeServerSnapshot(appContext, current)
-	}
+	fun listSavedServers(): NativeServerSnapshot = readServersSnapshot().snapshot
 
 	fun listTunnelProfiles(): List<ProfileStore.Profile> = ProfileStore.list(prefs)
 	fun listDirectNodes(): List<ProfileStore.DirectNode> = ProfileStore.listDirect(prefs)
 
 	fun retryCurrent() {
+		lastAutoReauthNamespace = null
 		val current = _state.value
 		val target = when (current) {
 			is NativeConnectionUiState.Failed -> current.target
@@ -545,25 +844,38 @@ class NativeConnectionController(context: Context) {
 			connectById(target.kind, target.id)
 		} else if (!connectLastServer()) {
 			_state.value = NativeConnectionUiState.NeedsServerSetup
+			refreshServersState()
 		}
 	}
 
-	private fun startTunnelService() {
-		val svc = Intent(appContext, TunnelService::class.java).apply {
-			action = TunnelService.ACTION_SYNC
-			putExtra(
-				TunnelService.EXTRA_FLEET_SCOPE,
-				if (ProfileStore.preconnectSameFrps(prefs)) TunnelService.SCOPE_SAME_FRPS else TunnelService.SCOPE_ACTIVE,
-			)
-		}
-		try {
-			if (Build.VERSION.SDK_INT >= 26) appContext.startForegroundService(svc)
-			else appContext.startService(svc)
-		} catch (_: Exception) {
+	private fun currentTargetId(kind: String): String? {
+		val target = when (val current = _state.value) {
+			is NativeConnectionUiState.Ready -> current.target
+			is NativeConnectionUiState.Failed -> current.target
+			is NativeConnectionUiState.NeedsAuth -> current.target
+			is NativeConnectionUiState.NeedsCertTrust -> current.target
+			else -> null
+		} ?: return null
+		return target.id.takeIf { target.kind == kind }
+	}
+
+	private fun clearLastIfMatches(kind: String, id: String) {
+		val lastKind = prefs.getString(NativeExistingSessionResolver.KEY_LAST_KIND, "").orEmpty()
+		val lastId = prefs.getString(NativeExistingSessionResolver.KEY_LAST_ID, "").orEmpty()
+		if (lastKind == kind && lastId == id) {
+			prefs.edit()
+				.remove(NativeExistingSessionResolver.KEY_LAST_KIND)
+				.remove(NativeExistingSessionResolver.KEY_LAST_ID)
+				.apply()
 		}
 	}
 
-	private suspend fun waitForLoopbackPort(name: String, port: Int): Boolean = withContext(Dispatchers.IO) {
+	private fun isLoopbackHost(host: String): Boolean =
+		host == "127.0.0.1" || host.equals("localhost", ignoreCase = true) || host == "::1" || host == "[::1]"
+
+	private fun startTunnelService(): Int = tunnelBridge.startAndRequestSync()
+
+	private suspend fun waitForLoopbackPort(name: String, port: Int): Boolean = withContext(ioDispatcher) {
 		val start = System.currentTimeMillis()
 		val deadline = start + TunnelReady.TUNNEL_READY_TIMEOUT_MS
 		val signal = Object()
@@ -577,7 +889,7 @@ class NativeConnectionController(context: Context) {
 		var attempts = 0
 		try {
 			while (System.currentTimeMillis() < deadline) {
-				if (isLoopbackOpen(port)) return@withContext true
+				if (tunnelBridge.isLoopbackOpen(port)) return@withContext true
 				attempts++
 				val elapsed = System.currentTimeMillis() - start
 				_state.value = NativeConnectionUiState.Connecting(name, TunnelReady.waitingLabel(elapsed))
@@ -598,21 +910,8 @@ class NativeConnectionController(context: Context) {
 		}
 	}
 
-	private fun isLoopbackOpen(port: Int): Boolean = try {
-		Socket().use { socket ->
-			socket.connect(InetSocketAddress("127.0.0.1", port), TunnelReady.PROBE_TIMEOUT_MS.toInt())
-			true
-		}
-	} catch (_: Exception) {
-		false
-	}
-
 	private fun readDeviceCookie(url: HttpUrl): String? {
-		val raw = try {
-			CookieManager.getInstance().getCookie(url.toString()).orEmpty()
-		} catch (_: Throwable) {
-			""
-		}
+		val raw = cookieBridge.readCookieHeader(url)
 		val filtered = raw.split(';')
 			.map { it.trim() }
 			.filter { part ->
@@ -633,8 +932,28 @@ class NativeConnectionController(context: Context) {
 	}
 
 	fun dispose() {
+		prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
 		activeJob?.cancel()
 		scope.cancel()
 		releaseTunnelAttachment()
 	}
+
+	companion object {
+		private val SERVER_PREF_KEYS = setOf(
+			"vp_profiles",
+			"vp_active_id",
+			ProfileStore.KEY_DIRECT_NODES,
+			ProfileStore.KEY_DIRECT_ACTIVE,
+			NativeExistingSessionResolver.KEY_LAST_KIND,
+			NativeExistingSessionResolver.KEY_LAST_ID,
+		)
+	}
+}
+
+internal const val DEFAULT_TUNNEL_SERVER_PORT = 7000
+
+internal fun parseTunnelServerPortInput(raw: String): Int {
+	val trimmed = raw.trim()
+	if (trimmed.isEmpty()) return DEFAULT_TUNNEL_SERVER_PORT
+	return trimmed.toIntOrNull() ?: -1
 }

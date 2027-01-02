@@ -1,7 +1,6 @@
 package com.xiufeigo.dshremote;
 
 import android.content.SharedPreferences;
-import android.text.TextUtils;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -225,7 +224,7 @@ public final class ProfileStore {
 
 	public static void upsertDirect(SharedPreferences prefs, DirectNode node) {
 		if (!node.isValid()) throw new IllegalArgumentException("无效的 HTTPS 网关地址");
-		if (TextUtils.isEmpty(node.id)) node.id = UUID.randomUUID().toString();
+		if (isEmpty(node.id)) node.id = UUID.randomUUID().toString();
 		List<DirectNode> nodes = listDirect(prefs);
 		for (int i = 0; i < nodes.size(); i++) {
 			if (node.id.equals(nodes.get(i).id)) {
@@ -266,7 +265,7 @@ public final class ProfileStore {
 	public static List<Profile> list(SharedPreferences prefs) {
 		List<Profile> out = new ArrayList<>();
 		String raw = prefs.getString(KEY_PROFILES, "");
-		if (TextUtils.isEmpty(raw)) return out;
+		if (isEmpty(raw)) return out;
 		try {
 			JSONArray arr = new JSONArray(raw);
 			for (int i = 0; i < arr.length(); i++) {
@@ -300,7 +299,7 @@ public final class ProfileStore {
 	public static Profile getActive(SharedPreferences prefs) {
 		String id = getActiveId(prefs);
 		List<Profile> profiles = list(prefs);
-		if (!TextUtils.isEmpty(id)) {
+		if (!isEmpty(id)) {
 			for (Profile p : profiles) {
 				if (id.equals(p.id)) return p;
 			}
@@ -309,7 +308,7 @@ public final class ProfileStore {
 	}
 
 	public static Profile get(SharedPreferences prefs, String id) {
-		if (TextUtils.isEmpty(id)) return null;
+		if (isEmpty(id)) return null;
 		for (Profile p : list(prefs)) {
 			if (id.equals(p.id)) return p;
 		}
@@ -331,7 +330,7 @@ public final class ProfileStore {
 		}
 		if (!found) profiles.add(profile);
 		saveAll(prefs, profiles);
-		if (TextUtils.isEmpty(getActiveId(prefs))) setActiveId(prefs, profile.id);
+		if (isEmpty(getActiveId(prefs))) setActiveId(prefs, profile.id);
 	}
 
 	public static void delete(SharedPreferences prefs, String id) {
@@ -413,7 +412,7 @@ public final class ProfileStore {
 	}
 
 	public static String normalizeTunnelName(String raw) {
-		if (TextUtils.isEmpty(raw)) return DEFAULT_TUNNEL_NAME;
+		if (isEmpty(raw)) return DEFAULT_TUNNEL_NAME;
 		String trimmed = raw.trim();
 		if (trimmed.length() == 0) return DEFAULT_TUNNEL_NAME;
 		return TUNNEL_NAME.matcher(trimmed).matches() ? trimmed : DEFAULT_TUNNEL_NAME;
@@ -466,6 +465,10 @@ public final class ProfileStore {
 		return p;
 	}
 
+	private static boolean isEmpty(String value) {
+		return value == null || value.length() == 0;
+	}
+
 	/** 把上一版单条 vp_* 配置迁成一个配置组。 */
 	public static void migrateLegacy(SharedPreferences prefs) {
 		if (!list(prefs).isEmpty()) return;
@@ -474,7 +477,7 @@ public final class ProfileStore {
 		if (!legacy.isValid()) return;
 		Profile p = new Profile();
 		p.id = UUID.randomUUID().toString();
-		p.name = TextUtils.isEmpty(legacy.serverName) || "dsh-remote".equals(legacy.serverName)
+		p.name = isEmpty(legacy.serverName) || "dsh-remote".equals(legacy.serverName)
 			? legacy.serverAddr
 			: legacy.serverName;
 		p.serverAddr = legacy.serverAddr;

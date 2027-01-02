@@ -328,12 +328,14 @@ fun NativeServerManagerScreen(
 	onClose: () -> Unit,
 	onConnectTunnel: (ProfileStore.Profile) -> Unit,
 	onConnectDirect: (ProfileStore.DirectNode) -> Unit,
-	onSaveDirect: (existingId: String?, name: String, url: String) -> String?,
+	onSaveDirect: (existingId: String?, name: String, url: String) -> NativeServerSaveResult,
 	onDeleteDirect: (String) -> Unit,
-	onSaveTunnel: (existingId: String?, name: String, addr: String, port: Int, tunnelName: String, authToken: String, secretKey: String) -> String?,
+	onSaveTunnel: (existingId: String?, name: String, addr: String, port: Int, tunnelName: String, authToken: String, secretKey: String, strategy: String) -> NativeServerSaveResult,
 	onDeleteTunnel: (String) -> Unit,
 	onImportLink: (String) -> Boolean,
 	onResetPin: (kind: String, id: String, url: String?) -> Unit,
+	onSavedWithoutConnect: (NativeServerSaveResult.Saved, ProfileStore.Profile?, ProfileStore.DirectNode?) -> Unit = { _, _, _ -> },
+	onConnectAfterSave: (kind: String, id: String) -> Unit = { _, _ -> },
 ) {
 	val colors = DshTheme.colors
 	val spacing = DshTheme.spacing
@@ -345,7 +347,6 @@ fun NativeServerManagerScreen(
 	var showImport by remember { mutableStateOf(false) }
 	var importText by remember { mutableStateOf("") }
 	var formError by remember { mutableStateOf<String?>(null) }
-	var refreshTick by remember { mutableStateOf(0) }
 	val inSubForm = addingDirect || editingDirect != null || addingTunnel || editingTunnel != null || showImport
 	fun exitSubForm() {
 		addingDirect = false
@@ -413,12 +414,11 @@ fun NativeServerManagerScreen(
 										variant = DshButtonVariant.Danger,
 										size = DshButtonSize.Sm,
 										onClick = {
-											onDeleteDirect(existing.id)
-											editingDirect = null
-											addingDirect = false
-											formError = null
-											refreshTick++
-										},
+										onDeleteDirect(existing.id)
+										editingDirect = null
+										addingDirect = false
+										formError = null
+									},
 									)
 								}
 								Spacer(Modifier.weight(1f))
@@ -430,16 +430,33 @@ fun NativeServerManagerScreen(
 								)
 								DshButton(
 									label = NativeStrings.save,
+									variant = DshButtonVariant.Outline,
+									size = DshButtonSize.Sm,
+									onClick = {
+										when (val res = onSaveDirect(existing?.id, name, url)) {
+											is NativeServerSaveResult.Invalid -> formError = res.message
+											is NativeServerSaveResult.Saved -> {
+												editingDirect = null
+												addingDirect = false
+												formError = null
+												onSavedWithoutConnect(res, null, existing)
+											}
+										}
+									},
+								)
+								DshButton(
+									label = "保存并连接",
 									variant = DshButtonVariant.Primary,
 									size = DshButtonSize.Sm,
 									onClick = {
-										val err = onSaveDirect(existing?.id, name, url)
-										if (err != null) formError = err
-										else {
-											editingDirect = null
-											addingDirect = false
-											formError = null
-											refreshTick++
+										when (val res = onSaveDirect(existing?.id, name, url)) {
+											is NativeServerSaveResult.Invalid -> formError = res.message
+											is NativeServerSaveResult.Saved -> {
+												editingDirect = null
+												addingDirect = false
+												formError = null
+												onConnectAfterSave(res.kind, res.id)
+											}
 										}
 									},
 								)
@@ -450,10 +467,15 @@ fun NativeServerManagerScreen(
 					val existing = editingTunnel
 					var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
 					var addr by remember(existing?.id) { mutableStateOf(existing?.serverAddr.orEmpty()) }
-					var portStr by remember(existing?.id) { mutableStateOf((existing?.serverPort ?: 7000).toString()) }
-					var tunnelName by remember(existing?.id) { mutableStateOf(existing?.tunnelName ?: ProfileStore.DEFAULT_TUNNEL_NAME) }
+					var portStr by remember(existing?.id) {
+						mutableStateOf(existing?.serverPort?.takeIf { it > 0 }?.toString().orEmpty())
+					}
+					var tunnelName by remember(existing?.id) { mutableStateOf(existing?.tunnelName.orEmpty()) }
 					var authToken by remember(existing?.id) { mutableStateOf(existing?.authToken.orEmpty()) }
 					var secretKey by remember(existing?.id) { mutableStateOf(existing?.secretKey.orEmpty()) }
+					var strategy by remember(existing?.id) {
+						mutableStateOf(existing?.strategy?.ifBlank { VisitorConfig.STRATEGY_P2P } ?: VisitorConfig.STRATEGY_P2P)
+					}
 					DshKimiSettingsGroup(
 						title = if (existing != null) NativeStrings.connEditTunnel else NativeStrings.connAddTunnel,
 						isDetail = true,
@@ -464,10 +486,29 @@ fun NativeServerManagerScreen(
 						) {
 							LabeledConnField(NativeStrings.connServerName, name, { name = it }, NativeStrings.connServerName)
 							LabeledConnField(NativeStrings.connVpsAddr, addr, { addr = it }, NativeStrings.connVpsAddr)
-							LabeledConnField(NativeStrings.connVpsPort, portStr, { portStr = it }, NativeStrings.connVpsPort)
-							LabeledConnField(NativeStrings.connTunnelName, tunnelName, { tunnelName = it }, NativeStrings.connTunnelName)
+							LabeledConnField(NativeStrings.connVpsPort, portStr, { portStr = it }, DEFAULT_TUNNEL_SERVER_PORT.toString())
+							LabeledConnField(NativeStrings.connTunnelName, tunnelName, { tunnelName = it }, ProfileStore.DEFAULT_TUNNEL_NAME)
 							LabeledConnField(NativeStrings.connAuthToken, authToken, { authToken = it }, NativeStrings.connAuthToken, masked = true)
 							LabeledConnField(NativeStrings.connSecretKey, secretKey, { secretKey = it }, NativeStrings.connSecretKey, masked = true)
+							Column(verticalArrangement = Arrangement.spacedBy(spacing.xs)) {
+								BasicText("连接策略", style = typography.captionStrong12(colors.labelSecondary))
+								Row(horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
+									StrategyCard(
+										title = "打洞优先",
+										subtitle = "低延迟直连，失败自动回落中转",
+										selected = strategy != VisitorConfig.STRATEGY_RELAY,
+										onClick = { strategy = VisitorConfig.STRATEGY_P2P },
+										modifier = Modifier.weight(1f),
+									)
+									StrategyCard(
+										title = "只用中转",
+										subtitle = "稳定性优先，绕过严格 NAT",
+										selected = strategy == VisitorConfig.STRATEGY_RELAY,
+										onClick = { strategy = VisitorConfig.STRATEGY_RELAY },
+										modifier = Modifier.weight(1f),
+									)
+								}
+							}
 							formError?.let { BasicText(it, style = typography.caption12(colors.stateErrorPrimary)) }
 							Row(horizontalArrangement = Arrangement.spacedBy(spacing.md), modifier = Modifier.fillMaxWidth()) {
 								if (existing != null) {
@@ -480,7 +521,6 @@ fun NativeServerManagerScreen(
 											editingTunnel = null
 											addingTunnel = false
 											formError = null
-											refreshTick++
 										},
 									)
 								}
@@ -493,17 +533,35 @@ fun NativeServerManagerScreen(
 								)
 								DshButton(
 									label = NativeStrings.save,
+									variant = DshButtonVariant.Outline,
+									size = DshButtonSize.Sm,
+									onClick = {
+										val port = parseTunnelServerPortInput(portStr)
+										when (val res = onSaveTunnel(existing?.id, name, addr, port, tunnelName, authToken, secretKey, strategy)) {
+											is NativeServerSaveResult.Invalid -> formError = res.message
+											is NativeServerSaveResult.Saved -> {
+												editingTunnel = null
+												addingTunnel = false
+												formError = null
+												onSavedWithoutConnect(res, existing, null)
+											}
+										}
+									},
+								)
+								DshButton(
+									label = "保存并连接",
 									variant = DshButtonVariant.Primary,
 									size = DshButtonSize.Sm,
 									onClick = {
-										val port = portStr.trim().toIntOrNull() ?: 0
-										val err = onSaveTunnel(existing?.id, name, addr, port, tunnelName, authToken, secretKey)
-										if (err != null) formError = err
-										else {
-											editingTunnel = null
-											addingTunnel = false
-											formError = null
-											refreshTick++
+										val port = parseTunnelServerPortInput(portStr)
+										when (val res = onSaveTunnel(existing?.id, name, addr, port, tunnelName, authToken, secretKey, strategy)) {
+											is NativeServerSaveResult.Invalid -> formError = res.message
+											is NativeServerSaveResult.Saved -> {
+												editingTunnel = null
+												addingTunnel = false
+												formError = null
+												onConnectAfterSave(res.kind, res.id)
+											}
 										}
 									},
 								)
@@ -550,8 +608,6 @@ fun NativeServerManagerScreen(
 						}
 					}
 				} else {
-					@Suppress("UNUSED_EXPRESSION")
-					refreshTick
 					if (tunnels.isEmpty() && directNodes.isEmpty()) {
 						DshSurfaceCard(
 							modifier = Modifier.widthIn(max = DshTheme.specialization.settingsRootMaxWidth).fillMaxWidth(),

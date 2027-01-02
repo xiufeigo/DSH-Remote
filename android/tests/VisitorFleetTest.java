@@ -19,6 +19,7 @@ public final class VisitorFleetTest {
 		preferredPortGoesToActive();
 		duplicateNameGetsSuffix();
 		duplicatePortReassigned();
+		stickyScopeSameFrpsStaysStable();
 		if (!failures.isEmpty()) {
 			for (String failure : failures) System.out.println("FAIL " + failure);
 			throw new AssertionError(failures.size() + " failed, " + passed + " passed");
@@ -29,7 +30,7 @@ public final class VisitorFleetTest {
 	private static void sameTomlAsSingle() {
 		ProfileStore.Profile profile = machine("a", "vps.example", "pc-a", 0);
 		List<ProfileStore.Profile> profiles = list(profile);
-		check(VisitorFleet.assignPorts(profiles, "a", 0), "第一台会分到端口");
+		check(VisitorFleet.assignPorts(profiles, "a", 0, port -> true), "第一台会分到端口");
 		check(profile.bindPort == ProfileStore.BIND_PORT, "第一台拿 18443");
 		String fleet = VisitorFleet.build(profiles, "", false).get(0).toml;
 		check(fleet.equals(profile.toVisitorConfig().toToml()), "只有一台时，合并 toml 与单访客 toml 逐字相同");
@@ -39,7 +40,7 @@ public final class VisitorFleetTest {
 		ProfileStore.Profile first = machine("a", "vps.example", "pc-a", 0);
 		ProfileStore.Profile second = machine("b", "vps.example", "pc-b", 0);
 		List<ProfileStore.Profile> profiles = list(first, second);
-		VisitorFleet.assignPorts(profiles, "a", 0);
+		VisitorFleet.assignPorts(profiles, "a", 0, port -> true);
 		check(first.bindPort != second.bindPort, "两台端口不同");
 		check(second.bindPort == ProfileStore.PORT_RANGE_MIN, "第二台从 16225 开始");
 		List<VisitorFleet.Group> groups = VisitorFleet.build(profiles, "", false);
@@ -89,14 +90,14 @@ public final class VisitorFleetTest {
 		ProfileStore.Profile first = machine("a", "vps.example", "pc-a", 16230);
 		ProfileStore.Profile second = machine("b", "vps.example", "pc-b", 16231);
 		List<ProfileStore.Profile> profiles = list(first, second);
-		check(!VisitorFleet.assignPorts(profiles, "a", 18443), "已经记下的端口不再改");
+		check(!VisitorFleet.assignPorts(profiles, "a", 18443, port -> true), "已经记下的端口不再改");
 		check(first.bindPort == 16230 && second.bindPort == 16231, "两次分配结果相同");
 	}
 
 	private static void preferredPortGoesToActive() {
 		ProfileStore.Profile active = machine("a", "vps.example", "pc-a", 0);
 		ProfileStore.Profile other = machine("b", "vps.example", "pc-b", 0);
-		VisitorFleet.assignPorts(list(active, other), "a", 16228);
+		VisitorFleet.assignPorts(list(active, other), "a", 16228, port -> true);
 		check(active.bindPort == 16228, "当前这台沿用上次绑上的端口");
 		check(other.bindPort == ProfileStore.BIND_PORT, "另一台再拿首选端口");
 	}
@@ -113,9 +114,25 @@ public final class VisitorFleetTest {
 	private static void duplicatePortReassigned() {
 		ProfileStore.Profile first = machine("a", "vps.example", "pc-a", 18443);
 		ProfileStore.Profile second = machine("b", "vps.example", "pc-b", 18443);
-		check(VisitorFleet.assignPorts(list(first, second), "a", 0), "撞端口要改掉一台");
+		check(VisitorFleet.assignPorts(list(first, second), "a", 0, port -> true), "撞端口要改掉一台");
 		check(first.bindPort == 18443, "先出现的那台留在 18443");
 		check(second.bindPort == ProfileStore.PORT_RANGE_MIN, "撞车的那台顺延");
+	}
+
+	private static void stickyScopeSameFrpsStaysStable() {
+		ProfileStore.Profile first = machine("a", "vps.example", "pc-a", 18443);
+		ProfileStore.Profile second = machine("b", "vps.example", "pc-b", 16225);
+		second.strategy = VisitorConfig.STRATEGY_RELAY;
+		ProfileStore.Profile other = machine("c", "other.example", "pc-c", 16226);
+		List<ProfileStore.Profile> profiles = list(first, second, other);
+		String keyA = VisitorFleet.stickyScopeKey(profiles, "a", true);
+		String keyB = VisitorFleet.stickyScopeKey(profiles, "b", true);
+		String keyC = VisitorFleet.stickyScopeKey(profiles, "c", true);
+		check(keyA.equals(keyB), "sameFrps 下切换同中转兄弟机保持相同 stickyScopeKey");
+		check(!keyA.equals(keyC), "sameFrps 下切换不同 frps 必须隔离 stickyScopeKey");
+		String singleA = VisitorFleet.stickyScopeKey(profiles, "a", false);
+		String singleB = VisitorFleet.stickyScopeKey(profiles, "b", false);
+		check(!singleA.equals(singleB), "single 模式下按单机与策略隔离 stickyScopeKey");
 	}
 
 	private static ProfileStore.Profile machine(String id, String host, String tunnel, int port) {

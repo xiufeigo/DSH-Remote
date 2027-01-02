@@ -62,7 +62,6 @@ class NativeSessionsActivity : ComponentActivity() {
 	private lateinit var connectionController: NativeConnectionController
 	private var debugGlassOverride: GlassMode? = null
 	private var specializationEnabled by mutableStateOf(true)
-	private var serverSnapshot by mutableStateOf(NativeServerSnapshot("当前服务器", emptyList()))
 	private var serverPickerOpen by mutableStateOf(false)
 	private var mobileDrawerOpen by mutableStateOf(false)
 	private var showServerManager by mutableStateOf(false)
@@ -135,6 +134,7 @@ class NativeSessionsActivity : ComponentActivity() {
 		setContent {
 			val appearanceSettings by NativeAppearancePreferences.settingsFlow.collectAsState()
 			val connectionState by connectionController.state.collectAsState()
+			val serversState by connectionController.serversState.collectAsState()
 			val pendingImport by connectionController.pendingImportState.collectAsState()
 			val effectiveGlassMode = debugGlassOverride ?: appearanceSettings.glassMode
 			val darkTheme = when (appearanceSettings.themeMode) {
@@ -144,7 +144,11 @@ class NativeSessionsActivity : ComponentActivity() {
 			}
 
 			LaunchedEffect(connectionState) {
-				val ready = connectionState as? NativeConnectionUiState.Ready ?: return@LaunchedEffect
+				val ready = connectionState as? NativeConnectionUiState.Ready
+				if (ready == null) {
+					clearSessionsViewModel()
+					return@LaunchedEffect
+				}
 				ensureSessionsViewModel(ready.config)
 				showServerManager = false
 			}
@@ -152,6 +156,13 @@ class NativeSessionsActivity : ComponentActivity() {
 			val currentSessionsVm = sessionsViewModel
 			val sessionsState = currentSessionsVm?.state?.collectAsState()?.value
 			val inlineTimelineVm = activeTimelineViewModel
+
+			LaunchedEffect(connectionState, sessionsState?.errorCode) {
+				val ready = connectionState as? NativeConnectionUiState.Ready ?: return@LaunchedEffect
+				if (!ready.isFixture && sessionsState?.errorCode == "unauthenticated") {
+					connectionController.recoverFromUnauthenticated(ready.config)
+				}
+			}
 
 			// Open newly created or forked sessions uniformly inline on BOTH phone and tablet.
 			LaunchedEffect(sessionsState?.lastCreatedSessionId) {
@@ -295,8 +306,8 @@ class NativeSessionsActivity : ComponentActivity() {
 					}
 					showServerManager -> {
 						NativeServerManagerScreen(
-							tunnels = connectionController.listTunnelProfiles(),
-							directNodes = connectionController.listDirectNodes(),
+							tunnels = serversState.tunnels,
+							directNodes = serversState.directNodes,
 							canClose = connectionState is NativeConnectionUiState.Ready,
 							onClose = { showServerManager = false },
 							onConnectTunnel = { profile ->
@@ -307,29 +318,38 @@ class NativeSessionsActivity : ComponentActivity() {
 								showServerManager = false
 								connectionController.connectDirect(node)
 							},
-							onSaveDirect = connectionController::saveDirectNode,
+							onSaveDirect = connectionController::saveDirectNodeResult,
 							onDeleteDirect = connectionController::deleteDirectNode,
-							onSaveTunnel = connectionController::saveTunnelProfile,
+							onSaveTunnel = connectionController::saveTunnelProfileResult,
 							onDeleteTunnel = connectionController::deleteTunnelProfile,
 							onImportLink = connectionController::importUriText,
 							onResetPin = connectionController::clearServerPin,
+							onSavedWithoutConnect = connectionController::handleSavedWithoutExplicitConnect,
+							onConnectAfterSave = { kind, id ->
+								showServerManager = false
+								connectionController.connectById(kind, id)
+							},
 						)
 					}
 					else -> when (val conn = connectionState) {
 						NativeConnectionUiState.NeedsServerSetup -> {
 							NativeServerManagerScreen(
-								tunnels = connectionController.listTunnelProfiles(),
-								directNodes = connectionController.listDirectNodes(),
+								tunnels = serversState.tunnels,
+								directNodes = serversState.directNodes,
 								canClose = false,
 								onClose = {},
 								onConnectTunnel = connectionController::connectProfile,
 								onConnectDirect = connectionController::connectDirect,
-								onSaveDirect = connectionController::saveDirectNode,
+								onSaveDirect = connectionController::saveDirectNodeResult,
 								onDeleteDirect = connectionController::deleteDirectNode,
-								onSaveTunnel = connectionController::saveTunnelProfile,
+								onSaveTunnel = connectionController::saveTunnelProfileResult,
 								onDeleteTunnel = connectionController::deleteTunnelProfile,
 								onImportLink = connectionController::importUriText,
 								onResetPin = connectionController::clearServerPin,
+								onSavedWithoutConnect = connectionController::handleSavedWithoutExplicitConnect,
+								onConnectAfterSave = { kind, id ->
+									connectionController.connectById(kind, id)
+								},
 							)
 						}
 						is NativeConnectionUiState.Connecting -> {
@@ -368,6 +388,7 @@ class NativeSessionsActivity : ComponentActivity() {
 							Box(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
 								RenderReadyWorkspaceBranch(
 									conn = conn,
+									serversState = serversState,
 									readySessionsState = readySessionsState,
 									currentSessionsVm = currentSessionsVm,
 									inlineTimelineVm = inlineTimelineVm,
@@ -378,6 +399,7 @@ class NativeSessionsActivity : ComponentActivity() {
 								if (settingsModalOpen && inlineSettingsVm != null) {
 									RenderInlineTabletSettingsOverlay(
 										conn = conn,
+										serversState = serversState,
 										readySessionsState = readySessionsState,
 										inlineSettingsVm = inlineSettingsVm,
 										appearanceSettings = appearanceSettings,
@@ -395,6 +417,7 @@ class NativeSessionsActivity : ComponentActivity() {
 	@Composable
 	private fun RenderReadyWorkspaceBranch(
 		conn: NativeConnectionUiState.Ready,
+		serversState: NativeSavedServersState,
 		readySessionsState: NativeSessionsUiState,
 		currentSessionsVm: NativeSessionsViewModel?,
 		inlineTimelineVm: NativeTimelineViewModel?,
@@ -404,7 +427,7 @@ class NativeSessionsActivity : ComponentActivity() {
 		NativeWorkspaceShellScreen(
 			state = readySessionsState,
 			appearance = appearanceSettings.copy(glassMode = effectiveGlassMode),
-			serverSnapshot = serverSnapshot,
+			serverSnapshot = serversState.snapshot,
 			serverPickerOpen = serverPickerOpen,
 			tunnelRunning = connectionController.isTunnelRunning(),
 			isConnectingServer = false,
@@ -420,46 +443,22 @@ class NativeSessionsActivity : ComponentActivity() {
 			},
 			onOpenMobileDrawer = { mobileDrawerOpen = true },
 			onDismissMobileDrawer = { mobileDrawerOpen = false },
-			onToggleServerPicker = {
-				serverSnapshot = loadNativeServerSnapshot(this@NativeSessionsActivity, conn.config.baseUrl.toString())
-				serverPickerOpen = !serverPickerOpen
-			},
+			onToggleServerPicker = { serverPickerOpen = !serverPickerOpen },
 			onDismissServerPicker = { serverPickerOpen = false },
 			onSelectServer = ::switchServer,
-			onFindTunnelProfile = { id -> connectionController.listTunnelProfiles().firstOrNull { it.id == id } },
-			onFindDirectNode = { id -> connectionController.listDirectNodes().firstOrNull { it.id == id } },
-			onSaveDirectNode = { id, name, url ->
-				val err = connectionController.saveDirectNode(id, name, url)
-				if (err == null) serverSnapshot = loadNativeServerSnapshot(this@NativeSessionsActivity, conn.config.baseUrl.toString())
-				err
-			},
-			onSaveTunnelProfile = { id, name, addr, port, tunnelName, token, secret, strategy ->
-				val err = connectionController.saveTunnelProfile(id, name, addr, port, tunnelName, token, secret, strategy)
-				if (err == null) serverSnapshot = loadNativeServerSnapshot(this@NativeSessionsActivity, conn.config.baseUrl.toString())
-				err
-			},
-			onDeleteDirectNode = { id ->
-				connectionController.deleteDirectNode(id)
-				serverSnapshot = loadNativeServerSnapshot(this@NativeSessionsActivity, conn.config.baseUrl.toString())
-			},
-			onDeleteTunnelProfile = { id ->
-				connectionController.deleteTunnelProfile(id)
-				serverSnapshot = loadNativeServerSnapshot(this@NativeSessionsActivity, conn.config.baseUrl.toString())
-			},
+			onFindTunnelProfile = { id -> serversState.tunnels.firstOrNull { it.id == id } },
+			onFindDirectNode = { id -> serversState.directNodes.firstOrNull { it.id == id } },
+			onSaveDirectNode = connectionController::saveDirectNodeResult,
+			onSaveTunnelProfile = connectionController::saveTunnelProfileResult,
+			onDeleteDirectNode = connectionController::deleteDirectNode,
+			onDeleteTunnelProfile = connectionController::deleteTunnelProfile,
 			onResetPin = connectionController::clearServerPin,
 			onImportLink = connectionController::importUriText,
-			onConnectAfterServerSave = { isTunnel, name, urlOrAddr ->
-				if (isTunnel) {
-					val match = connectionController.listTunnelProfiles().lastOrNull {
-						it.serverAddr == urlOrAddr.trim() || it.name == name.trim()
-					}
-					if (match != null) connectionController.connectProfile(match)
-				} else {
-					val match = connectionController.listDirectNodes().lastOrNull {
-						it.url.startsWith(urlOrAddr.trim().trimEnd('/')) || it.name == name.trim()
-					}
-					if (match != null) connectionController.connectDirect(match)
-				}
+			onConnectAfterServerSave = { kind, id ->
+				connectionController.connectById(kind, id)
+			},
+			onReauthenticate = {
+				if (!conn.isFixture) connectionController.requestReAuthCurrent()
 			},
 			onStopTunnel = {
 				connectionController.stopActiveTunnel()
@@ -474,13 +473,7 @@ class NativeSessionsActivity : ComponentActivity() {
 			onQueryChange = { currentSessionsVm?.onQueryChange(it) },
 			onSetArchiveFilter = { currentSessionsVm?.setArchiveFilter(it) },
 			onOpenWebView = ::openWebView,
-			onOpenConnectionSettings = {
-				if (readySessionsState.errorCode == "unauthenticated" && !conn.isFixture) {
-					connectionController.requestReAuthCurrent()
-				} else {
-					showServerManager = true
-				}
-			},
+			onOpenConnectionSettings = { showServerManager = true },
 			onOpenSettings = { openSettings() },
 			onOpenSession = { session ->
 				mobileDrawerOpen = false
@@ -641,6 +634,7 @@ class NativeSessionsActivity : ComponentActivity() {
 	@Composable
 	private fun RenderInlineTabletSettingsOverlay(
 		conn: NativeConnectionUiState.Ready,
+		serversState: NativeSavedServersState,
 		readySessionsState: NativeSessionsUiState,
 		inlineSettingsVm: NativeSettingsViewModel,
 		appearanceSettings: NativeAppearanceSettings,
@@ -649,7 +643,7 @@ class NativeSessionsActivity : ComponentActivity() {
 		val inlineSettingsState by inlineSettingsVm.state.collectAsState()
 		NativeTabletSettingsModal(
 			state = inlineSettingsState,
-			friendlyServerName = serverSnapshot.currentName,
+			friendlyServerName = serversState.snapshot.currentName,
 			notifications = notificationSettings,
 			notificationSystemStatus = notificationSystemStatus,
 			appearance = appearanceSettings.copy(glassMode = effectiveGlassMode),
@@ -660,11 +654,7 @@ class NativeSessionsActivity : ComponentActivity() {
 			},
 			onOpenConnectionSettings = {
 				settingsModalOpen = false
-				if (readySessionsState.errorCode == "unauthenticated" && !conn.isFixture) {
-					connectionController.requestReAuthCurrent()
-				} else {
-					showServerManager = true
-				}
+				showServerManager = true
 			},
 			onOpenWebView = {
 				settingsModalOpen = false
@@ -754,18 +744,28 @@ class NativeSessionsActivity : ComponentActivity() {
 		}
 	}
 
-	private fun ensureSessionsViewModel(config: NativeConnectionConfig) {
-		val key = config.storageNamespace()
-		if (sessionsConfigKey == key && sessionsViewModel != null) {
-			serverSnapshot = loadNativeServerSnapshot(this, config.baseUrl.toString())
-			return
-		}
+	private fun clearSessionsViewModel() {
 		clearInlineSession()
 		settingsModalOpen = false
 		inlineSettingsStore?.clear()
 		inlineSettingsStore = null
 		inlineSettingsViewModel = null
 		sessionsStore?.clear()
+		sessionsStore = null
+		sessionsViewModel = null
+		sessionsConfigKey = null
+		activeConfig = null
+	}
+
+	private fun ensureSessionsViewModel(config: NativeConnectionConfig) {
+		val key = config.storageNamespace()
+		if (sessionsConfigKey == key && sessionsViewModel != null) {
+			if (sessionsViewModel?.state?.value?.errorCode != null) {
+				sessionsViewModel?.refresh()
+			}
+			return
+		}
+		clearSessionsViewModel()
 		val store = ViewModelStore()
 		val vm = ViewModelProvider(
 			store,
@@ -775,14 +775,12 @@ class NativeSessionsActivity : ComponentActivity() {
 		sessionsViewModel = vm
 		sessionsConfigKey = key
 		activeConfig = config
-		serverSnapshot = loadNativeServerSnapshot(this, config.baseUrl.toString())
 	}
 
 	override fun onResume() {
 		super.onResume()
 		if (::appearancePreferences.isInitialized) appearancePreferences.snapshot()
 		if (::notificationPreferences.isInitialized) refreshInlineNotificationState()
-		activeConfig?.let { serverSnapshot = loadNativeServerSnapshot(this, it.baseUrl.toString()) }
 		streamNotificationsAllowed = true
 		activeTimelineViewModel?.onNotificationForeground()
 		val previousPause = pausedAt ?: return
@@ -798,6 +796,7 @@ class NativeSessionsActivity : ComponentActivity() {
 
 	override fun onPause() {
 		pausedAt = SystemClock.elapsedRealtime()
+		NativeGatewayAuthClient.flushCookies()
 		if (::connectionController.isInitialized) connectionController.cancelForegroundRecovery()
 		if (streamNotificationsAllowed) activeTimelineViewModel?.onNotificationBackground()
 		super.onPause()

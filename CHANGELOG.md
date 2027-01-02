@@ -6,6 +6,24 @@
 
 ## 待发布
 
+## v2027.102.1（2027-01-02）修复 Android 同 frps 多服务器切换与连接管理刷新
+
+本版将桌面插件、配套网关和 Android App 的版本号一并升级到 `2027.102.1`（`versionCode 27010201`）。
+
+- **修复 Android 同 `frp server` 多服务器切换加载不出会话**：
+  - 根因 1：所有隧道共享 `127.0.0.1` 的 Android `CookieManager`，切到同 `frps` 的另一台隧道时直接复用前一台的 `dr_device_*` Cookie，跳过自动登录并触发 `401 unpaired-device`；现改为通过 `GET /__dsh_remote__/login` 核验当前网关真实会话归属（同步精确区分 `302 -> /__dsh_remote__/pair` 配对模式），失效或非本机 Cookie 时自动用本机访客密钥换票。
+  - 根因 2：`NativeGatewayAuthClient.submitAuth` 异步 `setCookie` 未等待主线程回调即读取旧 Cookie 并丢失新签发的 `Set-Cookie`，且 `NativeSessionsActivity.onPause()` 未落盘 Cookie；现改为等待主线程回调 + `flush()` 并保序合并新旧设备 Cookie（不丢失同机兄弟隧道凭据），同时统一复用 `device_login_name`。
+  - 根因 3：`TunnelService.syncFleet` 异步重启竞态与 `stickyContext` 在 `SCOPE_SAME_FRPS` 下拼接单机 `active.id` 误清 `stickyRelay`；现新增 `VisitorFleet.stickyScopeKey`（同中转按组键）与 `ACTION_SYNC` 完成栅栏 `EXTRA_SYNC_TOKEN`/`awaitSync`。
+  - 同族修复：`unauthenticated` 时自动重登一次并保留「服务器管理…」按钮直达管理页；左栏加载失败时不再虚假显示「暂无会话」而给出重试/重登入口；切出 `Ready` 时清理旧服务器 `ViewModelStore` 停止残留连接。
+- **修复 Android「连接与服务器」增删改后列表不刷新与同中转编辑串台**：
+  - `NativeConnectionController` 暴露响应式 `serversState`（监听 `SharedPreferences` 并在每次变更后同步刷新），`NativeSessionsActivity` 全面改用 `collectAsState()` 驱动管理页、侧边栏切换器与平板设置弹窗，删除失效的 `refreshTick`；
+  - 保存接口返回精确 `NativeServerSaveResult.Saved(kind, id)`，消除编辑同 `frps` 首台服务器点「保存并连接」时误连末台的 `lastOrNull` 缺陷；管理页隧道表单补齐连接策略、隧道名校验及「保存 / 保存并连接」双按钮，删除当前服务器后自动切换或回退初始设置并清理证书指纹。
+- **添加隧道表单改为占位底值而非预填默认文本**：管理页与弹窗在新增隧道时，「控制端口」与「隧道名」初始为空，以灰色占位底值展示默认值 `7000` 和 `dsh-remote`（修正弹窗旧文案「留空使用默认 dsh」）；留空保存自动回退默认值，非空非法端口仍报错，编辑已有服务器仍回填已保存值。
+- **Shift-Left 回归防线**：
+  - 移除 `ProfileStore.java` 对 `android.text.TextUtils` 的唯一 Android 依赖，新增 `NativeServerSwitchingAndManagerTest`（基于双 `SSLServerSocket` 模拟网关 + RFC 6265 主机维度异步 CookieJar，覆盖同 `frps` 往返切换、旧版 `dr_device`、粘性作用域稳定性、配对 302 判定与 `serversState` 响应式增删改）；
+  - `.github/workflows/android.yml` 接入 `:app:testDebugUnitTest`，`android/test-cache-session.ps1` 补入 `VisitorFleetTest` 与 `T113FallbackStickyTest`，`scripts/test-fix-regressions.mjs` 新增响应式列表、精确保存 ID 与 CI 单测门禁回归检查。
+- **文档整理**：重构精简根 `README.md`（置顶非官方声明、对齐 Kotlin 原生 Android 端与 `0.4.1` 插件规范）并同步更新 `AGENTS.md` 门禁说明。
+
 ## v2027.101.2（2027-01-01）插件严格对齐 DSH 0.4.1 插件规范
 
 本版将桌面插件、配套网关和 Android App 的版本号一并升级到 `2027.101.2`（`versionCode 27010102`）。

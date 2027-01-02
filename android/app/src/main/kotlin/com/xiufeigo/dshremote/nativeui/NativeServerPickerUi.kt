@@ -278,7 +278,7 @@ internal fun NativeServerPickerPill(
 internal fun NativeServerEditDialog(
 	initialTarget: NativeServerFormTarget,
 	onDismiss: () -> Unit,
-	onSaveDirect: (existingId: String?, name: String, url: String) -> String?,
+	onSaveDirect: (existingId: String?, name: String, url: String) -> NativeServerSaveResult,
 	onSaveTunnel: (
 		existingId: String?,
 		name: String,
@@ -288,11 +288,11 @@ internal fun NativeServerEditDialog(
 		authToken: String,
 		secretKey: String,
 		strategy: String,
-	) -> String?,
+	) -> NativeServerSaveResult,
 	onDeleteDirect: (String) -> Unit,
 	onDeleteTunnel: (String) -> Unit,
 	onResetPin: (kind: String, id: String, rawUrl: String?) -> Unit,
-	onConnectAfterSave: (isTunnel: Boolean, name: String, urlOrAddr: String) -> Unit,
+	onConnectAfterSave: (kind: String, id: String) -> Unit,
 ) {
 	val colors = DshTheme.colors
 	val spacing = DshTheme.spacing
@@ -310,7 +310,9 @@ internal fun NativeServerEditDialog(
 	// Tunnel fields
 	var tunnelNameLabel by remember(initialTarget) { mutableStateOf(initialTarget.tunnel?.name.orEmpty()) }
 	var serverAddr by remember(initialTarget) { mutableStateOf(initialTarget.tunnel?.serverAddr.orEmpty()) }
-	var serverPort by remember(initialTarget) { mutableStateOf(initialTarget.tunnel?.serverPort?.toString() ?: "7000") }
+	var serverPort by remember(initialTarget) {
+		mutableStateOf(initialTarget.tunnel?.serverPort?.takeIf { it > 0 }?.toString().orEmpty())
+	}
 	var frpTunnelName by remember(initialTarget) { mutableStateOf(initialTarget.tunnel?.tunnelName.orEmpty()) }
 	var authToken by remember(initialTarget) { mutableStateOf(initialTarget.tunnel?.authToken.orEmpty()) }
 	var secretKey by remember(initialTarget) { mutableStateOf(initialTarget.tunnel?.secretKey.orEmpty()) }
@@ -404,7 +406,7 @@ internal fun NativeServerEditDialog(
 						label = "控制端口",
 						value = serverPort,
 						onValueChange = { serverPort = it.filter { ch -> ch.isDigit() }.take(5); errorMsg = null },
-						placeholder = "7000",
+						placeholder = DEFAULT_TUNNEL_SERVER_PORT.toString(),
 						keyboardType = KeyboardType.Number,
 						imeAction = ImeAction.Next,
 						modifier = Modifier.weight(1f),
@@ -414,7 +416,7 @@ internal fun NativeServerEditDialog(
 					label = "隧道名称",
 					value = frpTunnelName,
 					onValueChange = { frpTunnelName = it },
-					placeholder = "留空使用默认 dsh",
+					placeholder = ProfileStore.DEFAULT_TUNNEL_NAME,
 					imeAction = ImeAction.Next,
 				)
 				SecretFormField(
@@ -521,30 +523,32 @@ internal fun NativeServerEditDialog(
 				size = DshButtonSize.Sm,
 				onClick = {
 					if (modeIndex == 1) {
-						val err = onSaveDirect(initialTarget.direct?.id, directName, directUrl)
-						if (err != null) {
-							errorMsg = err
-						} else {
-							onDismiss()
-							onConnectAfterSave(false, directName, directUrl)
+						when (val res = onSaveDirect(initialTarget.direct?.id, directName, directUrl)) {
+							is NativeServerSaveResult.Invalid -> errorMsg = res.message
+							is NativeServerSaveResult.Saved -> {
+								onDismiss()
+								onConnectAfterSave(res.kind, res.id)
+							}
 						}
 					} else {
-						val portInt = serverPort.toIntOrNull() ?: 0
-						val err = onSaveTunnel(
-							initialTarget.tunnel?.id,
-							tunnelNameLabel,
-							serverAddr,
-							portInt,
-							frpTunnelName,
-							authToken,
-							secretKey,
-							strategy,
-						)
-						if (err != null) {
-							errorMsg = err
-						} else {
-							onDismiss()
-							onConnectAfterSave(true, tunnelNameLabel, serverAddr)
+						val portInt = parseTunnelServerPortInput(serverPort)
+						when (
+							val res = onSaveTunnel(
+								initialTarget.tunnel?.id,
+								tunnelNameLabel,
+								serverAddr,
+								portInt,
+								frpTunnelName,
+								authToken,
+								secretKey,
+								strategy,
+							)
+						) {
+							is NativeServerSaveResult.Invalid -> errorMsg = res.message
+							is NativeServerSaveResult.Saved -> {
+								onDismiss()
+								onConnectAfterSave(res.kind, res.id)
+							}
 						}
 					}
 				},
@@ -665,7 +669,7 @@ private fun SecretFormField(
 }
 
 @Composable
-private fun StrategyCard(
+internal fun StrategyCard(
 	title: String,
 	subtitle: String,
 	selected: Boolean,

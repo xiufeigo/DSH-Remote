@@ -58,8 +58,13 @@ jobs:
           sdkmanager --install "platforms;android-36" "build-tools;35.0.0" >/dev/null
           yes | sdkmanager --licenses >/dev/null || true
 
-      - name: 验证静态缓存、登录页识别与切换服务器
+      - name: 验证静态缓存、登录页识别、访客集与切换服务器
         run: pwsh -NoProfile -File android/test-cache-session.ps1
+
+      - name: 运行 Android JVM 单元测试（:app:testDebugUnitTest）
+        env:
+          ANDROID_SDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}
+        run: pwsh -NoProfile -File android/build-gradle-spike.ps1 -Variant debug -UnitTests
 
       - name: 构建签名 APK（Gradle/AGP；build.ps1 自动校验并准备 frpc）
         working-directory: android

@@ -54,6 +54,7 @@ public class TunnelService extends Service {
 	/** 按已保存的配置组重写 frpc：同一台 frps 上的访客进同一个进程。 */
 	public static final String ACTION_SYNC = "com.xiufeigo.dshremote.action.SYNC_FLEET";
 	public static final String EXTRA_FLEET_SCOPE = "dshr_fleet_scope";
+	public static final String EXTRA_SYNC_TOKEN = "dshr_sync_token";
 	static final String EXTRA_STAGING_PROFILE = "dshr_staging_profile";
 	public static final String SCOPE_FULL = "full";
 	public static final String SCOPE_ACTIVE = "active";
@@ -102,6 +103,39 @@ public class TunnelService extends Service {
 	// may only release its own hold, regardless of the Activity teardown order.
 	private static volatile boolean nativeSessionAttached;
 	private static volatile int userStopGeneration;
+	private static final java.util.concurrent.atomic.AtomicInteger SYNC_SEQ = new java.util.concurrent.atomic.AtomicInteger();
+	private static volatile int completedSyncToken;
+	private static final Object SYNC_WAIT_LOCK = new Object();
+
+	public static int issueSyncToken() {
+		return SYNC_SEQ.incrementAndGet();
+	}
+
+	private static void completeSyncToken(int token) {
+		if (token <= 0) return;
+		synchronized (SYNC_WAIT_LOCK) {
+			if (token > completedSyncToken) completedSyncToken = token;
+			SYNC_WAIT_LOCK.notifyAll();
+		}
+	}
+
+	public static boolean awaitSync(int token, long timeoutMs) {
+		if (token <= 0) return true;
+		long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+		synchronized (SYNC_WAIT_LOCK) {
+			while (completedSyncToken < token) {
+				long remaining = deadline - System.currentTimeMillis();
+				if (remaining <= 0L) return false;
+				try {
+					SYNC_WAIT_LOCK.wait(remaining);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					return false;
+				}
+			}
+			return true;
+		}
+	}
 
 	public static int userStopGeneration() {
 		return userStopGeneration;
@@ -276,7 +310,8 @@ public class TunnelService extends Service {
 			scope = SCOPE_SAME_FRPS;
 		}
 		stagingProfileId = intent == null ? null : intent.getStringExtra(EXTRA_STAGING_PROFILE);
-		syncFleet(canonicalScope(scope, prefs));
+		final int syncToken = intent == null ? 0 : intent.getIntExtra(EXTRA_SYNC_TOKEN, 0);
+		syncFleet(canonicalScope(scope, prefs), syncToken);
 		return START_STICKY;
 	}
 
@@ -304,80 +339,84 @@ public class TunnelService extends Service {
 	 * 把已保存的隧道收成若干 frpc 进程：同一台 frps 的访客写进同一份 toml。
 	 * 文本没变并且进程还活着时不重启，避免切服务器时把当前页的连接掐掉。
 	 */
-	private void syncFleet(final String scope) {
+	private void syncFleet(final String scope, final int syncToken) {
 		publishForeground();
 		final int generation = ++fleetGeneration;
 		getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE).edit()
 			.putString(ProfileStore.KEY_FLEET_SCOPE, scope).apply();
 		PROCESS_QUEUE.execute(() -> {
-			synchronized (frpcLock) {
-				if (generation != fleetGeneration || instance != TunnelService.this) return;
-				noteStickyOnSync();
-				SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
-				List<ProfileStore.Profile> profiles = ProfileStore.list(prefs);
-				String activeId = ProfileStore.getActiveId(prefs);
-				int preferred = activeId.equals(prefs.getString(ProfileStore.KEY_TUNNEL_PROFILE, ""))
-					? prefs.getInt(ProfileStore.KEY_BOUND_PORT, 0) : 0;
-				if (VisitorFleet.assignPorts(profiles, activeId, preferred)) {
-					ProfileStore.saveAll(prefs, profiles);
+			try {
+				synchronized (frpcLock) {
+					if (generation != fleetGeneration || instance != TunnelService.this) return;
+					noteStickyOnSync();
+					SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
+					List<ProfileStore.Profile> profiles = ProfileStore.list(prefs);
+					String activeId = ProfileStore.getActiveId(prefs);
+					int preferred = activeId.equals(prefs.getString(ProfileStore.KEY_TUNNEL_PROFILE, ""))
+						? prefs.getInt(ProfileStore.KEY_BOUND_PORT, 0) : 0;
+					if (VisitorFleet.assignPorts(profiles, activeId, preferred)) {
+						ProfileStore.saveAll(prefs, profiles);
+					}
+					ProfileStore.Profile active = null;
+					for (ProfileStore.Profile profile : profiles) {
+						if (profile.id.equals(activeId)) active = profile;
+					}
+					if (active != null && active.bindPort > 0) {
+						runningCfg = active.toVisitorConfig();
+						prefs.edit()
+							.putInt(ProfileStore.KEY_BOUND_PORT, active.bindPort)
+							.putString(ProfileStore.KEY_TUNNEL_PROFILE, active.id)
+							.putString(ProfileStore.KEY_TUNNEL_STRATEGY, ProfileStore.effectiveStrategy(active))
+							.apply();
+					}
+					List<VisitorFleet.Group> groups = groupsFor(profiles, activeId, scope);
+					Log.i(TAG, "访客集 " + scope + "：" + groups.size() + " 个 frpc 进程");
+					if (groups.isEmpty()) {
+						stopFleetLocked();
+						FrpcManager.wipeOrphanFleetFiles(TunnelService.this, new ArrayList<String>());
+						mainHandler.post(() -> {
+							if (generation == fleetGeneration && instance == TunnelService.this) {
+								stopSelfHonoringForegroundContract();
+							}
+						});
+						return;
+					}
+					if (frpc != null) {
+						frpc.stop();
+						frpc = null;
+					}
+					if (pendingFrpc != null) {
+						pendingFrpc.stop();
+						pendingFrpc = null;
+					}
+					List<String> keep = new ArrayList<>();
+					for (VisitorFleet.Group group : groups) {
+						keep.add(group.key);
+						FrpcManager existing = fleet.get(group.key);
+						if (existing != null && existing.matchesRunning(group.toml)) continue;
+						if (existing != null && existing.retainsBackoff(group.toml)) continue;
+						if (existing != null) existing.stop();
+						FrpcManager manager = new FrpcManager(TunnelService.this, group.fileName);
+						final String key = group.key;
+						manager.startManaged(new FrpcManager.TomlSource() {
+							@Override public String toml() { return tomlFor(key); }
+							@Override public String strategy() { return strategyFor(key); }
+						});
+						fleet.put(group.key, manager);
+					}
+					Iterator<Map.Entry<String, FrpcManager>> it = fleet.entrySet().iterator();
+					while (it.hasNext()) {
+						Map.Entry<String, FrpcManager> entry = it.next();
+						if (keep.contains(entry.getKey())) continue;
+						entry.getValue().stop();
+						it.remove();
+					}
+					java.util.ArrayList<String> keepNames = new java.util.ArrayList<>();
+					for (VisitorFleet.Group group : groups) keepNames.add(group.fileName);
+					FrpcManager.wipeOrphanFleetFiles(TunnelService.this, keepNames);
 				}
-				ProfileStore.Profile active = null;
-				for (ProfileStore.Profile profile : profiles) {
-					if (profile.id.equals(activeId)) active = profile;
-				}
-				if (active != null && active.bindPort > 0) {
-					runningCfg = active.toVisitorConfig();
-					prefs.edit()
-						.putInt(ProfileStore.KEY_BOUND_PORT, active.bindPort)
-						.putString(ProfileStore.KEY_TUNNEL_PROFILE, active.id)
-						.putString(ProfileStore.KEY_TUNNEL_STRATEGY, ProfileStore.effectiveStrategy(active))
-						.apply();
-				}
-				List<VisitorFleet.Group> groups = groupsFor(profiles, activeId, scope);
-				Log.i(TAG, "访客集 " + scope + "：" + groups.size() + " 个 frpc 进程");
-				if (groups.isEmpty()) {
-					stopFleetLocked();
-					FrpcManager.wipeOrphanFleetFiles(TunnelService.this, new ArrayList<String>());
-					mainHandler.post(() -> {
-						if (generation == fleetGeneration && instance == TunnelService.this) {
-							stopSelfHonoringForegroundContract();
-						}
-					});
-					return;
-				}
-				if (frpc != null) {
-					frpc.stop();
-					frpc = null;
-				}
-				if (pendingFrpc != null) {
-					pendingFrpc.stop();
-					pendingFrpc = null;
-				}
-				List<String> keep = new ArrayList<>();
-				for (VisitorFleet.Group group : groups) {
-					keep.add(group.key);
-					FrpcManager existing = fleet.get(group.key);
-					if (existing != null && existing.matchesRunning(group.toml)) continue;
-					if (existing != null && existing.retainsBackoff(group.toml)) continue;
-					if (existing != null) existing.stop();
-					FrpcManager manager = new FrpcManager(TunnelService.this, group.fileName);
-					final String key = group.key;
-					manager.startManaged(new FrpcManager.TomlSource() {
-						@Override public String toml() { return tomlFor(key); }
-						@Override public String strategy() { return strategyFor(key); }
-					});
-					fleet.put(group.key, manager);
-				}
-				Iterator<Map.Entry<String, FrpcManager>> it = fleet.entrySet().iterator();
-				while (it.hasNext()) {
-					Map.Entry<String, FrpcManager> entry = it.next();
-					if (keep.contains(entry.getKey())) continue;
-					entry.getValue().stop();
-					it.remove();
-				}
-				java.util.ArrayList<String> keepNames = new java.util.ArrayList<>();
-				for (VisitorFleet.Group group : groups) keepNames.add(group.fileName);
-				FrpcManager.wipeOrphanFleetFiles(TunnelService.this, keepNames);
+			} finally {
+				completeSyncToken(syncToken);
 			}
 		});
 		watchTunnelEnvironment();
@@ -611,20 +650,17 @@ public class TunnelService extends Service {
 		}
 	}
 
-	/** T113：粘性作用域 = 网络身份 | 配置组 id | 用户档位。任一变化 ⇒ 粘性清零、重新试打洞。 */
+	/** T113：粘性作用域 = 网络身份 | 访客集或单机键。sameFrps 下同中转切机不再误清粘性。 */
 	private String stickyContext(String netId) {
-		String id = "";
-		String strategy = VisitorConfig.STRATEGY_P2P;
+		String scopeKey = "fleet:|" + VisitorConfig.STRATEGY_P2P;
 		try {
 			SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE);
-			ProfileStore.Profile active = ProfileStore.getActive(prefs);
-			if (active != null) {
-				id = active.id == null ? "" : active.id;
-				strategy = ProfileStore.effectiveStrategy(active);
-			}
+			boolean sameFrps = SCOPE_SAME_FRPS.equals(
+				canonicalScope(prefs.getString(ProfileStore.KEY_FLEET_SCOPE, SCOPE_SAME_FRPS), prefs));
+			scopeKey = VisitorFleet.stickyScopeKey(ProfileStore.list(prefs), ProfileStore.getActiveId(prefs), sameFrps);
 		} catch (Exception ignored) {
 		}
-		return netId + "|" + id + "|" + strategy;
+		return netId + "|" + scopeKey;
 	}
 
 	private void publishForeground() {
@@ -809,6 +845,7 @@ public class TunnelService extends Service {
 			nativeSessionAttached = false;
 		}
 		fleetGeneration += 1;
+		completeSyncToken(SYNC_SEQ.get());
 		if (networkCallback != null) {
 			connectivity.unregisterNetworkCallback(networkCallback);
 			networkCallback = null;

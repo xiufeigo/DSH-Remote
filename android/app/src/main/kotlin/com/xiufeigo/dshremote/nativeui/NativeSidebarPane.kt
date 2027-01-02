@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -162,6 +164,8 @@ internal fun NativeSidebarPane(
 	onSetPanelPinned: (String, Boolean) -> Unit = { _, _ -> },
 	onCreatePluginDraft: (String) -> Unit = {},
 	onDismissAccountNotification: (String) -> Unit = {},
+	onRefresh: () -> Unit = {},
+	onReauthenticate: () -> Unit = {},
 ) {
 	val colors = DshTheme.colors
 	val spacing = DshTheme.spacing
@@ -610,32 +614,50 @@ internal fun NativeSidebarPane(
 				}
 			} else if (groups.isEmpty()) {
 				item(key = "__empty__") {
+					val hasLoadError = state.errorCode != null && !state.isLoading && state.query.isBlank()
+					val issue = if (hasLoadError) nativeConnectionIssue(state.errorCode) else null
 					Column(
 						modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.md, vertical = spacing.xxl),
 						horizontalAlignment = Alignment.CenterHorizontally,
 						verticalArrangement = Arrangement.spacedBy(spacing.sm),
 					) {
-						DshSearchIcon(colors.labelCaption, dims.iconXl)
-						BasicText(
-							text = when {
-								state.isLoading -> "正在加载会话…"
-								state.query.isNotBlank() -> "无匹配会话"
-								else -> "暂无会话"
-							},
-							style = typography.captionStrong12(colors.labelSecondary),
-						)
-						if (state.query.isNotBlank() || state.archiveFilter != NativeSessionArchiveFilter.ACTIVE) {
+						if (hasLoadError) {
+							DshWarningIcon(colors.stateErrorPrimary, dims.iconXl)
+							BasicText(
+								text = issue?.title ?: "无法加载会话",
+								style = typography.captionStrong12(colors.labelSecondary),
+							)
 							DshButton(
-								label = "查看其他会话",
+								label = if (state.errorCode == "unauthenticated") "重新登录" else NativeStrings.retry,
 								variant = DshButtonVariant.Ghost,
 								size = DshButtonSize.Sm,
 								onClick = {
-									if (state.query.isNotBlank()) onQueryChange("")
-									if (state.archiveFilter != NativeSessionArchiveFilter.ACTIVE) {
-										onSetArchiveFilter(NativeSessionArchiveFilter.ACTIVE)
-									}
+									if (state.errorCode == "unauthenticated") onReauthenticate() else onRefresh()
 								},
 							)
+						} else {
+							DshSearchIcon(colors.labelCaption, dims.iconXl)
+							BasicText(
+								text = when {
+									state.isLoading -> "正在加载会话…"
+									state.query.isNotBlank() -> "无匹配会话"
+									else -> "暂无会话"
+								},
+								style = typography.captionStrong12(colors.labelSecondary),
+							)
+							if (state.query.isNotBlank() || state.archiveFilter != NativeSessionArchiveFilter.ACTIVE) {
+								DshButton(
+									label = "查看其他会话",
+									variant = DshButtonVariant.Ghost,
+									size = DshButtonSize.Sm,
+									onClick = {
+										if (state.query.isNotBlank()) onQueryChange("")
+										if (state.archiveFilter != NativeSessionArchiveFilter.ACTIVE) {
+											onSetArchiveFilter(NativeSessionArchiveFilter.ACTIVE)
+										}
+									},
+								)
+							}
 						}
 					}
 				}
@@ -1168,6 +1190,8 @@ private fun CollapsedSidebarRail(
 	val colors = DshTheme.colors
 	val dims = DshTheme.dimensions
 	val shapes = DshTheme.shapes
+	val spacing = DshTheme.spacing
+	val typography = DshTheme.typography
 	Column(
 		modifier = Modifier
 			.fillMaxWidth()
@@ -1235,17 +1259,32 @@ private fun CollapsedSidebarRail(
 				width = dims.popoverCompactWidth,
 			) {
 				DshMenuSectionHeader(NativeStrings.switchServer)
-				serverSnapshot.entries.forEach { entry ->
-					DshMenuRow(
-						label = entry.name,
-						subtitle = entry.detail,
-						selected = entry.isCurrent,
-						enabled = entry.enabled,
-						onClick = {
-							onDismissServerPicker()
-							onSelectServer(entry)
-						},
-					)
+				Column(
+					modifier = Modifier
+						.fillMaxWidth()
+						.heightIn(max = dims.serverPickerMenuMaxHeight)
+						.verticalScroll(rememberScrollState()),
+				) {
+					if (serverSnapshot.entries.isEmpty()) {
+						BasicText(
+							text = "尚未配置服务器",
+							style = typography.caption12(colors.labelTertiary),
+							modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.sm),
+						)
+					} else {
+						serverSnapshot.entries.forEach { entry ->
+							DshMenuRow(
+								label = entry.name,
+								subtitle = entry.detail,
+								selected = entry.isCurrent,
+								enabled = entry.enabled,
+								onClick = {
+									onDismissServerPicker()
+									onSelectServer(entry)
+								},
+							)
+						}
+					}
 				}
 				DshMenuDivider()
 				DshMenuRow(label = "添加服务器", leadingIcon = { DshPlusIcon(it, dims.iconSm) }, onClick = {

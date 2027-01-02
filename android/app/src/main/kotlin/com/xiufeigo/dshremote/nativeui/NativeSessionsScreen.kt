@@ -65,7 +65,7 @@ internal fun NativeWorkspaceShellScreen(
 	onSelectServer: (NativeServerEntry) -> Unit,
 	onFindTunnelProfile: (String) -> ProfileStore.Profile?,
 	onFindDirectNode: (String) -> ProfileStore.DirectNode?,
-	onSaveDirectNode: (existingId: String?, name: String, url: String) -> String?,
+	onSaveDirectNode: (existingId: String?, name: String, url: String) -> NativeServerSaveResult,
 	onSaveTunnelProfile: (
 		existingId: String?,
 		name: String,
@@ -75,12 +75,13 @@ internal fun NativeWorkspaceShellScreen(
 		authToken: String,
 		secretKey: String,
 		strategy: String,
-	) -> String?,
+	) -> NativeServerSaveResult,
 	onDeleteDirectNode: (String) -> Unit,
 	onDeleteTunnelProfile: (String) -> Unit,
 	onResetPin: (kind: String, id: String, rawUrl: String?) -> Unit,
 	onImportLink: (String) -> Boolean,
-	onConnectAfterServerSave: (isTunnel: Boolean, name: String, urlOrAddr: String) -> Unit,
+	onConnectAfterServerSave: (kind: String, id: String) -> Unit,
+	onReauthenticate: () -> Unit = {},
 	onStopTunnel: () -> Unit,
 	onRefresh: () -> Unit,
 	onQueryChange: (String) -> Unit,
@@ -183,7 +184,7 @@ internal fun NativeWorkspaceShellScreen(
 ) {
 	var rightPanelExpanded by remember { mutableStateOf(false) }
 	var rightPanelMounted by remember(activeSessionId) { mutableStateOf(false) }
-	var activeCenterPane by remember { mutableStateOf(NativeCenterPane.WORKSPACE) }
+	var activeCenterPane by remember(connectionConfig?.storageNamespace()) { mutableStateOf(NativeCenterPane.WORKSPACE) }
 	var jumpToSeq by remember { mutableStateOf<Long?>(null) }
 	var serverFormTarget by remember { mutableStateOf<NativeServerFormTarget?>(null) }
 	var pasteImportOpen by remember { mutableStateOf(false) }
@@ -472,6 +473,8 @@ internal fun NativeWorkspaceShellScreen(
 				onSetPanelPinned = onSetSidebarPanelPinned,
 				onCreatePluginDraft = onSidebarCreatePluginDraft,
 				onDismissAccountNotification = onDismissAccountNotification,
+				onRefresh = onRefresh,
+				onReauthenticate = onReauthenticate,
 			)
 		},
 		rightPanel = rightPanelContent,

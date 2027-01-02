@@ -28,6 +28,14 @@ data class NativeServerSnapshot(
 
 fun loadNativeServerSnapshot(context: Context, activeBaseUrl: String): NativeServerSnapshot {
 	val prefs = context.applicationContext.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+	return buildNativeServerSnapshot(prefs, activeBaseUrl)
+}
+
+internal fun buildNativeServerSnapshot(
+	prefs: android.content.SharedPreferences,
+	activeBaseUrl: String,
+	activeTargetName: String? = null,
+): NativeServerSnapshot {
 	val lastKind = prefs.getString(NativeExistingSessionResolver.KEY_LAST_KIND, "").orEmpty()
 	val lastId = prefs.getString(NativeExistingSessionResolver.KEY_LAST_ID, "").orEmpty()
 	val activeHost = activeBaseUrl.trim().toHttpUrlOrNull()?.let { url ->
@@ -68,8 +76,15 @@ fun loadNativeServerSnapshot(context: Context, activeBaseUrl: String): NativeSer
 		)
 	}
 
+	val nonLoopbackHost = activeHost.takeIf {
+		it.isNotBlank() &&
+			!it.startsWith("127.0.0.1") &&
+			!it.startsWith("localhost") &&
+			!it.startsWith("[::1]")
+	}
+	val fallbackName = activeTargetName?.takeIf { it.isNotBlank() } ?: nonLoopbackHost ?: "当前服务器"
 	return NativeServerSnapshot(
-		currentName = currentName ?: activeHost.ifBlank { "当前服务器" },
+		currentName = currentName ?: fallbackName,
 		entries = entries,
 	)
 }
