@@ -4,7 +4,21 @@
 
 ---
 
-## 待发布
+## v2027.102.2（2027-01-02）Android 冷启动提速、静置断连自愈与强度滑块气泡无缝循环
+
+本版将桌面插件、配套网关和 Android App 的版本号一并升级到 `2027.102.2`（`versionCode 27010202`）。
+
+- **修复 Android 静置后隧道断开且无法自动重连（需杀后台才恢复）**：
+  - `TunnelService` 改为跨实例保留 `NATIVE_PRIMARY_ATTACHED` / `NATIVE_DETAIL_ATTACHED`（仅 `ACTION_STOP` 清空），防止 `START_STICKY` 重建丢保活被冻结；`networkChanged()` 在网络切回在线或切换网卡后立即调用 `FrpcManager.restartNow()`；`syncFleet` 支持 `EXTRA_REPAIR_UNHEALTHY`（带 15s 节流）重启疑似卡死的访客进程。
+  - `TunnelReady.observeVisitorListeningTransition` 在 `heartbeat timeout`、`listener closed`、`try to connect to server`、`login to server failed` 时将 `FrpcManager.visitorsListening` 复位为 `false`。
+  - `NativeConnectionController` 新增 `repairTunnelIfNeeded` 并加固 `recoverForeground`（识别访客失活与 `bindPort=0`）；`NativeSessionsViewModel` 与 `NativeTimelineViewModel` 补齐后台超过 20s 唤醒后的连接池清理与刷新、指数退避自动重连、`running` 超过 120s 唤醒重连及重连当前服务器按钮修复；`NativeSessionDetailActivity` 独立持有保活与回前台/刷新修复。
+  - Shift-Left 门禁：将 `TunnelReadyTest` 与跨平台化 `test-foreground-keepalive.ps1` 接入 `android/test-cache-session.ps1`，新增 `NativeIdleTunnelRecoveryTest`（4 例）及 `scripts/test-fix-regressions.mjs` 契约守门。
+- **消除模型推理强度滑块最高档气泡循环断层**：补齐 `DshReasoningEffortSlider` 极光态粒子在周期首尾（`0.87..1.00..0.06` 跨斜向高光带区间）的环形分布并补充环形间距回归单测，使气泡连续流动不再出现周期性空白间隔。
+- **Android 启动连接提速（开屏缓存直出 + 真实建连免冗余预探与按访客粘性中转）**：
+  - 按 `(networkId, frpsKey, visitorName)` 隔离并持久化 `xtcp` 打洞失败粘性中转记录（TTL 6 小时），修复同 `frps` 进程里 `EasyNAT` 兄弟机打洞成功误清慢机连续失败计数导致冷启动反复空等 `800ms` 超时的问题。
+  - 新增 `SharedPreferences` 单服务器设备 Cookie 镜像与异步 `CookieManager` 同步（冷启动零 `WebViewFactory` / `libwebviewchromium.so` 加载），在已知证书指纹与设备 Cookie 时跳过裸 `Socket`、`NativeTlsInspector` 与 `GET /__dsh_remote__/login` 三次串行预探（遇证书变更或 `401` 时自动单次回退校验/重登）。
+  - 补齐 `NativeWorkspaceState` Room 持久化缓存（沿用 `native_read_cache` 表无 schema 升级），冷启动直接以 SWR 模式渲染完整工作区与会话列表（连接中显示琥珀色状态点）；首屏并行发起 `session/list` 与 `workspace/follow` WebSocket，并将账号/控制项/预设/插件目录延后至首屏就绪后复用热连接。
+  - 新增 `VisitorFleetTest.perVisitorStickyIsolationAndPersistence`、`NativeReadCacheTest` 工作区缓存编解码单测与 `NativeServerSwitchingAndManagerTest` 冷启动快路径及证书轮换恢复单测。
 
 ## v2027.102.1（2027-01-02）修复 Android 同 frps 多服务器切换与连接管理刷新
 
